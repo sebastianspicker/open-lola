@@ -10,7 +10,7 @@ run it, and inspect the results. It has four stages. You can move between them
 without starting or authorizing a run.
 
 1. **Configure**: pick media devices and peer connection settings. Mode-specific
-   fields, routing, validation, and settings work as before.
+   fields, routing, validation, and settings keep their existing behavior.
 2. **Check**: a worksheet of the selected formats and peers, next to local
    readiness. This shows your configuration, not what the peer has agreed to.
 3. **Run**: the configured signal path, process status, values recorded in the
@@ -27,7 +27,7 @@ Navigating to a page scrolls it to the top.
 
 The transport shelf at the bottom holds Arm, Start, and Stop; Dry Run and
 Validate are under More. Start prerequisites, disarming on configuration change,
-input locks during a run, and the stop confirmation for real runs are unchanged.
+input locks during a run, and the stop confirmation for real runs still apply.
 Navigating never arms or starts anything.
 
 ## Identity
@@ -39,7 +39,7 @@ direction, not a separate product.
 
 Rounded lettering and sparse yellow details nod to the HfMT visual reference that
 was requested. The app does not use the institution's logo, fonts, or branding.
-The bundle identifier and persisted settings are unchanged. The `sample[0]`
+The app keeps its bundle identifier and persisted settings. The `sample[0]`
 footer is a small easter egg and is hidden from accessibility.
 
 Open LoLa is an independent interoperability project. It is not affiliated with
@@ -47,8 +47,7 @@ or endorsed by the LoLa project, Conservatorio di Musica Giuseppe Tartini, or
 GARR. The [LoLa system](https://lola.conts.it/) is a separate project. Naming it
 here is attribution, not trademark clearance.
 
-This redesign does not change the app icon or the identity assets under
-`.github/assets/`. The older Signal Desk screenshots are offline renders of an
+The app icon and the identity assets under `.github/assets/` stay as they are. The older Signal Desk screenshots are offline renders of an
 earlier layout.
 
 ## Color, type, and spacing

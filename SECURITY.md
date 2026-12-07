@@ -37,13 +37,15 @@ The applications run with the current user's permissions.
 - The Rust station loads XIMEA, PortAudio, and Npcap only from fixed system and
   vendor install directories. As a last resort it loads the known library file
   names from the running executable's directory, but never from a UNC or network
-  path. Media Foundation loads from System32 only. These rules cover only the
-  top-level DLL. Its imports resolve from that DLL's directory
-  (`LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`) and System32. `PATH`, the current
-  directory, other files beside the executable, build directories, and
-  archives are never searched. Diagnostic
-  copying uses the same rules. Signatures and digests are not checked, so keep
-  install-directory permissions tight and use properly licensed libraries. See
+  path. Media Foundation loads from System32 only.
+
+  These rules cover only the top-level DLL. Its imports resolve from that DLL's
+  directory (`LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`) and System32. `PATH`, the
+  current directory, other files beside the executable, build directories, and
+  archives are never searched. Diagnostic copying uses the same rules.
+
+  Signatures and digests are not checked, so keep install-directory permissions
+  tight and use properly licensed libraries. See
   [configuration](docs/configuration.md).
 - The macOS local bundle helpers produce ad-hoc-signed, unsandboxed test apps.
   They are not Developer ID signed, notarized, or fit for distribution.
