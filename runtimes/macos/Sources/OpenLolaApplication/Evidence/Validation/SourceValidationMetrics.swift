@@ -42,49 +42,8 @@ enum SourceValidationMetrics {
         maxMicroseconds: 80
     )
 
-    static var callbackCounter: PerformanceCounterSummary {
-        PerformanceCounterSummary.fromCallback(callback)
-    }
-
     static var videoPacketizationCounter: PerformanceCounterSummary {
         PerformanceCounterSummary.fromSamples([220, 245, 260, 275, 300, 330])
-    }
-
-    static var loopbackTiming: LoopbackTimingMetrics {
-        LoopbackTimingMetrics(
-            p50Microseconds: 180,
-            p95Microseconds: 240,
-            p99Microseconds: 280,
-            maxMicroseconds: 320
-        )
-    }
-
-    static func packetAge(
-        p50: Double,
-        p95: Double,
-        p99: Double,
-        max: Double
-    ) -> UdpPcmPacketAgeMetrics {
-        UdpPcmPacketAgeMetrics(
-            p50Microseconds: p50,
-            p95Microseconds: p95,
-            p99Microseconds: p99,
-            maxMicroseconds: max
-        )
-    }
-
-    static func jitter(
-        p50: Double,
-        p95: Double,
-        p99: Double,
-        max: Double
-    ) -> LatencyJitterMetrics {
-        LatencyJitterMetrics(
-            p50Microseconds: p50,
-            p95Microseconds: p95,
-            p99Microseconds: p99,
-            maxMicroseconds: max
-        )
     }
 
     static func timing(oneWayMicroseconds: Double, jitter: LatencyJitterMetrics) -> LatencyBenchmarkTimingMetrics {

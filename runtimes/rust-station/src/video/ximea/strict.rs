@@ -39,16 +39,6 @@ impl XiHandle {
         self.acquiring = false;
         Ok(())
     }
-
-    pub(super) fn close_checked(&mut self) -> XimeaResult<()> {
-        if self.handle.is_null() {
-            return Ok(());
-        }
-        self.lib.close_device_checked(self.handle)?;
-        self.handle = std::ptr::null_mut();
-        self.acquiring = false;
-        Ok(())
-    }
 }
 
 const CONFIGURATION_ORDER: [&str; 8] = [
@@ -172,9 +162,6 @@ impl StrictXimeaCamera {
         Ok(Self { xi, config })
     }
 
-    pub fn config(&self) -> &XimeaConfig {
-        &self.config
-    }
     pub fn start(&mut self) -> XimeaResult<()> {
         let _guard = xi_lock().lock().unwrap_or_else(|e| e.into_inner());
         self.xi.start_checked()
@@ -205,12 +192,6 @@ impl StrictXimeaCamera {
     pub fn stop(&mut self) -> XimeaResult<()> {
         let _guard = xi_lock().lock().unwrap_or_else(|e| e.into_inner());
         self.xi.stop_checked()
-    }
-    pub fn close(mut self) -> XimeaResult<()> {
-        let _guard = xi_lock().lock().unwrap_or_else(|e| e.into_inner());
-        let stop_result = self.xi.stop_checked();
-        let close_result = self.xi.close_checked();
-        stop_result.and(close_result)
     }
 }
 

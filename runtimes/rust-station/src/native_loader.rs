@@ -185,18 +185,6 @@ pub(crate) unsafe fn load(path: &Path) -> Result<libloading::Library, String> {
     }
 }
 
-pub(crate) fn copy_trusted(source: &Path, destination: &Path) -> Option<PathBuf> {
-    let source = validated_path(source).ok()?;
-    let parent = destination.parent()?;
-    std::fs::create_dir_all(parent).ok()?;
-    let mut input = std::fs::File::open(source).ok()?;
-    let mut output = tempfile::NamedTempFile::new_in(parent).ok()?;
-    std::io::copy(&mut input, &mut output).ok()?;
-    output.as_file().sync_all().ok()?;
-    output.persist_noclobber(destination).ok()?;
-    Some(destination.to_path_buf())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

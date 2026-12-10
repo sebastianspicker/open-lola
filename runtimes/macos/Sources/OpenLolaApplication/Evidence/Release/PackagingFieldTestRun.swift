@@ -98,20 +98,6 @@ public enum PackagingFieldRunConfigurationError: Error, Equatable, Sendable {
 
 /// Runs the packaging field test evaluation from supplied artifacts while retaining their measurement provenance in the resulting report.
 public enum PackagingFieldRunner {
-    public static func run(configuration: PackagingFieldRunConfiguration) throws -> PackagingFieldTestReport {
-        let integratedReport = try IntegratedAvReport.readValidated(fromPath: configuration.integratedReportPath)
-        let appReport = try NativeAppShellReport.readValidated(fromPath: configuration.appReportPath)
-        let recordingReport = try RecordingSessionArtifactReport.readValidated(
-            fromPath: configuration.recordingReportPath
-        )
-        return try run(
-            configuration: configuration,
-            integratedReport: integratedReport,
-            appShellReport: appReport,
-            recordingReport: recordingReport
-        )
-    }
-
     public static func run(
         configuration: PackagingFieldRunConfiguration,
         integratedReport: IntegratedAvReport,

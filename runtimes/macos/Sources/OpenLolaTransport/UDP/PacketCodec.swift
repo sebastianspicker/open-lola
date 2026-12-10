@@ -6,6 +6,4 @@ import Foundation
 
 /// Defines the PacketCodec boundary that implementations of UDP media transport must satisfy.
 public protocol PacketCodec: Equatable, Sendable {
-    static func decode<Bytes: DataProtocol>(_ data: Bytes) throws -> Self
-    func encoded() throws -> Data
 }

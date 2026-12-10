@@ -6,7 +6,6 @@ pub const FRAGMENT_MAGIC: [u8; 8] = [0xfd, 0xfd, 0xfd, 0xfd, 0xdf, 0xdf, 0xdf, 0
 pub const FRAGMENT_SENTINEL: [u8; 4] = [0xee; 4];
 pub const VIDEO_PRELUDE_SENTINEL: [u8; 4] = [0xaa; 4];
 pub const FRAGMENT_HEADER_SIZE: usize = 0x21;
-pub const MEDIA_HEADER_OFFSET: usize = 0x0c;
 pub const VIDEO_PRELUDE_SIZE: usize = 0x40;
 pub const AUDIO_UDP_PAYLOAD_SIZE: usize = 0x42a;
 pub const MAX_MEDIA_FRAME_SIZE: usize = 16 * 1024 * 1024;
@@ -68,21 +67,6 @@ pub struct VideoFrame {
     pub sequence: u32,
     pub payload: Vec<u8>,
     pub compressed: bool,
-}
-
-impl AudioFrame {
-    pub(crate) fn validate(&self) -> Result<(), MediaError> {
-        if self.pcm.is_empty() {
-            return Err(MediaError::EmptyPcm);
-        }
-        Ok(())
-    }
-
-    /// Serialize the exact common LoLa media body used by audio datagrams.
-    pub fn serialize(&self) -> Result<Vec<u8>, MediaError> {
-        self.validate()?;
-        Ok(serialize_media_frame(self.sequence, &self.pcm))
-    }
 }
 
 impl VideoFrame {

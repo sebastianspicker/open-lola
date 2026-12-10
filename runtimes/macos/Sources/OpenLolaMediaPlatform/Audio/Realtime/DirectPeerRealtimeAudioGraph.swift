@@ -90,12 +90,6 @@ public final class DirectPeerRealtimeAudioGraph: @unchecked Sendable {
         return stopUnlocked()
     }
 
-    public func lastCleanupResult() -> DirectPeerRealtimeAudioGraphCleanupResult {
-        lifecycleLock.lock()
-        defer { lifecycleLock.unlock() }
-        return latestCleanupResult
-    }
-
     /// Injects a synthetic capture payload only while the realtime IOProc is stopped.
     public func captureInjectedPayload(_ payload: Data, hostTimeNanoseconds: UInt64) -> SPSCAtomicRingResult {
         lifecycleLock.lock()

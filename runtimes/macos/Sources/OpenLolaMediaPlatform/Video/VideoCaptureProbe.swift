@@ -26,7 +26,6 @@ public enum VideoQueuePolicy: String, Codable, Equatable, Sendable {
 
 /// Supplies ordered frames with capture metadata to the video capture and frame transport pipeline.
 public protocol CameraSource: Sendable {
-    func nextFrame() -> CapturedVideoFrame?
 }
 
 /// Defines `disabled` and `requested` states used to make raw video capture mode decisions in video capture and frame transport.

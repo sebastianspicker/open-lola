@@ -310,7 +310,3 @@ private func nativeAppShellOperatorNonEmpty(_ value: String, _ field: String) th
         throw NativeAppShellSurfaceValidationError.emptyField(field)
     }
 }
-
-private func operatorChannelCSV(count: Int) -> String {
-    (0..<count).map(String.init).joined(separator: ",")
-}

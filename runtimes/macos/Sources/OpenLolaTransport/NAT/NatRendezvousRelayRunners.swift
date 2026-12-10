@@ -198,18 +198,6 @@ public enum NatRendezvousRunner {
 
 /// Registers a peer with the UDP rendezvous endpoint and returns its observed endpoint and peer candidates.
 public enum NatRendezvousClient {
-    public static func register(
-        configuration: NatRendezvousClientConfiguration
-    ) throws -> NatRendezvousClientResult {
-        let registered = try openRegisteredSocket(configuration: configuration)
-        defer { close(registered.socket) }
-        return NatRendezvousClientResult(
-            localEndpoint: registered.localEndpoint,
-            response: registered.response,
-            attempts: registered.attempts
-        )
-    }
-
     static func openRegisteredSocket(
         configuration: NatRendezvousClientConfiguration
     ) throws -> NatRegisteredSocket {

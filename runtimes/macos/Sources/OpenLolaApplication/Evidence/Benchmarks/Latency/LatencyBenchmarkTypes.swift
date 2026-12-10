@@ -95,20 +95,6 @@ public struct LatencyVideoMode: Codable, Equatable, Sendable {
     public var nominalFrameRate: Double
     public var pixelFormat: String
     public var transport: String
-
-    public init(
-        width: Int,
-        height: Int,
-        nominalFrameRate: Double,
-        pixelFormat: String,
-        transport: String
-    ) {
-        self.width = width
-        self.height = height
-        self.nominalFrameRate = nominalFrameRate
-        self.pixelFormat = pixelFormat
-        self.transport = transport
-    }
 }
 
 /// Captures operating mode required to validate, interpret, and reproduce a latency benchmark result.
@@ -116,12 +102,6 @@ public struct LatencyLightingMode: Codable, Equatable, Sendable {
     public var protocolName: String
     public var fixtureOrBridge: String
     public var cueRateHertz: Double
-
-    public init(protocolName: String, fixtureOrBridge: String, cueRateHertz: Double) {
-        self.protocolName = protocolName
-        self.fixtureOrBridge = fixtureOrBridge
-        self.cueRateHertz = cueRateHertz
-    }
 }
 
 /// Captures operating mode required to validate, interpret, and reproduce a latency benchmark result.

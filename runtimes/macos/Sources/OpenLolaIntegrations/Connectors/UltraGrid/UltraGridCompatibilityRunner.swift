@@ -51,21 +51,6 @@ public enum UltraGridCompatibilityRunner {
         configuration: ExternalConnectorSessionConfiguration,
         transmitter: any UltraGridCompatibilityMediaTransmitting,
         receiver: any UltraGridCompatibilityMediaReceiving,
-        previewSink: (any RawBGRAPreviewSink)? = nil
-    ) throws -> UltraGridCompatibilityMediaReport {
-        try run(
-            configuration: configuration,
-            transmitter: transmitter,
-            receiver: receiver,
-            mediaProvider: UltraGridSyntheticMediaProvider(),
-            previewSink: previewSink
-        )
-    }
-
-    public static func run(
-        configuration: ExternalConnectorSessionConfiguration,
-        transmitter: any UltraGridCompatibilityMediaTransmitting,
-        receiver: any UltraGridCompatibilityMediaReceiving,
         mediaProvider: any UltraGridMediaProviding,
         previewSink: (any RawBGRAPreviewSink)? = nil,
         audioPlayout: (any UltraGridReceiveAudioPlayout)? = nil
@@ -109,22 +94,6 @@ public enum UltraGridCompatibilityRunner {
             mediaProvider: mediaProvider,
             previewAdapter: previewAdapter,
             audioPlayout: audioPlayout
-        )
-    }
-
-    public static func buildDatagrams(
-        configuration: ExternalConnectorSessionConfiguration
-    ) throws -> [UltraGridCompatibilityDatagram] {
-        try UltraGridCompatibilityDatagramBuilder.buildDatagrams(configuration: configuration)
-    }
-
-    public static func buildDatagrams(
-        configuration: ExternalConnectorSessionConfiguration,
-        mediaProvider: any UltraGridMediaProviding
-    ) throws -> [UltraGridCompatibilityDatagram] {
-        try UltraGridCompatibilityDatagramBuilder.buildDatagrams(
-            configuration: configuration,
-            mediaProvider: mediaProvider
         )
     }
 

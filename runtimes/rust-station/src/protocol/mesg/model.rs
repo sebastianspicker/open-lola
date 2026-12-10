@@ -1,14 +1,10 @@
 use std::collections::BTreeMap;
-use std::net::IpAddr;
 
 use thiserror::Error;
 
 use crate::protocol::media::{AUDIO_UDP_PAYLOAD_SIZE, FRAGMENT_HEADER_SIZE, MAX_MEDIA_FRAME_SIZE};
 
 pub const CONTROL_DATAGRAM_SIZE: usize = 0x400;
-pub const DEFAULT_CONTROL_PORT: u16 = 7000;
-pub const DEFAULT_AUDIO_PORT: u16 = 19788;
-pub const DEFAULT_VIDEO_PORT: u16 = 19798;
 pub const QUICKCONN_TAG_SEQUENCE: &str = "sdiisdiiii";
 pub const MAX_SAMPLE_RATE_HZ: u32 = 384_000;
 pub const MAX_FRAME_RATE: u32 = 240;
@@ -91,12 +87,6 @@ pub struct ControlMessage {
     pub dialect: String,
 }
 impl ControlMessage {
-    pub fn src_ip(&self) -> &str {
-        self.fields.get("SRCIP").map_or("", String::as_str)
-    }
-    pub fn dst_ip(&self) -> &str {
-        self.fields.get("DSTIP").map_or("", String::as_str)
-    }
     pub fn sid(&self) -> Result<i64, ProtocolError> {
         self.fields
             .get("SID")
@@ -224,11 +214,4 @@ fn member(name: &str, value: u32, allowed: &[u32]) -> Result<(), ProtocolError> 
     } else {
         Err(ProtocolError::BadMedia(name.into()))
     }
-}
-
-pub fn message_ip(msg: &ControlMessage, sender_ip: &str) -> String {
-    msg.src_ip()
-        .parse::<IpAddr>()
-        .map(|_| msg.src_ip().into())
-        .unwrap_or_else(|_| sender_ip.into())
 }

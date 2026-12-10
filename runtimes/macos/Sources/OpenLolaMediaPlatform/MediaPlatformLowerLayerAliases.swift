@@ -10,6 +10,5 @@ public typealias CapturedVideoFrame = OpenLolaTransport.CapturedVideoFrame
 public typealias RawCapturedVideoFrame = OpenLolaTransport.RawCapturedVideoFrame
 public typealias VideoTransportPacket = OpenLolaTransport.VideoTransportPacket
 public typealias VideoTransportFragment = OpenLolaTransport.VideoTransportFragment
-public typealias VideoTransportFragmentFields = OpenLolaTransport.VideoTransportFragmentFields
 public typealias VideoTransportFragmentError = OpenLolaTransport.VideoTransportFragmentError
 public typealias RawVideoFrameTransport = OpenLolaTransport.RawVideoFrameTransport

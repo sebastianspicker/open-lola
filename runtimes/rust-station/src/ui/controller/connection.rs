@@ -4,9 +4,7 @@ use super::StationUIController;
 use crate::config::{MediaTransportKind, VideoBackend};
 #[cfg(feature = "gui")]
 use crate::station::session::VideoPreviewUpdate;
-use crate::station::session::{
-    run_check_only, run_session, SessionOptions, SessionResult, VideoPreview,
-};
+use crate::station::session::{run_check_only, run_session, SessionOptions, SessionResult};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -343,10 +341,6 @@ impl StationUIController {
 
     pub fn live_report(&self) -> Value {
         self.live.get_report()
-    }
-
-    pub fn live_preview(&self) -> Option<VideoPreview> {
-        self.live.latest_video()
     }
 
     #[cfg(feature = "gui")]

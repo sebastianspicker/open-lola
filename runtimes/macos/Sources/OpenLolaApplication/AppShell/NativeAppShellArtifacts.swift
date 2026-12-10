@@ -15,11 +15,6 @@ public enum NativeAppShellArtifactKind: String, Codable, Equatable, Sendable {
     case twoPeerSupervisorCommand
 }
 
-/// Defines failures reported when native app shell artifact error cannot continue.
-public enum NativeAppShellArtifactError: Error, Equatable, Sendable {
-    case emptyClipboardText
-}
-
 /// Enumerates the supported operating modes for native app shell artifact write.
 public enum NativeAppShellArtifactWriteMode: Equatable, Sendable {
     case overwrite
@@ -81,37 +76,8 @@ public extension NativeAppShellLocalMediaInventory {
         try JSONDecoder().decode(NativeAppShellLocalMediaInventory.self, from: data)
     }
 
-    static func decodeJSON(from string: String) throws -> NativeAppShellLocalMediaInventory {
-        try decodeJSON(from: Data(string.utf8))
-    }
-
-    static func readJSON(from url: URL) throws -> NativeAppShellLocalMediaInventory {
-        try decodeJSON(from: BoundedFileReader.data(at: url))
-    }
-
-    static func readClipboardString(_ string: String) throws -> NativeAppShellLocalMediaInventory {
-        guard !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw NativeAppShellArtifactError.emptyClipboardText
-        }
-        return try decodeJSON(from: string)
-    }
-
-    func writeJSON(to url: URL) throws {
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try prettyJSONData().write(to: url, options: [.atomic])
-    }
-
     func clipboardString() throws -> String {
         try prettyJSONString()
-    }
-
-    func writeToGeneralPasteboard() throws {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(try clipboardString(), forType: .string)
     }
 }
 
@@ -122,10 +88,6 @@ public extension NativeAppShellOperatorPrototypeState {
 
     mutating func importRemoteInventoryJSON(from string: String) throws {
         try importRemoteInventoryJSON(from: Data(string.utf8))
-    }
-
-    mutating func importRemoteInventoryJSON(from url: URL) throws {
-        try importValidatedRemoteInventory(try NativeAppShellLocalMediaInventory.readJSON(from: url))
     }
 
     private mutating func importValidatedRemoteInventory(_ candidate: NativeAppShellLocalMediaInventory) throws {
@@ -174,17 +136,6 @@ public extension NativeAppShellOperatorPrototypeState {
             clipboardText: try report.prettyJSONString(),
             validationSummary: "\(report.id): \(report.verdict.rawValue)"
         )
-    }
-
-    func writeTwoPeerRunPlanArtifact(
-        to url: URL,
-        runDirectory: String = NativeAppShellExecutionPaths.defaultRunDirectory()
-    ) throws -> NativeAppShellGeneratedArtifactState {
-        try writeTwoPeerRunPlanArtifactResult(
-            to: url,
-            runDirectory: runDirectory,
-            mode: .overwrite
-        ).artifact
     }
 
     func writeTwoPeerRunPlanArtifactResult(

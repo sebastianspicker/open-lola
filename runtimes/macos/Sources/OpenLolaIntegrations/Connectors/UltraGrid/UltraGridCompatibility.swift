@@ -155,7 +155,6 @@ public enum UltraGridCompatibility {
     public static let encryptedVideoPayloadType: UInt8 = 24
     public static let encryptedAudioPayloadType: UInt8 = 25
     public static let fecPayloadType: UInt8 = 22
-    public static let jpegPayloadType: UInt8 = 26
     public static let videoClockRateHertz = 90_000
     static let maximumRawVideoFrameBytes = 64 * 1_024 * 1_024
     public static let evidenceBoundary = "Swift-native clean-room RTP/MVTP packetization from public UltraGrid "
@@ -187,57 +186,6 @@ public enum UltraGridCompatibility {
             ),
             payload: payload
         )
-    }
-
-    public static func videoFragments(_ request: UltraGridVideoFragmentRequest) throws -> [RTPPacket] {
-        try validateUltraGridPositive(request.maxPayloadBytes, "video.maxPayloadBytes")
-        guard !request.framePayload.isEmpty else {
-            throw UltraGridCompatibilityError.invalidField("video.framePayload", 0)
-        }
-        let framePayload = try ultraGridRawVideoWireFrame(
-            sourcePayload: request.framePayload,
-            width: request.width,
-            height: request.height,
-            bitsPerPixel: request.bitsPerPixel
-        )
-        let headerBytes = UltraGridVideoRawFragmentPayload.headerByteCount
-        guard request.maxPayloadBytes > headerBytes else {
-            throw UltraGridCompatibilityError.invalidField("video.maxPayloadBytes", request.maxPayloadBytes)
-        }
-        let chunkSize = request.maxPayloadBytes - headerBytes
-        let fragmentCount = UInt16((framePayload.count + chunkSize - 1) / chunkSize)
-        var packets: [RTPPacket] = []
-        for fragmentIndex in 0..<fragmentCount {
-            let offset = Int(fragmentIndex) * chunkSize
-            let end = min(framePayload.count, offset + chunkSize)
-            let payload = try UltraGridVideoRawFragmentPayload(
-                header: UltraGridVideoPayloadHeader(
-                    bufferNumber: request.frameID,
-                    payloadOffset: UInt32(offset),
-                    payloadByteCount: UInt32(framePayload.count),
-                    geometry: UltraGridVideoPayloadGeometry(
-                        width: try uint16(request.width, "video.width"),
-                        height: try uint16(request.height, "video.height"),
-                        fourCC: try ultraGridRawVideoFourCC(bitsPerPixel: request.bitsPerPixel)
-                    ),
-                    timing: UltraGridVideoPayloadTiming(
-                        frameRateNumerator: try uint16(request.frameRate, "video.frameRate")
-                    )
-                ),
-                fragmentPayload: Data(framePayload[offset..<end])
-            ).encoded()
-            packets.append(RTPPacket(
-                header: RTPPacketHeader(
-                    payloadType: request.payloadType,
-                    marker: fragmentIndex == fragmentCount - 1,
-                    sequenceNumber: request.sequenceStart &+ fragmentIndex,
-                    timestamp: request.timestamp,
-                    ssrc: request.ssrc
-                ),
-                payload: payload
-            ))
-        }
-        return packets
     }
 
     public static func decode(

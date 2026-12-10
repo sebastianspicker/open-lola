@@ -41,16 +41,6 @@ public struct BufferFrameCandidates: Codable, Equatable, Sendable {
         }
         self.note = note
     }
-
-    public init(
-        inReportedRange: [Int],
-        outsideReportedRange: [Int],
-        note: String
-    ) {
-        self.inReportedRange = inReportedRange
-        self.outsideReportedRange = outsideReportedRange
-        self.note = note
-    }
 }
 
 /// Defines `input` and `output` states used to make audio channel layout scope decisions in CoreAudio discovery.
@@ -288,57 +278,6 @@ public struct CoreAudioDeviceInventory: Codable, Equatable, Sendable {
         AudioChannelLayoutSnapshot(scope: scope, streamChannelCounts: count > 0 ? [count] : [])
     }
 
-    public func channelSet(
-        scope: AudioChannelLayoutScope,
-        sourceKind: AudioChannelSourceKind = .coreAudio
-    ) -> AudioChannelSet {
-        let layout: AudioChannelLayoutSnapshot
-        switch scope {
-        case .input:
-            layout = inputChannelLayout
-        case .output:
-            layout = outputChannelLayout
-        }
-
-        return AudioChannelSet(
-            channels: layout.channelLabels.enumerated().map { index, label in
-                AudioChannelDescriptor(
-                    stableSourceIndex: index,
-                    label: label,
-                    sourceKind: sourceKind
-                )
-            }
-        )
-    }
-
-    public func selectedChannelSet(
-        scope: AudioChannelLayoutScope,
-        stableSourceIndices: [Int],
-        sourceKind: AudioChannelSourceKind = .coreAudio
-    ) throws -> AudioChannelSet {
-        let available = channelSet(scope: scope, sourceKind: sourceKind)
-            .sortedByStableSourceIndex
-        let availableIndices = Set(available.map(\.stableSourceIndex))
-        let requestedIndices = Set(stableSourceIndices)
-        guard requestedIndices.count == stableSourceIndices.count else {
-            throw CoreAudioChannelSelectionError.duplicateChannelIndex
-        }
-        for index in stableSourceIndices where !availableIndices.contains(index) {
-            throw CoreAudioChannelSelectionError.channelIndexOutOfRange(
-                index: index,
-                available: available.count
-            )
-        }
-        return AudioChannelSet(
-            channels: available.filter { requestedIndices.contains($0.stableSourceIndex) }
-        )
-    }
-}
-
-/// Reports `duplicateChannelIndex` and `channelIndexOutOfRange` failures that stop invalid CoreAudio discovery work before it reaches a live path.
-public enum CoreAudioChannelSelectionError: Error, Equatable, Sendable {
-    case duplicateChannelIndex
-    case channelIndexOutOfRange(index: Int, available: Int)
 }
 
 /// Reports `noDevices`, `missingDeviceIdentity`, `missingDeviceCapabilities`, and `channelLayoutScopeMismatch` failures that stop invalid CoreAudio discovery work before it reaches a live path.

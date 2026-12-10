@@ -191,7 +191,6 @@ precedence and trust details.
 | `src/station/` | Session lifecycle, monitor, recording, emulation, and multi-SID behavior |
 | `src/ui/` | egui and headless UI controller |
 | `data/camera_modes/` | Tracked camera-mode resources |
-| `ship/` | Ignored local native libraries for optional probes |
 
 ## Windows native libraries
 
@@ -208,15 +207,14 @@ path, from these locations in this order:
    `wpcap.dll`/`Packet.dll`), and an executable directory on a UNC or network
    path is refused.
 
-Nothing else is searched: not `PATH`, the working directory, or the `ship/`
-staging folder. This list applies to the top-level DLL only. Its imports
-resolve from that DLL's directory (`LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`) and
-System32. Media Foundation DLLs load from System32 only.
+Nothing else is searched: not `PATH` or the working directory. This list
+applies to the top-level DLL only. Its imports resolve from that DLL's
+directory (`LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`) and System32. Media Foundation
+DLLs load from System32 only.
 
 The loader does not check signatures or digests, so keep the installation
 directories under your control and use only licensed libraries from known
-sources. See [ship/README.md](ship/README.md) and the repository
-[security policy](../../SECURITY.md).
+sources. See the repository [security policy](../../SECURITY.md).
 
 ## Windows audio (PortAudio/ASIO)
 

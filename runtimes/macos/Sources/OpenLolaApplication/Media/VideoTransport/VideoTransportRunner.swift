@@ -22,13 +22,6 @@ public enum VideoTransportSyntheticSmoke {
     }
 }
 
-/// Exercises a deterministic video capture and frame transport path so regressions remain reproducible without hardware.
-public enum VideoReceiveRenderSyntheticSmoke {
-    public static func run() throws -> VideoTransportReport {
-        try VideoTransportSyntheticSmoke.run()
-    }
-}
-
 /// Executes a bounded video transport run and returns accountable video capture and frame transport evidence.
 public enum VideoTransportRunner {
     public static func run(configuration: VideoTransportRunConfiguration) throws -> VideoTransportReport {

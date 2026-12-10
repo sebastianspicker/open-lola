@@ -47,57 +47,6 @@ public enum NativeAppShellControlMode: String, CaseIterable, Codable, Equatable,
     case advanced
 }
 
-/// Defines the supported choices for native app shell settings group.
-public enum NativeAppShellSettingsGroup: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
-    case workflow
-    case connection
-    case execution
-    case devices
-    case audioCodec
-    case videoCodec
-    case lolaPayload
-    case ports
-    case buffers
-    case reportPaths
-    case sshFallback
-    case preview
-    case externalConnectorNotice
-    case snapshot
-}
-
-/// Defines the values accepted for native app shell settings visibility.
-public enum NativeAppShellSettingsVisibility {
-    public static func visibleGroups(
-        sessionMode: NativeAppShellSessionMode,
-        controlMode: NativeAppShellControlMode
-    ) -> [NativeAppShellSettingsGroup] {
-        var groups: [NativeAppShellSettingsGroup] = [.workflow]
-        switch sessionMode.appExecutionRoute {
-        case .unsupportedExternalConnector:
-            return groups + [.externalConnectorNotice]
-        case .directMacPeer:
-            groups += [.connection, .devices, .execution, .preview, .snapshot]
-            guard controlMode == .advanced else {
-                return groups
-            }
-            groups += [.audioCodec, .videoCodec, .ports, .buffers, .reportPaths, .sshFallback]
-        case .windowsLoLa:
-            groups += [.connection, .devices, .execution, .preview, .snapshot]
-            guard controlMode == .advanced else {
-                return groups
-            }
-            groups += [.lolaPayload, .ports, .reportPaths]
-        case .externalConnector:
-            groups += [.connection, .devices, .execution, .preview, .snapshot]
-            guard controlMode == .advanced else {
-                return groups
-            }
-            groups += [.ports, .reportPaths]
-        }
-        return groups
-    }
-}
-
 public extension NativeAppShellControlMode {
     var displayName: String {
         switch self {

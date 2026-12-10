@@ -18,7 +18,6 @@ import UniformTypeIdentifiers
 #endif
 
 protocol LoLaLiveRaw8VideoSource: AnyObject, Sendable {
-    func start() throws
     func stop()
     func nextPayload() throws -> Data?
     func nextPayload(until deadline: Date) throws -> Data?

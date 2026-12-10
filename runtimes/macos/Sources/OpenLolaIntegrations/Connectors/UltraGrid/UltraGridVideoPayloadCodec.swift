@@ -11,16 +11,6 @@ public struct UltraGridFourCC: Codable, Equatable, Sendable {
     public init(rawValue: UInt32) {
         self.rawValue = rawValue
     }
-    public init(_ text: String) throws {
-        let bytes = Array(text.utf8)
-        guard bytes.count == 4 else {
-            throw UltraGridCompatibilityError.unsupportedMode("fourcc-\(text)")
-        }
-        rawValue = UInt32(bytes[0]) << 24
-            | UInt32(bytes[1]) << 16
-            | UInt32(bytes[2]) << 8
-            | UInt32(bytes[3])
-    }
 }
 /// Encodes the 24-byte UltraGrid raw-video header, including fragment offsets, geometry, and timing flags.
 public struct UltraGridVideoPayloadHeader: Codable, Equatable, Sendable, UltraGridPayloadHeaderPrefixFields {
@@ -160,9 +150,6 @@ public struct UltraGridVideoRawFragmentPayload: PacketCodec {
     public var header: UltraGridVideoPayloadHeader
     public var fragmentPayload: Data
 
-    public var width: UInt16 { header.width }
-    public var height: UInt16 { header.height }
-    public var frameRate: UInt16 { header.frameRateNumerator }
     public var frameID: UInt32 { header.bufferNumber }
     public var payloadOffset: UInt32 { header.payloadOffset }
     public var framePayloadByteCount: UInt32 { header.payloadByteCount }
@@ -246,21 +233,6 @@ public struct UltraGridRTPJPEGHeader: Codable, Equatable, Sendable {
         return header
     }
 
-    public func encoded() throws -> Data {
-        try validate()
-        var data = Data()
-        data.reserveCapacity(Self.byteCount)
-        data.append(typeSpecific)
-        data.append(UInt8((fragmentOffset >> 16) & 0xff))
-        data.append(UInt8((fragmentOffset >> 8) & 0xff))
-        data.append(UInt8(fragmentOffset & 0xff))
-        data.append(type)
-        data.append(quantization)
-        data.append(widthBlocks)
-        data.append(heightBlocks)
-        return data
-    }
-
     public func validate() throws {
         guard fragmentOffset <= Self.maxFragmentOffset else {
             throw UltraGridCompatibilityError.invalidField("jpeg.fragmentOffset", Int(fragmentOffset))
@@ -290,14 +262,6 @@ public struct UltraGridRTPJPEGPayload: PacketCodec {
         return UltraGridRTPJPEGPayload(header: header, scanPayload: payload)
     }
 
-    public func encoded() throws -> Data {
-        try header.validate()
-        try Self.validateScanPayload(scanPayload, fragmentOffset: header.fragmentOffset)
-        var data = try header.encoded()
-        data.append(scanPayload)
-        return data
-    }
-
     private static func validateScanPayload(_ payload: Data, fragmentOffset: UInt32) throws {
         guard !payload.isEmpty else {
             throw UltraGridCompatibilityError.invalidField("jpeg.scanPayload", 0)
@@ -323,11 +287,6 @@ public struct UltraGridRTPH264Payload: PacketCodec {
 
     public static func decode<Bytes: DataProtocol>(_ data: Bytes) throws -> UltraGridRTPH264Payload {
         try UltraGridRTPH264Payload(payload: Data(data))
-    }
-
-    public func encoded() throws -> Data {
-        try Self.validate(payload)
-        return payload
     }
 
     private static func validate(_ payload: Data) throws {

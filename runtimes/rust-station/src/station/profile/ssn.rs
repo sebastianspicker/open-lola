@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 pub const FORMAT_TAG: &str = "open-lola-ssn";
 pub const FORMAT_VERSION: u32 = 1;
 pub const HEADER: &str = "# open-lola-ssn v1";
-pub const LAST_SESSION_NAME: &str = "LastSsn.ssn";
 
 #[derive(Clone, Copy)]
 enum LastSsnSection {

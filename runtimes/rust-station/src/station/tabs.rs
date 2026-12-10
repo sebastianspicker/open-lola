@@ -104,10 +104,6 @@ impl SessionTabBoard {
         }
     }
 
-    pub fn tabs(&self) -> &[SessionTab; 2] {
-        &self.tabs
-    }
-
     pub fn get(&self, tab_id: i32) -> Result<&SessionTab, String> {
         self.tabs
             .iter()
@@ -173,15 +169,6 @@ impl SessionTabBoard {
         } else {
             tab.nic_name = "(DISABLED)".into();
             tab.status = "idle".into();
-        }
-        Ok(())
-    }
-
-    pub fn set_remote_ip(&mut self, tab_id: i32, ip: &str) -> Result<(), String> {
-        let tab = self.get_mut(tab_id)?;
-        tab.remote_ip = ip.trim().to_string();
-        if tab.remote_ip.is_empty() {
-            tab.remote_ip = "127.0.0.1".into();
         }
         Ok(())
     }

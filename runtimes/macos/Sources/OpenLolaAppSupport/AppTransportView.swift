@@ -131,8 +131,6 @@ struct AppTransportView: View {
 }
 
 private struct AppTransportSurfaceModifier: ViewModifier {
-    @Environment(\.appDocumentationRendering) private var appDocumentationRendering
-
     @ViewBuilder
     func body(content: Content) -> some View {
         content

@@ -61,10 +61,7 @@ private func populateVideoFrameTransportFields<Fields: VideoFrameTransportFields
 
 /// Associates `streamID`, `frameSequenceNumber`, `timestampNanoseconds`, and `timestampBasis` with one frame fragment during video transport reassembly.
 public struct VideoTransportFragment: Equatable, Sendable {
-    public static let magic = VideoTransportFormat.magic
-    public static let currentVersion = VideoTransportFormat.currentVersion
     public static let fixedHeaderByteCount = VideoTransportFormat.fixedHeaderByteCount
-    public static let headerGuard = VideoTransportFormat.headerGuard
 
     public var streamID: UInt32
     public var frameSequenceNumber: UInt64
@@ -246,37 +243,8 @@ public enum RawVideoFrameTransport {
         }
     }
 
-    public static func packet(for frame: CapturedVideoFrame) -> VideoTransportPacket {
-        var fields = VideoTransportPacketFields()
-        populateVideoFrameTransportFields(&fields, from: frame)
-        fields.payloadByteCount = payloadByteCount(for: frame)
-        fields.frameFingerprint = frame.fingerprint
-        return VideoTransportPacket(fields)
-    }
-
     public static func payloadByteCount(for frame: CapturedVideoFrame) -> Int {
         frame.width * frame.height * videoTransportBytesPerPixel(for: frame.pixelFormat)
-    }
-
-    public static func fragmentCount(for frame: CapturedVideoFrame, maxPayloadBytes: Int) -> Int {
-        guard maxPayloadBytes > 0 else {
-            return 0
-        }
-        let payloadBytes = payloadByteCount(for: frame)
-        return max(1, Int((Double(payloadBytes) / Double(maxPayloadBytes)).rounded(.up)))
-    }
-
-    public static func fragments(
-        for frame: CapturedVideoFrame,
-        maxPacketBytes: Int = Self.defaultMaxPacketBytes
-    ) throws -> [VideoTransportFragment] {
-        var cursor = try syntheticFragmentCursor(for: frame, maxPacketBytes: maxPacketBytes)
-        var fragments: [VideoTransportFragment] = []
-        fragments.reserveCapacity(cursor.fragmentCount)
-        while let fragment = cursor.next() {
-            fragments.append(fragment)
-        }
-        return fragments
     }
 
     package static func syntheticFragmentCursor(
@@ -290,25 +258,6 @@ public enum RawVideoFrameTransport {
             maxPacketBytes: maxPacketBytes
         )
         return SyntheticFragmentCursor(frame: frame, plan: plan)
-    }
-
-    public static func fragments(
-        for rawFrame: RawCapturedVideoFrame,
-        maxPacketBytes: Int = Self.defaultMaxPacketBytes
-    ) throws -> [VideoTransportFragment] {
-        let frame = rawFrame.metadata
-        let framePayloadByteCount = rawFrame.payload.count
-        let plan = try fragmentationPlan(
-            frame: frame,
-            framePayloadByteCount: framePayloadByteCount,
-            maxPacketBytes: maxPacketBytes
-        )
-        var fragments: [VideoTransportFragment] = []
-        fragments.reserveCapacity(plan.fragmentCount)
-        for fragmentIndex in 0..<plan.fragmentCount {
-            fragments.append(rawFragment(rawFrame: rawFrame, plan: plan, fragmentIndex: fragmentIndex))
-        }
-        return fragments
     }
 
     private static func fragmentationPlan(
@@ -367,22 +316,6 @@ public enum RawVideoFrameTransport {
         )
     }
 
-    private static func rawFragment(
-        rawFrame: RawCapturedVideoFrame,
-        plan: FragmentationPlan,
-        fragmentIndex: Int
-    ) -> VideoTransportFragment {
-        let payloadOffset = fragmentIndex * plan.maxFragmentPayloadBytes
-        let end = min(payloadOffset + plan.maxFragmentPayloadBytes, plan.framePayloadByteCount)
-        return videoTransportFragment(
-            frame: rawFrame.metadata,
-            plan: plan,
-            fragmentIndex: fragmentIndex,
-            payloadOffset: payloadOffset,
-            payload: rawFrame.payload.subdata(in: payloadOffset..<end)
-        )
-    }
-
     private static func videoTransportFragment(
         frame: CapturedVideoFrame,
         plan: FragmentationPlan,
@@ -429,9 +362,6 @@ package struct UdpMediaPreparedVideoFrame: Sendable {
     fileprivate let sourceRoleBytes: Data
     fileprivate let pixelFormatBytes: Data
     package let fragmentCount: Int
-
-    package var frameSequenceNumber: UInt64 { rawFrame.metadata.sequenceNumber }
-    package var timestampNanoseconds: UInt64 { rawFrame.metadata.timestampNanoseconds }
 
     package func makeCursor() -> UdpMediaPreparedVideoCursor {
         UdpMediaPreparedVideoCursor(prepared: self)

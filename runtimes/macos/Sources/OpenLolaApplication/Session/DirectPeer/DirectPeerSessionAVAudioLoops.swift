@@ -195,8 +195,6 @@ struct DirectPeerOpenLolaRawAudioReassemblyState {
         self.maxPendingDeadlines = max(1, maxPendingDeadlines)
     }
 
-    var pendingDeadlineCount: Int { pendingDeadlines.count }
-
     mutating func receive(_ packet: UdpPcmV2Packet) throws -> DirectPeerOpenLolaRawAudioBlock? {
         try validateFragmentCount(packet.header.fragmentCount)
         // Same-deadline raw-audio fragments must describe one playout block:

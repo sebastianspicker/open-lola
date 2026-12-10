@@ -27,26 +27,6 @@ public struct RmeMatrixRouteMetadata: Codable, Equatable, Sendable {
     public var pan: Double
     public var stereoPairID: String?
     public var label: String
-
-    public init(
-        sourceChannelIndex: Int,
-        destinationBusID: String,
-        gainDb: Double,
-        muted: Bool,
-        solo: Bool,
-        pan: Double,
-        stereoPairID: String?,
-        label: String
-    ) {
-        self.sourceChannelIndex = sourceChannelIndex
-        self.destinationBusID = destinationBusID
-        self.gainDb = gainDb
-        self.muted = muted
-        self.solo = solo
-        self.pan = pan
-        self.stereoPairID = stereoPairID
-        self.label = label
-    }
 }
 
 /// Reports `emptyField`, `negativeRevision`, `negativeSourceChannelIndex`, and `nonFiniteGain` failures that stop invalid MADI full-duplex transport work before it reaches a live path.

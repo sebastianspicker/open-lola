@@ -221,39 +221,9 @@ impl AudioBackendInfo {
 }
 
 /// Public view of the process-wide PortAudio binding (no owned Library → no unload).
-pub struct PortAudioLibrary {
-    path: PathBuf,
-}
+pub struct PortAudioLibrary;
 
 impl PortAudioLibrary {
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    pub fn error_text(&self, code: i32) -> String {
-        let _g = pa_lock();
-        with_pa_fns_locked(|fns| error_text_fns(fns, code))
-            .unwrap_or_else(|_| format!("PortAudio error {code}"))
-    }
-
-    pub fn initialize(&mut self) -> Result<(), String> {
-        let _g = pa_lock();
-        ensure_pa_ready_locked()
-    }
-
-    pub fn device_count(&self) -> Result<i32, String> {
-        let _g = pa_lock();
-        with_pa_fns_locked(|fns| {
-            // SAFETY: the surrounding PortAudio ownership and pointer checks establish the operation preconditions.
-            let n = unsafe { (fns.get_device_count)() };
-            if n < 0 {
-                Err(format!("Pa_GetDeviceCount: {}", error_text_fns(fns, n)))
-            } else {
-                Ok(n)
-            }
-        })?
-    }
-
     pub fn devices(&self) -> Result<Vec<PortAudioDeviceInfo>, String> {
         let _g = pa_lock();
         with_pa_fns_locked(|fns| enumerate_devices_locked(fns))?
@@ -428,8 +398,8 @@ pub(super) fn select_device_locked(
 pub fn load_portaudio() -> Result<PortAudioLibrary, String> {
     let _g = pa_lock();
     ensure_pa_ready_locked()?;
-    let path = pa_path_locked()?;
-    Ok(PortAudioLibrary { path })
+    pa_path_locked()?;
+    Ok(PortAudioLibrary)
 }
 
 pub(super) fn pa_path_locked() -> Result<PathBuf, String> {

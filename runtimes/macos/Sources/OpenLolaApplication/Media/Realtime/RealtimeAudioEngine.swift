@@ -236,44 +236,4 @@ public struct RealtimeAudioEngineReport: ReportValidatingArtifact, PrettyJSONCod
  public func encode(to encoder: Encoder) throws {
      try fields.encode(to: encoder)
  }
-
-    public init(
-        id: String,
-        title: String,
-        capturedAt: String,
-        runMode: ReportRunMode,
-        hardwarePath: RealtimeAudioHardwarePath,
-        hardware: HardwareIdentity,
-        configuration: RealtimeAudioEngineConfiguration,
-        safety: RealtimeAudioCallbackSafetyChecklist,
-        runtime: RealtimeAudioRuntimeEvidence,
-        sourceRmeFastestAudioReport: RmeFastestAudioPathReport? = nil,
-        sourceRouteCertificationReport: MacToMacRouteCertificationReport? = nil,
-        runArtifactPath: String? = nil,
-        verdict: MeasurementVerdict,
-        notes: String
-    ) {
-        self.init(.init(
-            metadata: .init(
-                id: id,
-                title: title,
-                capturedAt: capturedAt,
-                runMode: runMode,
-                hardwarePath: hardwarePath
-            ),
-            runtime: .init(
-                hardware: hardware,
-                configuration: configuration,
-                safety: safety,
-                runtime: runtime,
-                sourceRmeFastestAudioReport: sourceRmeFastestAudioReport,
-                sourceRouteCertificationReport: sourceRouteCertificationReport
-            ),
-            outcome: .init(
-                runArtifactPath: runArtifactPath,
-                verdict: verdict,
-                notes: notes
-            )
-        ))
-    }
 }

@@ -47,45 +47,6 @@ extension PeerSessionRunner {
         return packets.count
     }
 
-    @discardableResult
-    public mutating func sendAudioPayload(
-        _ payload: Data,
-        sequenceNumber: UInt64,
-        senderFrameIndex: UInt64,
-        hostTimeNanoseconds: UInt64,
-        streamID: Int = 1
-    ) throws -> Int {
-        try payload.withUnsafeBytes { payloadBytes in
-            try sendAudioPayload(
-                payloadBytes,
-                sequenceNumber: sequenceNumber,
-                senderFrameIndex: senderFrameIndex,
-                hostTimeNanoseconds: hostTimeNanoseconds,
-                streamID: streamID
-            )
-        }
-    }
-
-    @discardableResult
-    public mutating func sendAudioPayload(
-        _ payload: UnsafeRawBufferPointer,
-        sequenceNumber: UInt64,
-        senderFrameIndex: UInt64,
-        hostTimeNanoseconds: UInt64,
-        streamID: Int = 1
-    ) throws -> Int {
-        guard try trySendAudioPayload(
-            payload,
-            sequenceNumber: sequenceNumber,
-            senderFrameIndex: senderFrameIndex,
-            hostTimeNanoseconds: hostTimeNanoseconds,
-            streamID: streamID
-        ) else {
-            throw UdpPcmRouteProbeError.sendFailed(EWOULDBLOCK)
-        }
-        return try audioTransmitPlan(streamID: streamID).mode.fragments.count
-    }
-
     mutating func trySendAudioPayload(
         _ payload: UnsafeRawBufferPointer,
         sequenceNumber: UInt64,
@@ -114,28 +75,6 @@ extension PeerSessionRunner {
             metrics.mediaPacketsSent += 1
         }
         return true
-    }
-
-    @discardableResult
-    public mutating func sendOpusAudioPayload(
-        _ payload: Data,
-        sequenceNumber: UInt64,
-        senderFrameIndex: UInt64,
-        hostTimeNanoseconds: UInt64,
-        streamID: Int = 1,
-        channelCount: Int
-    ) throws -> Int {
-        guard try trySendOpusAudioPayload(
-            payload,
-            sequenceNumber: sequenceNumber,
-            senderFrameIndex: senderFrameIndex,
-            hostTimeNanoseconds: hostTimeNanoseconds,
-            streamID: streamID,
-            channelCount: channelCount
-        ) else {
-            throw UdpPcmRouteProbeError.sendFailed(EWOULDBLOCK)
-        }
-        return 1
     }
 
     mutating func trySendOpusAudioPayload(
@@ -178,31 +117,6 @@ extension PeerSessionRunner {
         return true
     }
 
-    @discardableResult
-    public mutating func sendRawVideoFrame(
-        _ frame: RawCapturedVideoFrame,
-        payloadType: SessionPayloadType = .videoRawFrameFragment
-    ) throws -> Int {
-        try sendVideoPackets(rawVideoPackets(frame, payloadType: payloadType))
-    }
-
-    func rawVideoPackets(
-        _ frame: RawCapturedVideoFrame,
-        payloadType: SessionPayloadType = .videoRawFrameFragment
-    ) throws -> [UdpMediaPacket] {
-        guard state == .running else {
-            throw PeerSessionRunnerError.missingAcceptedConfiguration
-        }
-        guard videoTransport != nil else {
-            throw PeerSessionRunnerError.missingVideoTransport
-        }
-        return try VideoMediaPacketizer.packets(
-            for: frame,
-            maxPacketBytes: try videoPacketByteLimit(),
-            payloadType: payloadType
-        )
-    }
-
     func videoPacketByteLimit() throws -> Int {
         guard state == .running, let acceptedConfiguration else {
             throw PeerSessionRunnerError.missingAcceptedConfiguration
@@ -211,36 +125,6 @@ extension PeerSessionRunner {
             throw PeerSessionRunnerError.missingVideoTransport
         }
         return acceptedConfiguration.mtuBytes
-    }
-
-    @discardableResult
-    mutating func sendVideoPackets<Packets: Collection>(_ packets: Packets) throws -> Int
-    where Packets.Element == UdpMediaPacket {
-        let attempt = try trySendVideoPackets(packets)
-        guard !attempt.wouldBlock else {
-            throw UdpPcmRouteProbeError.sendFailed(EWOULDBLOCK)
-        }
-        return attempt.packetsSent
-    }
-
-    mutating func trySendVideoPackets<Packets: Collection>(
-        _ packets: Packets
-    ) throws -> PeerSessionVideoSendAttempt where Packets.Element == UdpMediaPacket {
-        guard state == .running else {
-            throw PeerSessionRunnerError.missingAcceptedConfiguration
-        }
-        guard let videoTransport else {
-            throw PeerSessionRunnerError.missingVideoTransport
-        }
-        var sent = 0
-        for packet in packets {
-            guard try videoTransport.trySend(packet) == .sent else {
-                return PeerSessionVideoSendAttempt(packetsSent: sent, wouldBlock: true)
-            }
-            metrics.mediaPacketsSent += 1
-            sent += 1
-        }
-        return PeerSessionVideoSendAttempt(packetsSent: sent, wouldBlock: false)
     }
 
     mutating func trySendPreparedVideoPackets(
@@ -311,11 +195,6 @@ extension PeerSessionRunner {
         return decoded.packet
     }
 
-    @discardableResult
-    public mutating func receiveAudioMediaPacketIfAvailable() throws -> UdpMediaPacket? {
-        try receiveDecodedAudioMediaPacketIfAvailable()?.packet
-    }
-
     mutating func receiveDecodedAudioMediaPacketIfAvailable() throws -> PeerSessionReceivedAudioMediaPacket? {
         guard let audioTransport else {
             throw PeerSessionRunnerError.missingAudioTransport
@@ -324,21 +203,6 @@ extension PeerSessionRunner {
             return nil
         }
         return try recordReceivedAudioOrTiming(decoded)
-    }
-
-    @discardableResult
-    public mutating func receiveVideoMediaPacket() throws -> UdpMediaPacket {
-        guard let videoTransport else {
-            throw PeerSessionRunnerError.missingVideoTransport
-        }
-        let decoded = try videoTransport.receiveDecoded(maxByteCount: mediaReceiveByteBudget)
-        _ = try recordReceivedVideo(decoded)
-        return decoded.packet
-    }
-
-    @discardableResult
-    public mutating func receiveVideoMediaPacketIfAvailable() throws -> UdpMediaPacket? {
-        try receiveDecodedVideoMediaPacketIfAvailable()?.packet
     }
 
     mutating func receiveDecodedVideoMediaPacketIfAvailable() throws -> PeerSessionReceivedVideoMediaPacket? {
@@ -353,16 +217,6 @@ extension PeerSessionRunner {
 
     private var mediaReceiveByteBudget: Int {
         peerSessionMediaReceiveByteBudget(acceptedConfiguration: acceptedConfiguration)
-    }
-
-    func waitForIncomingMedia(
-        timeoutMicroseconds: UInt64,
-        additionalReadDescriptor: Int32? = nil
-    ) throws -> Bool {
-        try waitForIncomingMedia(
-            timeoutMicroseconds: timeoutMicroseconds,
-            additionalReadDescriptors: additionalReadDescriptor.map { [$0] } ?? []
-        )
     }
 
     func waitForIncomingMedia(

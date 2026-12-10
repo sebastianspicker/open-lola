@@ -236,10 +236,6 @@ impl V4l2Camera {
         })
     }
 
-    pub fn config(&self) -> &V4l2Config {
-        &self.config
-    }
-
     pub fn cancellation_handle(&self) -> V4l2Cancellation {
         V4l2Cancellation {
             cancelled: Arc::clone(&self.cancellation),

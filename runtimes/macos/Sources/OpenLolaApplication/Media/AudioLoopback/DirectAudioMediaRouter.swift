@@ -7,26 +7,15 @@ import OpenLolaMediaPlatform
 import Foundation
 
 private final class DirectAudioMediaRouterReceiver {
-    private let lock = NSLock()
     var receiver: MadiReceiveEngine
 
     init(receiver: MadiReceiveEngine) {
         self.receiver = receiver
     }
-
-    func route(_ packet: UdpPcmV2Packet, receivedAtHostTimeNanoseconds: UInt64) throws -> MadiReceivePacketResult {
-        lock.lock()
-        defer { lock.unlock() }
-        return try receiver.receive(
-            packet,
-            receivedAtHostTimeNanoseconds: receivedAtHostTimeNanoseconds
-        )
-    }
 }
 
 final class DirectAudioMediaRouter: @unchecked Sendable {
     private var receivers: [UInt32: DirectAudioMediaRouterReceiver] = [:]
-    private let lock = NSLock()
 
     init(
         configuration: SessionConfiguration,
@@ -46,20 +35,6 @@ final class DirectAudioMediaRouter: @unchecked Sendable {
                 )
             )
         }
-    }
-
-    func route(_ packet: UdpPcmV2Packet) throws -> MadiReceivePacketResult {
-        lock.lock()
-        let receiverState = receivers[packet.header.streamID]
-        lock.unlock()
-        guard let receiverState else {
-            throw PeerSessionRunnerError.missingAudioStream
-        }
-        let result = try receiverState.route(
-            packet,
-            receivedAtHostTimeNanoseconds: DispatchTime.now().uptimeNanoseconds
-        )
-        return result
     }
 }
 

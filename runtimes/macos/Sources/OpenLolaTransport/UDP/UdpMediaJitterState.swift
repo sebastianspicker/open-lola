@@ -8,10 +8,6 @@ struct UdpMediaJitterState {
 
     static let maximumTrackedStreams = 256
 
-    var trackedStreamCount: Int {
-        previousTransitByStream.count
-    }
-
     mutating func record(
         payloadType: SessionPayloadType,
         streamID: UInt32,

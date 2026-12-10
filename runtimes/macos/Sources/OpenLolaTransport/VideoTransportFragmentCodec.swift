@@ -50,10 +50,6 @@ public func encoded() throws -> Data {
         return data
     }
 
-    public static func decode<Bytes: DataProtocol>(_ data: Bytes) throws -> VideoTransportFragment {
-        try decode(Data(data))
-    }
-
     public static func decode(_ data: Data) throws -> VideoTransportFragment {
         let timestampBasis = try decodePacketPrefix(data)
         let header = try decodeHeaderFields(data, timestampBasis: timestampBasis)

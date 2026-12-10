@@ -67,11 +67,6 @@ impl Udp {
         self.sock.send_to(buf, addr)
     }
 
-    pub fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
-        let _receive_state = self.lock_receive()?;
-        self.sock.recv_from(buf)
-    }
-
     pub fn recv_vec(&self) -> io::Result<(Vec<u8>, SocketAddr)> {
         let mut state = self.lock_receive()?;
         match self.recv_into_scratch(&mut state) {

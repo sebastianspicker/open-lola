@@ -31,26 +31,4 @@ extension AppExecutionController {
             }
         }
     }
-
-    func validatorCommand(
-        executablePath: String,
-        operatorSurface: NativeAppShellOperatorPrototypeState
-    ) -> Result<[String], Error> {
-        Result {
-            let resolvedExecutable = try AppExecutablePathResolver.verifiedPath(executablePath)
-            switch operatorSurface.sessionMode.appExecutionRoute {
-            case .directMacPeer:
-                return try settings.validatorArguments(executablePath: resolvedExecutable)
-            case .windowsLoLa:
-                return try operatorSurface.windowsLoLaValidatorArguments(executablePath: resolvedExecutable)
-            case .externalConnector(let connector):
-                return try operatorSurface.externalConnectorValidatorArguments(
-                    connector: connector,
-                    executablePath: resolvedExecutable
-                )
-            case .unsupportedExternalConnector:
-                throw NativeAppShellSurfaceValidationError.invalidCommandField("sessionMode")
-            }
-        }
-    }
 }

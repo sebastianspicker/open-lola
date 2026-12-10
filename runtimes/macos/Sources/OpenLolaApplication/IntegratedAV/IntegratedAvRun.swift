@@ -136,10 +136,6 @@ public enum IntegratedAvRunConfigurationError: Error, Equatable, Sendable {
 
 /// Runs the integrated audio/video proof and records synchronized media and system-load evidence.
 public enum IntegratedAvRunner {
-    public static func run(configuration: IntegratedAvRunConfiguration) -> IntegratedAvReport {
-        run(configuration: configuration, videoTransportReport: nil)
-    }
-
     public static func run(
         configuration: IntegratedAvRunConfiguration,
         videoTransportReport: VideoTransportReport?

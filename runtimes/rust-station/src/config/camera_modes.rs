@@ -38,12 +38,6 @@ pub struct CameraMode {
     pub raw_line: String,
 }
 
-impl CameraMode {
-    pub fn is_bayer_mono8(&self) -> bool {
-        self.pixel_format == "Mono8"
-    }
-}
-
 struct ModeFields<'a> {
     id: &'a str,
     vendor: &'a str,

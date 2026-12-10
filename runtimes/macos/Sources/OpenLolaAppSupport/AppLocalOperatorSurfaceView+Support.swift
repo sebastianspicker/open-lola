@@ -507,8 +507,4 @@ enum AppCommandIntentControlPolicy {
     static func stopIntentDisabled(inputsLocked: Bool) -> Bool {
         inputsLocked
     }
-
-    static func stopIntentHelp(inputsLocked: Bool) -> String {
-        help(for: .stopRequested, inputsLocked: inputsLocked)
-    }
 }

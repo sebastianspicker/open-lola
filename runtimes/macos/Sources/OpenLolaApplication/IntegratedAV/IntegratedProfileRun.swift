@@ -136,10 +136,6 @@ public enum IntegratedProfileRunConfigurationError: Error, Equatable, Sendable {
 
 /// Runs the selected integrated profile and combines subordinate lane and benchmark evidence.
 public enum IntegratedProfileRunner {
-    public static func run(configuration: IntegratedProfileRunConfiguration) -> IntegratedProfileReport {
-        run(configuration: configuration, runtimeEvidence: IntegratedProfileRuntimeEvidence())
-    }
-
     public static func run(
         configuration: IntegratedProfileRunConfiguration,
         runtimeEvidence evidence: IntegratedProfileRuntimeEvidence

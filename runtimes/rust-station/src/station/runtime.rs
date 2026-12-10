@@ -189,14 +189,6 @@ impl SessionRuntime {
         snapshot(&self.inner, false)
     }
 
-    pub fn latest_video(&self) -> Option<crate::station::session::VideoPreview> {
-        let (lock, _) = &*self.inner;
-        lock_unpoison(lock)
-            .session_control
-            .as_ref()
-            .and_then(SessionRuntimeControl::latest_video)
-    }
-
     #[cfg(feature = "gui")]
     pub(crate) fn latest_local_video_update(&self, generation: Option<u64>) -> VideoPreviewUpdate {
         let (lock, _) = &*self.inner;

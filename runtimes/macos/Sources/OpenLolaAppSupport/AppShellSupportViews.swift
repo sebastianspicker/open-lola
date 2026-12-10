@@ -27,8 +27,6 @@ struct IntField: View {
     let title: String
     @Binding var value: Int
     let minimumValue: Int
-    @State private var draftText: String?
-    @State private var inputIsInvalid = false
 
     init(_ title: String, value: Binding<Int>, minimumValue: Int = 1) {
         self.title = title

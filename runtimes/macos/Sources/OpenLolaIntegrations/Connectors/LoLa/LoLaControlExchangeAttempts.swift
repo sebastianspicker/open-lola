@@ -10,19 +10,6 @@ import Foundation
 import OpenLolaSessionDomain
 
 func startLoLaControlRetryResponder(
-    configuration: ExternalConnectorSessionConfiguration
-) -> LoLaControlRetryResponderReport {
-    do {
-        let keepAliveDescriptor = try prepareLoLaControlRetryResponderSocket(configuration: configuration)
-        return startLoLaControlRetryResponder(
-            configuration: configuration, reusing: keepAliveDescriptor
-        )
-    } catch {
-        return lolaControlRetryResponderFailure(configuration: configuration, error: error)
-    }
-}
-
-func startLoLaControlRetryResponder(
     configuration: ExternalConnectorSessionConfiguration,
     terminalSession: LoLaControlTerminalSession?,
     monitor: LoLaControlRetryResponderMonitor = LoLaControlRetryResponderMonitor()
@@ -81,19 +68,6 @@ private func lolaControlRetryResponderFailure(
         timeoutSeconds: configuration.durationSeconds,
         runtimeError: String(describing: error)
     )
-}
-
-private func prepareLoLaControlRetryResponderSocket(
-    configuration: ExternalConnectorSessionConfiguration
-) throws -> Int32 {
-    let descriptor = try makeExternalConnectorUdpSocket()
-    try bindExternalConnectorUdp(
-        socket: descriptor,
-        host: configuration.localHost,
-        port: configuration.controlPort
-    )
-    try setExternalConnectorReceiveTimeout(socket: descriptor, seconds: 1)
-    return descriptor
 }
 
 private func startLoLaControlRetryResponderLoop(

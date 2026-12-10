@@ -25,11 +25,6 @@ struct AudioLoopbackSavedDeviceSettings {
     let sampleRate: Double?
     let frames: UInt32?
 
-    init(sampleRate: Double?, frames: UInt32?) {
-        self.sampleRate = sampleRate
-        self.frames = frames
-    }
-
     init(deviceID: AudioObjectID) {
         self.sampleRate = doubleProperty(
             deviceID,

@@ -22,26 +22,6 @@ struct UltraGridSystemMonotonicClock: UltraGridMonotonicClock {
 }
 
 enum UltraGridCompatibilityDatagramBuilder {
-    static func buildDatagrams(
-        configuration: ExternalConnectorSessionConfiguration
-    ) throws -> [UltraGridCompatibilityDatagram] {
-        try buildDatagrams(
-            configuration: configuration,
-            mediaProvider: UltraGridSyntheticMediaProvider()
-        )
-    }
-
-    static func buildDatagrams(
-        configuration: ExternalConnectorSessionConfiguration,
-        mediaProvider: any UltraGridMediaProviding
-    ) throws -> [UltraGridCompatibilityDatagram] {
-        var datagrams: [UltraGridCompatibilityDatagram] = []
-        try forEachDatagram(configuration: configuration, mediaProvider: mediaProvider) {
-            datagrams.append($0)
-        }
-        return datagrams
-    }
-
     static func forEachDatagram(
         configuration: ExternalConnectorSessionConfiguration,
         mediaProvider: any UltraGridMediaProviding,

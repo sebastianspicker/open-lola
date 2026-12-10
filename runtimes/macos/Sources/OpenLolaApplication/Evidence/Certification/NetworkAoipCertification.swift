@@ -128,17 +128,6 @@ public struct NetworkAoipCertificationReport: ReportValidatingArtifact, Codable,
 
 extension NetworkAoipCertificationReport.Metadata: ReportMetadataFields {}
 
-private struct NetworkAoipPassContext {
-    var routeCertificationReport: MacToMacRouteCertificationReport
-    var driftPlcCertificationReport: DriftPlcFixedTargetCertificationReport
-    var aoipEvaluationReport: AoipEvaluationReport
-}
-
-private struct NetworkAoipPassDirectLink {
-    var report: UdpPcmRouteReport
-    var packetCaptureArtifact: String
-}
-
 /// Produces deterministic partial AoIP certification evidence without claiming a measured professional route.
 public enum NetworkAoipCertificationSyntheticSmoke {
     public static func run() -> NetworkAoipCertificationReport {

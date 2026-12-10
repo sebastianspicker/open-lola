@@ -24,8 +24,6 @@ class LoLaAVFoundationPayloadCollectorBase: NSObject, @unchecked Sendable {
         )
     }
 
-    var payloadCount: Int { state.payloadCount }
-
     func waitForPayloads(until deadline: Date) { state.waitForPayloads(until: deadline) }
 
     func result() throws -> [Data] { try state.result() }

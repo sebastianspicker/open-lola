@@ -355,18 +355,6 @@ extension PeerSessionRunner {
         )))
     }
 
-    public mutating func markMediaSocketFailed(reason: String) throws {
-        try beginRecovery(reason: reason)
-    }
-
-    public mutating func restartMedia() throws {
-        guard state == .recovering else {
-            throw PeerSessionRunnerError.missingAcceptedConfiguration
-        }
-        metrics.recoveryEvents += 1
-        try startMedia()
-    }
-
     public mutating func shutdown(reason: String) {
         metrics.shutdownRequests += 1
         if state == .closed {

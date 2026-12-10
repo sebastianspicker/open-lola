@@ -35,15 +35,6 @@ public protocol ReportPrimitiveValidating {
 }
 
 public extension ReportPrimitiveValidating {
-    static func validateVerdictNotRun<V: RawRepresentable>(
-        _ verdict: V,
-        _ failure: @autoclosure () -> ValidationError
-    ) throws where V.RawValue == String {
-        if verdict.rawValue == "notRun" {
-            throw failure()
-        }
-    }
-
     static func validateVerdictPass(
         _ verdict: MeasurementVerdict,
         rules: () throws -> Void
@@ -77,15 +68,6 @@ public extension ReportPrimitiveValidating where ValidationError: ValidationEmpt
 public extension ReportPrimitiveValidating where ValidationError: ValidationEmptyListError {
     static func requireNonEmpty<T>(_ values: [T], _ field: String) throws {
         try ValidationPrimitives.requireNonEmptyList(values, field: field, error: ValidationError.self)
-    }
-}
-
-public extension ReportPrimitiveValidating where ValidationError: ValidationEmptyFieldError & ValidationEmptyListError {
-    static func requireNonEmptyStrings(_ values: [String], _ field: String) throws {
-        try requireNonEmpty(values, field)
-        for value in values {
-            try requireNonEmpty(value, field)
-        }
     }
 }
 

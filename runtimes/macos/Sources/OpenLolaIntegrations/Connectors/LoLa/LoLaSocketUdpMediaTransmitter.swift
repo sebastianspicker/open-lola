@@ -26,14 +26,6 @@ public struct LoLaSocketUdpMediaTransmitter: LoLaUdpMediaTransmitter {
         sleepUntil = { loLaUdpMediaSleepUntil($0) }
     }
 
-    init(send: @escaping (Data, Int32, String, UInt16) throws -> LoLaUdpMediaSendResult) {
-        self.send = send
-        boundSocketForDatagram = nil
-        deadline = nil
-        now = DispatchTime.now
-        sleepUntil = { loLaUdpMediaSleepUntil($0) }
-    }
-
     init(
         boundSocketForDatagram: @escaping (LoLaUdpMediaDatagram) -> Int32,
         send: @escaping (Data, Int32, String, UInt16) throws -> LoLaUdpMediaSendResult = sendLoLaUdpMediaPayload,

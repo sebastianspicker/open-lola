@@ -42,7 +42,7 @@ The applications run with the current user's permissions.
   These rules cover only the top-level DLL. Its imports resolve from that DLL's
   directory (`LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`) and System32. `PATH`, the
   current directory, other files beside the executable, build directories, and
-  archives are never searched. Diagnostic copying uses the same rules.
+  archives are never searched.
 
   Signatures and digests are not checked, so keep install-directory permissions
   tight and use properly licensed libraries. See

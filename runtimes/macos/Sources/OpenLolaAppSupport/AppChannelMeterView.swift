@@ -297,20 +297,3 @@ enum AppChannelMeterAccessibilityPolicy {
 }
 
 // MARK: - Compact meter strip
-
-/// 8-channel compact strip for the main operator window.
-struct AppCompactMeterStrip: View {
-    let levels: [Double]
-    let status: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.xs) {
-            AppChannelMeterView(levels: levels, visibleChannels: 8)
-                .frame(height: 80)
-
-            Text(status)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-    }
-}

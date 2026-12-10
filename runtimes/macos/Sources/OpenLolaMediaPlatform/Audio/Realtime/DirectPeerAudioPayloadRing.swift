@@ -56,10 +56,6 @@ public final class DirectPeerAudioPayloadRing: @unchecked Sendable {
         }
     }
 
-    public var ownerViolationCount: Int {
-        state.ownerViolationCount
-    }
-
     deinit {
         storage.deallocate()
         startFrames.deinitialize(count: capacity)

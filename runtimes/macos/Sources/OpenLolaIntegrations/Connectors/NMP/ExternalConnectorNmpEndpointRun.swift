@@ -152,16 +152,6 @@ private func validateNmpEndpointRunVerdict(_ report: ExternalConnectorNmpEndpoin
 public enum ExternalConnectorNmpEndpointRunRunner {
     public static func run(
         configuration: ExternalConnectorNmpEndpointRunConfiguration,
-        plan: ExternalConnectorNmpPlanReport
-    ) throws -> ExternalConnectorNmpEndpointRunReport {
-        guard configuration.preflightPath == nil else {
-            throw ExternalConnectorSessionError.emptyField("--preflight")
-        }
-        return try run(configuration: configuration, plan: plan, preflight: nil)
-    }
-
-    public static func run(
-        configuration: ExternalConnectorNmpEndpointRunConfiguration,
         plan: ExternalConnectorNmpPlanReport,
         preflight: ExternalConnectorNmpPreflightReport?
     ) throws -> ExternalConnectorNmpEndpointRunReport {

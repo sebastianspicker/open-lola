@@ -79,19 +79,6 @@ public enum JackTripCompatibilityRunner {
     public static func run(
         configuration: ExternalConnectorSessionConfiguration,
         transmitter: any JackTripCompatibilityMediaTransmitting,
-        receiver: any JackTripCompatibilityMediaReceiving
-    ) throws -> JackTripCompatibilityMediaReport {
-        try run(
-            configuration: configuration,
-            transmitter: transmitter,
-            receiver: receiver,
-            audioProvider: JackTripSyntheticAudioFrameProvider()
-        )
-    }
-
-    public static func run(
-        configuration: ExternalConnectorSessionConfiguration,
-        transmitter: any JackTripCompatibilityMediaTransmitting,
         receiver: any JackTripCompatibilityMediaReceiving,
         audioProvider: any JackTripAudioFrameProviding
     ) throws -> JackTripCompatibilityMediaReport {
@@ -428,26 +415,6 @@ public enum JackTripCompatibilityRunner {
     ) -> Int {
         // Each media packet produces one UDP datagram; redundancy is carried in that datagram's packet list.
         configuration.mediaPacketCount
-    }
-
-    public static func buildDatagrams(
-        configuration: ExternalConnectorSessionConfiguration
-    ) throws -> [JackTripCompatibilityDatagram] {
-        try buildDatagrams(
-            configuration: configuration,
-            audioProvider: JackTripSyntheticAudioFrameProvider()
-        )
-    }
-
-    public static func buildDatagrams(
-        configuration: ExternalConnectorSessionConfiguration,
-        audioProvider: any JackTripAudioFrameProviding
-    ) throws -> [JackTripCompatibilityDatagram] {
-        var datagrams: [JackTripCompatibilityDatagram] = []
-        try forEachDatagram(configuration: configuration, audioProvider: audioProvider) {
-            datagrams.append($0)
-        }
-        return datagrams
     }
 
     static func forEachDatagram(

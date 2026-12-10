@@ -21,10 +21,6 @@ struct AppShellSettingsView: View {
         Self.executionSettingsHelp(phase: executionController.phase, isRunning: executionSettingsLocked)
     }
 
-    static func executionSettingsHelp(isRunning: Bool) -> String {
-        executionSettingsHelp(phase: .idle, isRunning: isRunning)
-    }
-
     static func executionSettingsHelp(phase: AppExecutionPhase, isRunning: Bool) -> String {
         isRunning
             ? AppRuntimeInputLock.reason(phase: phase, isRunning: isRunning)

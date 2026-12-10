@@ -3,7 +3,9 @@
 //! The backend loads `libasound` from trusted system directories at runtime.
 //! PCM streams use nonblocking interleaved I/O with finite waits.
 
+#[cfg(any(target_os = "linux", test))]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(any(target_os = "linux", test))]
 use std::sync::Arc;
 #[cfg(any(target_os = "linux", test))]
 use std::time::{Duration, Instant};
@@ -156,17 +158,6 @@ pub enum AlsaError {
 }
 
 pub type AlsaResult<T> = Result<T, AlsaError>;
-
-#[derive(Clone, Debug)]
-pub struct AlsaCancellation {
-    cancelled: Arc<AtomicBool>,
-}
-
-impl AlsaCancellation {
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
-    }
-}
 
 #[cfg(any(target_os = "linux", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -445,20 +436,6 @@ impl AlsaAudio {
         #[cfg(not(target_os = "linux"))]
         {
             0
-        }
-    }
-    pub fn cancellation(&self) -> AlsaCancellation {
-        #[cfg(target_os = "linux")]
-        {
-            AlsaCancellation {
-                cancelled: Arc::clone(&self.driver.cancelled),
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            AlsaCancellation {
-                cancelled: Arc::new(AtomicBool::new(true)),
-            }
         }
     }
 }

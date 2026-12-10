@@ -83,9 +83,7 @@ names only, and is refused on a UNC or network path. Media Foundation loads from
 System32 only. These rules apply to the top-level DLL; its imports resolve from
 that DLL's directory (`LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`) and System32. There is
 no lookup by bare name, `PATH`, other folders next to the executable, build
-directories, or archives. Diagnostic copying uses the same source rules and does
-not add its destination to the search path. The loader does not check
-signatures or digests.
+directories, or archives. The loader does not check signatures or digests.
 
 Settings and profile reads are capped at 1 MiB and read from one opened regular
 file. Writes go to a temporary file in the same directory, which then atomically

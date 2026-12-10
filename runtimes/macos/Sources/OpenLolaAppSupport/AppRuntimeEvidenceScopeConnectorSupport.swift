@@ -2,20 +2,6 @@
 import OpenLolaCore
 
 extension AppRuntimeEvidenceScope {
- static func externalConnectorReportMatchesExecutionKind(
- _ report: ExternalConnectorSessionReport,
- executionKind: AppExecutionKind
- ) -> Bool {
- switch executionKind {
- case .windowsLoLa:
- return report.connector == .lola
- case .externalConnector(let connector):
- return report.connector == connector
- case .directMacPeer, .unsupportedExternalConnector:
- return false
- }
- }
-
  static func externalConnectorReportMismatchMessage(
  _ report: ExternalConnectorSessionReport,
  executionKind: AppExecutionKind

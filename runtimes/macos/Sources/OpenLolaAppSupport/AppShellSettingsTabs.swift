@@ -231,52 +231,6 @@ struct AppWindowsLoLaSettingsTab: View {
         _audioDeviceMode = audioDeviceMode
     }
 
-    init(
-        localHost: Binding<String>,
-        windowsHost: Binding<String>,
-        role: Binding<ExternalConnectorSessionRole>,
-        controlPort: Binding<UInt16>,
-        audioPort: Binding<UInt16>,
-        videoPort: Binding<UInt16>,
-        mediaMode: Binding<ExternalConnectorMediaMode>,
-        payloadMode: Binding<LoLaVideoPayloadKind>,
-        videoWidth: Binding<Int>,
-        videoHeight: Binding<Int>,
-        videoFrameRate: Binding<Int>,
-        videoBitsPerPixel: Binding<Int>,
-        duration: Binding<Int>,
-        outputPath: Binding<String>,
-        sampleRate: Binding<Int>,
-        frames: Binding<Int>,
-        channelCount: Binding<Int>,
-        compression: Binding<Int>,
-        bayer: Binding<Int>
-    ) {
-        self.init(
-            localHost: localHost,
-            windowsHost: windowsHost,
-            role: role,
-            controlTransport: .constant(.udp),
-            controlPort: controlPort,
-            audioPort: audioPort,
-            videoPort: videoPort,
-            mediaMode: mediaMode,
-            payloadMode: payloadMode,
-            videoWidth: videoWidth,
-            videoHeight: videoHeight,
-            videoFrameRate: videoFrameRate,
-            videoBitsPerPixel: videoBitsPerPixel,
-            duration: duration,
-            outputPath: outputPath,
-            sampleRate: sampleRate,
-            frames: frames,
-            channelCount: channelCount,
-            compression: compression,
-            bayer: bayer,
-            audioDeviceMode: .constant(.generated)
-        )
-    }
-
     var body: some View {
         Form {
             TextField("Local host", text: $localHost)

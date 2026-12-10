@@ -7,10 +7,6 @@ enum AppRuntimeInputLock {
         isRunning
     }
 
-    static func canStop(isRunning: Bool) -> Bool {
-        isRunning
-    }
-
     static func reason(phase: AppExecutionPhase, isRunning: Bool) -> String? {
         guard isRunning else {
             return nil

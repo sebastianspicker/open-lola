@@ -4,13 +4,6 @@ import OpenLolaContracts
 // Reads and appends checked little-endian PCM packet integers so codec code cannot disagree on field offsets or widths.
 import Foundation
 
-func udpPcmHasBytes(_ bytes: [UInt8], offset: Int, count: Int) -> Bool {
-    guard offset >= 0, count >= 0, offset <= bytes.count else {
-        return false
-    }
-    return count <= bytes.count - offset
-}
-
 func udpPcmHasBytes(_ bytes: Data, offset: Int, count: Int) -> Bool {
     NetworkByteReader.hasBytes(bytes, offset: offset, count: count)
 }

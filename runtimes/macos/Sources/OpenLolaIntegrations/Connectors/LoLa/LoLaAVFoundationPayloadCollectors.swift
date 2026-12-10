@@ -15,7 +15,6 @@ import CoreImage
 import CoreVideo
 
 protocol LoLaAVFoundationPayloadCollector: AVCaptureVideoDataOutputSampleBufferDelegate {
-    var payloadCount: Int { get }
     func waitForPayloads(until deadline: Date)
     func result() throws -> [Data]
 }

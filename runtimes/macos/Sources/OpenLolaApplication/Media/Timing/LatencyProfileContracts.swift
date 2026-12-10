@@ -342,17 +342,6 @@ func latencyProfile(for audioMode: AudioMode) -> LatencyProfile? {
     LatencyProfilePolicy.profile(forFramesPerBuffer: audioMode.framesPerBuffer)
 }
 
-func udpSampleFormat(for audioMode: AudioMode) -> UdpPcmSampleFormat? {
-    switch audioMode.sampleFormat.lowercased() {
-    case "int16", "int16littleendian":
-        .int16LittleEndian
-    case "float32", "float32littleendian":
-        .float32LittleEndian
-    default:
-        nil
-    }
-}
-
 func isDirectRoute(_ route: RouteIdentity) -> Bool {
     let searchable = [route.label, route.topology].joined(separator: " ").lowercased()
     return searchable.contains("direct") || searchable.contains("loopback")

@@ -288,61 +288,11 @@ extension DirectPeerRealtimeAudioGraph {
 
 #if DEBUG
 // swiftlint:disable:next function_parameter_count
-func setCleanupStateForTesting(
-        inputDeviceID: AudioObjectID?,
-        inputIOProcID: AudioDeviceIOProcID?,
-        outputDeviceID: AudioObjectID?,
-        outputIOProcID: AudioDeviceIOProcID?,
-        originalInputSampleRate: Double?,
-        originalInputBufferFrameSize: UInt32?,
-        originalOutputSampleRate: Double?,
-        originalOutputBufferFrameSize: UInt32?
-    ) {
-        self.inputDeviceID = inputDeviceID
-        self.inputIOProcID = inputIOProcID
-        self.outputDeviceID = outputDeviceID
-        self.outputIOProcID = outputIOProcID
-        self.originalInputSampleRate = originalInputSampleRate
-        self.originalInputBufferFrameSize = originalInputBufferFrameSize
-        self.originalOutputSampleRate = originalOutputSampleRate
-        self.originalOutputBufferFrameSize = originalOutputBufferFrameSize
-    }
-
-    struct DirectPeerCleanupOperationOverrides {
-    var stop: (AudioObjectID, AudioDeviceIOProcID) -> OSStatus = { _, _ in noErr }
-    var destroy: (AudioObjectID, AudioDeviceIOProcID) -> OSStatus = { _, _ in noErr }
-    var setDouble: (
-        AudioObjectID,
-        AudioObjectPropertySelector,
-        AudioObjectPropertyScope,
-        Double
-    ) throws -> Void = { _, _, _, _ in }
-    var setUInt32: (
-        AudioObjectID,
-        AudioObjectPropertySelector,
-        AudioObjectPropertyScope,
-        UInt32
-    ) throws -> Void = { _, _, _, _ in }
-}
-
-func setCleanupOperationOverridesForTesting(_ overrides: DirectPeerCleanupOperationOverrides = .init()) {
-    stopDeviceForTesting = overrides.stop
-    destroyIOProcForTesting = overrides.destroy
-    setDoublePropertyForTesting = overrides.setDouble
-    setUInt32PropertyForTesting = overrides.setUInt32
-}
 
     func setHostTimeConversionForTesting(_ conversion: ((UInt64) -> UInt64?)?) {
         callbackState.hostTimeConversionForTesting = conversion
     }
 
-    func setCallbackTimingTickForTesting(_ tick: (() -> UInt64)?) {
-        callbackState.callbackTimingTickForTesting = tick
-    }
-
-    func lifecycleLockForTesting() -> NSLock {
-        lifecycleLock
-    }
     #endif
 
 }

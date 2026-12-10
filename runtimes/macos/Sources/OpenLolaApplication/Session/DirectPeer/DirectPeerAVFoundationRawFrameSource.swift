@@ -352,27 +352,6 @@ func nextAVRawFrame(
     return source.nextFrame()
 }
 
-func directPeerHostTimedVideoFrame(
-    _ frame: RawCapturedVideoFrame,
-    hostTimeNanoseconds: UInt64
-) -> RawCapturedVideoFrame {
-    RawCapturedVideoFrame(
-        metadata: CapturedVideoFrame(
-            streamID: frame.metadata.streamID,
-            sequenceNumber: frame.metadata.sequenceNumber,
-            timestampNanoseconds: hostTimeNanoseconds,
-            timestampBasis: .hostUptimeNanoseconds,
-            sourceRole: frame.metadata.sourceRole,
-            width: frame.metadata.width,
-            height: frame.metadata.height,
-            pixelFormat: frame.metadata.pixelFormat,
-            frameRate: frame.metadata.frameRate,
-            fingerprint: frame.metadata.fingerprint
-        ),
-        payload: frame.payload
-    )
-}
-
 private struct DirectPeerSyntheticAVRawFrameRequest {
     let sequenceNumber: UInt64
     let streamID: UInt32

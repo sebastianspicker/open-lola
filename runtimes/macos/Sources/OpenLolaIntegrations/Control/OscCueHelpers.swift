@@ -120,10 +120,6 @@ func requireOscNonNegative(_ value: Double, _ field: String) throws {
     )
 }
 
-func requireOscFinite(_ value: Double, _ field: String) throws {
-    try ValidationPrimitives.requireFinite(value, field: field, nonFinite: OscCueValidationError.nonFiniteField)
-}
-
 func requireOscJitterMatch(_ field: String, _ expected: Double, _ actual: Double) throws {
     if abs(expected - actual) > 0.0001 {
         throw OscCueValidationError.jitterSummaryMismatch(

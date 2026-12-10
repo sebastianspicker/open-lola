@@ -12,16 +12,6 @@ pub enum AudioBackend {
     Diagnostic,
 }
 
-impl AudioBackend {
-    pub fn as_preference(self) -> &'static str {
-        match self {
-            Self::PortAudioAsio => "portaudio_asio",
-            Self::Alsa => "alsa",
-            Self::Diagnostic => "diagnostic",
-        }
-    }
-}
-
 impl<'de> Deserialize<'de> for AudioBackend {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = String::deserialize(deserializer)?;

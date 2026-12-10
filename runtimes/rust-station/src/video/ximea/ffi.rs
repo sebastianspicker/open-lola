@@ -169,18 +169,6 @@ impl XiApiLibrary {
         Ok(())
     }
 
-    pub(super) fn close_device_checked(&self, handle: *mut std::ffi::c_void) -> XimeaResult<()> {
-        // SAFETY: caller owns this live xiAPI handle.
-        let code = unsafe { (self.close_device)(handle) };
-        if code != XI_OK {
-            return Err(XimeaError::Native {
-                operation: "xiCloseDevice",
-                detail: code.to_string(),
-            });
-        }
-        Ok(())
-    }
-
     pub(super) fn set_param_int_checked(
         &self,
         handle: *mut std::ffi::c_void,

@@ -7,7 +7,7 @@ mod strict;
 mod tests;
 mod types;
 
-pub use diagnostic::{ensure_shipped_ximea_dll, probe_ximea, CameraBackendInfo};
+pub use diagnostic::{probe_ximea, CameraBackendInfo};
 pub use ffi::{load_xiapi, XiApiLibrary};
 pub use strict::{open_ximea_strict, StrictXimeaCamera};
 pub use types::{

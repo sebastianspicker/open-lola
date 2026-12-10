@@ -53,18 +53,6 @@ public struct VideoReceiverSelection: Codable, Equatable, Sendable {
         self.layout = layout
     }
 
-    public func selectedEnabledStreamIDs(from streams: [VideoStreamDescription]) -> [Int] {
-        let selected = Set(selectedStreamIDs)
-        return streams
-            .filter { selected.contains($0.id) && $0.canSendMedia }
-            .sorted(by: videoStreamPriorityOrder)
-            .map(\.id)
-    }
-
-    public func visibleStreamIDs(from streams: [VideoStreamDescription]) -> [Int] {
-        Array(selectedEnabledStreamIDs(from: streams).prefix(layout.maxVisibleStreams))
-    }
-
     public func validate(against streams: [VideoStreamDescription]) throws {
         guard !selectedStreamIDs.isEmpty else {
             throw VideoTransportValidationError.emptyList("multiVideo.receiverSelection.selectedStreamIDs")
@@ -296,80 +284,4 @@ public struct MultiVideoTransportMetrics: Codable, Equatable, Sendable {
             )
         )
     }
-}
-
-/// Groups `acceptedStreamIDs` and `droppedStreamIDs` into the public MultiVideoDropDecision contract used by video transport.
-public struct MultiVideoDropDecision: Equatable, Sendable {
-    public var acceptedStreamIDs: [Int]
-    public var droppedStreamIDs: [Int]
-
-    public init(acceptedStreamIDs: [Int], droppedStreamIDs: [Int]) {
-        self.acceptedStreamIDs = acceptedStreamIDs
-        self.droppedStreamIDs = droppedStreamIDs
-    }
-}
-
-/// Chooses lower-priority video frames to discard when transport pressure threatens audio or selected video.
-public enum MultiVideoPriorityDropper {
-    public static func select(
-        _ frames: [VideoOutputFrame],
-        streams: [VideoStreamDescription],
-        maxAcceptedFrames: Int
-    ) -> MultiVideoDropDecision {
-        guard maxAcceptedFrames > 0 else {
-            return MultiVideoDropDecision(
-                acceptedStreamIDs: [],
-                droppedStreamIDs: frames.map { Int($0.packet.streamID) }
-            )
-        }
-        let priorities = Dictionary(uniqueKeysWithValues: streams.map { ($0.id, $0.priority) })
-        var accepted: [VideoOutputFrame] = []
-        var dropped: [VideoOutputFrame] = []
-        for frame in frames {
-            insertByPriority(frame, into: &accepted, priorities: priorities)
-            if accepted.count > maxAcceptedFrames {
-                dropped.append(accepted.removeLast())
-            }
-        }
-        return MultiVideoDropDecision(
-            acceptedStreamIDs: accepted.map { Int($0.packet.streamID) },
-            droppedStreamIDs: dropped.map { Int($0.packet.streamID) }
-        )
-    }
-
-    private static func insertByPriority(
-        _ frame: VideoOutputFrame,
-        into accepted: inout [VideoOutputFrame],
-        priorities: [Int: Int]
-    ) {
-        let insertionIndex = accepted.firstIndex { existing in
-            hasHigherPriority(frame, than: existing, priorities: priorities)
-        } ?? accepted.endIndex
-        accepted.insert(frame, at: insertionIndex)
-    }
-
-    private static func hasHigherPriority(
-        _ left: VideoOutputFrame,
-        than right: VideoOutputFrame,
-        priorities: [Int: Int]
-    ) -> Bool {
-        let leftID = Int(left.packet.streamID)
-        let rightID = Int(right.packet.streamID)
-        let leftPriority = priorities[leftID] ?? 0
-        let rightPriority = priorities[rightID] ?? 0
-        if leftPriority == rightPriority {
-            return left.receivedAtNanoseconds < right.receivedAtNanoseconds
-        }
-        return leftPriority > rightPriority
-    }
-}
-
-private func videoStreamPriorityOrder(
-    _ left: VideoStreamDescription,
-    _ right: VideoStreamDescription
-) -> Bool {
-    if left.priority == right.priority {
-        return left.id < right.id
-    }
-    return left.priority > right.priority
 }

@@ -14,12 +14,6 @@ import os
 let directPeerAVMetricsSnapshotIntervalNanoseconds: UInt64 = 100_000_000
 
 public extension DirectPeerSessionSocketRunner {
-    static func runManualAddressAudioVideo(
-        configuration: DirectPeerSessionAVRunConfiguration
-    ) throws -> DirectPeerSessionReport {
-        try runManualAddressAudioVideo(configuration: configuration, onReady: nil)
-    }
-
     /// Runs one A/V peer until `durationSeconds` elapses, the peer pauses, or `stopRequest` is set.
     ///
     /// A stopped run still tears down normally and returns a PARTIAL report that names the stop signal.

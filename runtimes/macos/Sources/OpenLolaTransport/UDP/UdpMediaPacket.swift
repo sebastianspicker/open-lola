@@ -79,18 +79,6 @@ public struct UdpMediaPacket: PacketCodec {
         self.payload = payload
     }
 
-    public static func decode<Bytes: DataProtocol>(_ data: Bytes) throws -> UdpMediaPacket {
-        try decode(Data(data))
-    }
-
-    public static func decode(_ data: Data) throws -> UdpMediaPacket {
-        try decodeWithNestedPayload(data).packet
-    }
-
-    public static func decodeWithNestedPayload<Bytes: DataProtocol>(_ data: Bytes) throws -> UdpMediaDecodedPacket {
-        try decodeWithNestedPayload(Data(data))
-    }
-
     public static func decodeWithNestedPayload(_ data: Data) throws -> UdpMediaDecodedPacket {
         let envelope = try decodedEnvelope(from: data)
         let packet = UdpMediaPacket(header: envelope.header, payload: envelope.payload)

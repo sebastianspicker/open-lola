@@ -346,12 +346,3 @@ private func directP2PArgumentValue(_ name: String, in arguments: [String]) -> S
     let value = arguments[index + 1]
     return value.hasPrefix("--") ? nil : value
 }
-
-private func directP2PArgumentPositiveInt(_ name: String, in arguments: [String]) -> Int? {
-    guard let value = directP2PArgumentValue(name, in: arguments),
-          let number = Int(value),
-          number > 0 else {
-        return nil
-    }
-    return number
-}

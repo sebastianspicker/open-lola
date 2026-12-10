@@ -147,13 +147,6 @@ public enum DirectPeerVideoPacketBudget {
         }
     }
 
-    /// Throws `unsupportedRXBufferProfile` when the profile pair has no packet budget.
-    public static func estimate(
-_ configuration: DirectPeerSessionAVRunConfiguration
-) throws -> DirectPeerVideoPacketBudgetEstimate {
-        try estimate(Shape(configuration))
-    }
-
     /// Estimates the fragment budget; throws `unsupportedRXBufferProfile` for a profile pair without a budget.
     public static func estimate(_ shape: Shape) throws -> DirectPeerVideoPacketBudgetEstimate {
         let normalizedPixelFormat = directPeerNormalizedVideoPixelFormat(shape.pixelFormat)

@@ -4,31 +4,6 @@ import OpenLolaCore
 
 @MainActor
 extension AppExecutionController {
-    func validateReport(executablePath: String) {
-        guard process == nil, !isRunning, phase != .validationRunning else {
-            lastError = "Cannot validate while a run is active."
-            return
-        }
-        resetValidationResult()
-        lastCommand = []
-        guard requireValidationReadiness(.directMacPeer, reportPath: settings.supervisorReportPath) else {
-            return
-        }
-        do {
-            executionKind = .directMacPeer
-            externalConnectorReportPath = nil
-            let arguments = try settings.validatorArguments(
-                executablePath: AppExecutablePathResolver.verifiedPath(executablePath)
-            )
-            runOneShot(arguments: arguments) { [weak self] exitCode in
-                self?.finishValidation(exitCode: exitCode)
-            }
-        } catch {
-            lastError = AppRunFailureMessage.describe(error)
-            status = "Validation unavailable."
-            phase = .validationFailed
-        }
-    }
     func validateReport(operatorSurface: NativeAppShellOperatorPrototypeState) {
         guard process == nil, !isRunning, phase != .validationRunning else {
             lastError = "Cannot validate while a run is active."
@@ -50,9 +25,6 @@ extension AppExecutionController {
             phase = .validationFailed
         }
     }
-    func canValidateReport(operatorSurface: NativeAppShellOperatorPrototypeState) -> Bool {
-        validationReadiness(operatorSurface: operatorSurface).isReady
-    }
     func validationReadiness(operatorSurface: NativeAppShellOperatorPrototypeState) -> AppValidationReadiness {
         switch operatorSurface.sessionMode.appExecutionRoute {
         case .directMacPeer:
@@ -67,12 +39,6 @@ extension AppExecutionController {
         case .unsupportedExternalConnector(let reason):
             return .unsupported(reason)
         }
-    }
-    func requireValidationReadiness(
-        _ kind: AppExecutionKind,
-        reportPath: String
-    ) -> Bool {
-        applyValidationReadiness(validationReadiness(kind, reportPath: reportPath))
     }
     func requireValidationReadiness(operatorSurface: NativeAppShellOperatorPrototypeState) -> Bool {
         applyValidationReadiness(validationReadiness(operatorSurface: operatorSurface))

@@ -66,68 +66,6 @@ public enum NativeAppShellExecutionValidationError: Error, Equatable, Sendable {
 
 /// Defines the validated fields for native app shell execution settings.
 public struct NativeAppShellExecutionSettings: Codable, Equatable, Sendable {
-    public struct Paths: Equatable, Sendable {
-        public let plan: String
-        public let supervisorReport: String
-        public let connectionPreflightReport: String
-
-        public init(plan: String, supervisorReport: String, connectionPreflightReport: String) {
-            self.plan = plan
-            self.supervisorReport = supervisorReport
-            self.connectionPreflightReport = connectionPreflightReport
-        }
-    }
-
-    public struct Behavior: Equatable, Sendable {
-        public let executionMode: DirectPeerTwoPeerRunExecutionMode
-        public let execute: Bool
-        public let requirePreflight: Bool
-        public let sshFallbackExplicitlySelected: Bool
-        public let sshFallbackReason: String
-        public let readinessDelayMilliseconds: Int
-
-        public init(
-            executionMode: DirectPeerTwoPeerRunExecutionMode,
-            execute: Bool,
-            requirePreflight: Bool,
-            sshFallbackExplicitlySelected: Bool,
-            sshFallbackReason: String,
-            readinessDelayMilliseconds: Int
-        ) {
-            self.executionMode = executionMode
-            self.execute = execute
-            self.requirePreflight = requirePreflight
-            self.sshFallbackExplicitlySelected = sshFallbackExplicitlySelected
-            self.sshFallbackReason = sshFallbackReason
-            self.readinessDelayMilliseconds = readinessDelayMilliseconds
-        }
-    }
-
-    public struct SSH: Equatable, Sendable {
-        public let macAHost: String
-        public let macBHost: String
-        public let macAWorkingDirectory: String
-        public let macBWorkingDirectory: String
-        public let executable: String
-        public let scpExecutable: String
-
-        public init(
-            macAHost: String,
-            macBHost: String,
-            macAWorkingDirectory: String,
-            macBWorkingDirectory: String,
-            executable: String,
-            scpExecutable: String
-        ) {
-            self.macAHost = macAHost
-            self.macBHost = macBHost
-            self.macAWorkingDirectory = macAWorkingDirectory
-            self.macBWorkingDirectory = macBWorkingDirectory
-            self.executable = executable
-            self.scpExecutable = scpExecutable
-        }
-    }
-
     public var planPath: String
     public var supervisorReportPath: String
     public var executionMode: DirectPeerTwoPeerRunExecutionMode
@@ -161,24 +99,6 @@ public struct NativeAppShellExecutionSettings: Codable, Equatable, Sendable {
         macBWorkingDirectory = ""
         sshExecutable = "/usr/bin/ssh"
         scpExecutable = "/usr/bin/scp"
-    }
-
-    public init(paths: Paths, behavior: Behavior, ssh: SSH) {
-        planPath = paths.plan
-        supervisorReportPath = paths.supervisorReport
-        executionMode = behavior.executionMode
-        execute = behavior.execute
-        requirePreflight = behavior.requirePreflight
-        connectionPreflightReportPath = paths.connectionPreflightReport
-        sshFallbackExplicitlySelected = behavior.sshFallbackExplicitlySelected
-        sshFallbackReason = behavior.sshFallbackReason
-        readinessDelayMilliseconds = behavior.readinessDelayMilliseconds
-        macASSH = ssh.macAHost
-        macBSSH = ssh.macBHost
-        macAWorkingDirectory = ssh.macAWorkingDirectory
-        macBWorkingDirectory = ssh.macBWorkingDirectory
-        sshExecutable = ssh.executable
-        scpExecutable = ssh.scpExecutable
     }
 
     /// The preflight requirement a run will actually use: only two-Mac (ssh) runs need one; local runs skip it.
@@ -356,25 +276,6 @@ public struct NativeAppShellExecutionReport: Codable, Equatable, Sendable {
         validationExitCode = validation.exitCode
         verdict = outcome.verdict
         notes = outcome.notes
-    }
-
-    public func validate() throws {
-        try requireNativeAppExecutionNonEmpty(id, "id")
-        guard !command.isEmpty else {
-            throw NativeAppShellExecutionValidationError.emptyField("command")
-        }
-        try requireNativeAppExecutionNonEmpty(startedAt, "startedAt")
-        try requireNativeAppExecutionNonEmpty(stdoutPath, "stdoutPath")
-        try requireNativeAppExecutionNonEmpty(stderrPath, "stderrPath")
-        try requireNativeAppExecutionNonEmpty(notes, "notes")
-        if verdict == .pass {
-            guard exitCode == 0 else {
-                throw NativeAppShellExecutionValidationError.passWithoutSuccessfulExit
-            }
-            guard validationExitCode == 0 else {
-                throw NativeAppShellExecutionValidationError.passWithoutValidatedReport
-            }
-        }
     }
 }
 

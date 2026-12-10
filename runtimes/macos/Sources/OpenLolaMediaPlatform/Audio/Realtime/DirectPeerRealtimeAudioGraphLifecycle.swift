@@ -62,10 +62,6 @@ extension DirectPeerRealtimeAudioGraph {
         return preflight
     }
 
-    public func start(deviceID: AudioObjectID) throws {
-        try start(inputDeviceID: deviceID, outputDeviceID: deviceID)
-    }
-
     public func start(inputDeviceID: AudioObjectID, outputDeviceID: AudioObjectID) throws {
         try start(inputDeviceID: inputDeviceID as AudioObjectID?, outputDeviceID: outputDeviceID)
     }

@@ -43,7 +43,6 @@ public enum VideoTransportFormat: String, Codable, Equatable, Sendable {
     public static let currentVersion: UInt8 = 2
     public static let fixedHeaderByteCount = 72
     public static let headerGuard: UInt32 = 0x3146_564F
-    public static let magicByteCount = 4
     public static let versionOffset = 4
     public static let timestampBasisOffset = 5
     public static let fingerprintByteCountOffset = 6

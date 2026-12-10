@@ -1,5 +1,4 @@
-use super::{RecordingSetup, StationUIController};
-use crate::config::StationSettings;
+use super::StationUIController;
 use crate::net::MediaKind;
 use crate::station::av_productivity::{
     estimate_tx_bandwidth_mbps, layout_geometry, multi_camera_index, set_process_priority,
@@ -103,65 +102,6 @@ impl StationUIController {
         Ok(())
     }
 
-    pub fn set_recording_setup(&mut self, setup: RecordingSetup<'_>) -> Value {
-        let RecordingSetup {
-            mode,
-            path,
-            local_audio,
-            remote_audio,
-            local_video,
-            remote_video,
-            video_format,
-            enabled,
-        } = setup;
-        if self.settings_are_locked() {
-            return json!({"ok": false, "error": "runtime settings are locked while a session is active"});
-        }
-        let mut m = mode.trim().to_ascii_lowercase();
-        if m == "audio+video" {
-            m = "av".into();
-        }
-        if m == "audio_only" {
-            m = "audio".into();
-        }
-        if m == "video_only" {
-            m = "video".into();
-        }
-        if !matches!(m.as_str(), "av" | "audio" | "video") {
-            m = "av".into();
-        }
-        self.state.record_mode = m.clone();
-        if !path.is_empty() {
-            self.state.record_path = path.into();
-        }
-        self.state.record_local_audio = local_audio;
-        self.state.record_remote_audio = remote_audio;
-        self.state.record_local_video = local_video;
-        self.state.record_remote_video = remote_video;
-        let fmt = video_format.to_ascii_lowercase();
-        self.state.record_video_format = fmt.clone();
-        let en = enabled.unwrap_or(true);
-        self.state.record_enabled = en;
-        self.settings.recording.enabled = en;
-        self.settings.recording.path = self.state.record_path.clone();
-        self.settings.recording.record_local_audio = local_audio;
-        self.settings.recording.record_remote_audio = remote_audio;
-        self.settings.recording.record_local_video = local_video;
-        self.settings.recording.record_remote_video = remote_video;
-        self.settings.recording.mode = m.clone();
-        self.settings.recording.video_format = fmt.clone();
-        json!({
-            "mode": m,
-            "path": self.state.record_path,
-            "record_local_audio": local_audio,
-            "record_remote_audio": remote_audio,
-            "record_local_video": local_video,
-            "record_remote_video": remote_video,
-            "video_format": fmt,
-            "enabled": en,
-        })
-    }
-
     /// Enable A/V test-signal mode (689/750 Hz −12 dBFS + SMPTE on stream path).
     ///
     /// This only updates the configuration for the next session and therefore
@@ -244,30 +184,6 @@ impl StationUIController {
             "continuous_live": self.state.continuous_live,
             "live_running": self.live.is_running(),
         })
-    }
-
-    pub fn get_report(&self) -> Value {
-        let mut base = json!({
-            "ok": self.state.status == "connected"
-                || self.state.status == "ready"
-                || self.state.status == "streaming",
-            "status": self.state.status,
-            "state": self.state.to_json(),
-            "last_result": self.state.last_result,
-            "session_tabs": self.session_board.to_dict(),
-        });
-        if let Value::Object(ref mut m) = base {
-            if let Value::Object(prod) = self.productivity_report_fields() {
-                for (k, v) in prod {
-                    m.insert(k, v);
-                }
-            }
-        }
-        base
-    }
-
-    pub fn settings(&self) -> &StationSettings {
-        &self.settings
     }
 
     pub fn board(&self) -> &SessionTabBoard {

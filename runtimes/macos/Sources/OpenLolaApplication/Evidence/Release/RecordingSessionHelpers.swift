@@ -97,23 +97,6 @@ func optionalRecordingRunPositiveUInt32(
     return UInt32(integer)
 }
 
-func optionalRecordingRunPositiveDouble(
-    _ argument: String,
-    _ values: [String: String],
-    defaultValue: Double
-) throws -> Double {
-    guard let value = values[argument] else {
-        return defaultValue
-    }
-    guard let double = Double(value) else {
-        throw RecordingSessionRunConfigurationError.invalidDouble(argument: argument, value: value)
-    }
-    guard double > 0 else {
-        throw RecordingSessionRunConfigurationError.nonPositiveArgument(argument)
-    }
-    return double
-}
-
 func requiredRecordingRunPositiveDouble(
     _ argument: String,
     _ values: [String: String]

@@ -35,10 +35,6 @@ final class SPSCAtomicRingState: @unchecked Sendable {
         open_lola_atomic_u64_init(&ownerViolationCountStorage, 0)
     }
 
-    var ownerViolationCount: Int {
-        Int(open_lola_atomic_u64_load(&ownerViolationCountStorage))
-    }
-
     @inline(__always)
     func validateProducer() -> Bool {
         validateSingleOwner(&producerThreadID)

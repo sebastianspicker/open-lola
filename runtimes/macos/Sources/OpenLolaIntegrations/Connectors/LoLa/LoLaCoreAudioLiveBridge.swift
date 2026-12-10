@@ -338,8 +338,3 @@ func int16LittleEndianData(fromInterleavedFloat samples: [Float]) -> Data {
     }
     return data
 }
-
-private func float32LittleEndianData(from samples: [Float]) -> Data {
-    var samples = samples
-    return samples.withUnsafeMutableBytes { Data($0) }
-}

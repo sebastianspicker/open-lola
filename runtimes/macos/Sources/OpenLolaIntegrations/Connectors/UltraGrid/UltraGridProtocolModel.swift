@@ -69,7 +69,6 @@ public enum UltraGridPCMAudioTag {
 
 /// Packs and unpacks UltraGrid substream identifiers and buffer numbers in their shared header word.
 public enum UltraGridPayloadHeaderPacking {
-    public static let bufferNumberBitCount: UInt32 = 22
     public static let substreamIDMask: UInt32 = 0x03ff
     public static let bufferNumberMask: UInt32 = 0x003f_ffff
 

@@ -50,12 +50,9 @@ extension Font {
 enum AppWindowSize {
     static let operatorMinWidth: CGFloat = 1024
     static let operatorMinHeight: CGFloat = 720
-    static let sessionMonitorMinWidth: CGFloat = 1080
-    static let sessionMonitorMinHeight: CGFloat = 720
     static let settingsMinWidth: CGFloat = 540
     static let settingsMaxWidth: CGFloat = 800
     static let settingsWidth: CGFloat = 680
-    static let sidebarWidth: CGFloat = 248
     static let inspectorWidth: CGFloat = 320
 }
 
@@ -106,14 +103,6 @@ enum AppSessionState: String, CaseIterable {
         case .error: "exclamationmark.triangle.fill"
         }
     }
-
-    var isAnimated: Bool {
-        switch self {
-        case .connecting, .validating:
-            true
-        default: false
-        }
-    }
 }
 
 // MARK: - Design-system-aware panel
@@ -143,18 +132,6 @@ struct DesignPanel<Content: View>: View {
         .overlay {
             RoundedRectangle(cornerRadius: AppDesignSystem.panelCornerRadius, style: .continuous)
                 .stroke(AppDesignSystem.panelBorder, lineWidth: AppDesignSystem.panelHairlineWidth)
-        }
-    }
-}
-
-// MARK: - Monospaced-digit label helpers
-
-extension LabeledContent where Label == Text, Content == Text {
-    /// Numeric value rendered with `.monospacedDigit()` for stable layout.
-    static func metric(_ label: String, value: String) -> some View {
-        LabeledContent(label) {
-            Text(value)
-                .monospacedDigit()
         }
     }
 }

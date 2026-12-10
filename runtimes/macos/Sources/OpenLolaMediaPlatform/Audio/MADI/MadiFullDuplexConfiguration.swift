@@ -370,37 +370,6 @@ public struct MadiFullDuplexSessionConfiguration: Codable, Equatable, Sendable {
         )
     }
 
-    public static func fromSessionConfiguration(
-        _ session: SessionConfiguration,
-        localPeerID: String,
-        remotePeerID: String,
-        inputDeviceUID: String,
-        outputDeviceUID: String
-    ) throws -> MadiFullDuplexSessionConfiguration {
-        guard session.videoStreams.filter(\.isEnabled).isEmpty else {
-            throw MadiFullDuplexError.enabledVideoNotAllowed
-        }
-        guard let audio = session.audioStreams.first(where: { $0.direction == .bidirectional }) else {
-            throw MadiFullDuplexError.noBidirectionalAudioStream
-        }
-        let pair = try MadiFullDuplexAudioPair(localToRemote: audio, remoteToLocal: audio)
-        return MadiFullDuplexSessionConfiguration(
-            session: Session(
-                id: session.sessionID,
-                localPeerID: localPeerID,
-                remotePeerID: remotePeerID,
-                localEndpoint: SessionNetworkEndpoint(host: "0.0.0.0", port: session.audioEndpoint.port),
-                remoteEndpoint: session.audioEndpoint
-            ),
-            devices: Devices(inputUID: inputDeviceUID, outputUID: outputDeviceUID),
-            media: Media(audioPair: pair, packetCount: 1),
-            transport: Transport(
-                maxTransmissionUnitBytes: session.mtuBytes,
-                rxBufferProfile: session.rxBufferProfile
-            )
-        )
-    }
-
     public func validate() throws {
         try MadiFullDuplexValidator.requireNonEmpty(sessionID, "sessionID")
         try MadiFullDuplexValidator.requireNonEmpty(localPeerID, "localPeerID")

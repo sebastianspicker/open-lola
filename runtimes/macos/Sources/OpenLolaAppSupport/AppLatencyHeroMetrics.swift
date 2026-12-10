@@ -50,13 +50,6 @@ struct AppLatencyHeroMetrics: Equatable {
         case decodeFailure(String)
     }
 
-    static func load(fromSupervisorReportPath path: String) -> AppLatencyHeroMetrics? {
-        guard case .loaded(let metrics) = loadResult(fromSupervisorReportPath: path) else {
-            return nil
-        }
-        return metrics
-    }
-
     static func loadResult(fromSupervisorReportPath path: String) -> LoadResult {
         guard FileManager.default.fileExists(atPath: path) else {
             return .absent
@@ -92,15 +85,6 @@ struct AppLatencyHeroMetrics: Equatable {
             return .absent
         }
         return .loaded(metrics)
-    }
-
-    static func make(from reports: [DirectPeerSessionReport]) -> AppLatencyHeroMetrics? {
-        make(
-            from: reports,
-            expectedPeerReportCount: reports.count,
-            loadFailures: [],
-            supervisorVerdict: .pass
-        )
     }
 
     static func make(

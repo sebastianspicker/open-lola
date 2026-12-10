@@ -10,12 +10,6 @@ import Foundation
 
 /// Runs DirectPeerSessionSocketRunner while keeping its stateful execution separate from report validation.
 public enum DirectPeerSessionSocketRunner {
-    public static func runManualAddress(
-        configuration: DirectPeerSessionManualRunConfiguration
-    ) throws -> DirectPeerSessionReport {
-        try runManualAddress(configuration: configuration, onReady: nil)
-    }
-
     /// Runs one audio-only peer; a set `stopRequest` ends the packet exchange early with a PARTIAL report naming the signal.
     public static func runManualAddress(
         configuration: DirectPeerSessionManualRunConfiguration,

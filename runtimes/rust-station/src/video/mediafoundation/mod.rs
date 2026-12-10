@@ -289,10 +289,6 @@ impl MfCamera {
         Ok(Self { config, inner })
     }
 
-    pub fn config(&self) -> &MfConfig {
-        &self.config
-    }
-
     /// Blocks for the next frame and returns it as `(pixels, "Mono8" | "RGB24")`.
     pub fn grab(&mut self) -> MfResult<(Vec<u8>, String)> {
         let pixels = self.inner.grab(self.config.output)?;

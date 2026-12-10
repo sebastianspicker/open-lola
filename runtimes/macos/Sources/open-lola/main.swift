@@ -45,7 +45,6 @@ func runOpenLolaCommand(_ arguments: [String]) throws {
 
 protocol Command {
     var name: String { get }
-    var argumentCount: Int { get }
 
     func run(args: [String]) throws
 }
@@ -105,15 +104,6 @@ private func udpPcmOneShotCommands() -> [any Command] {
 
 func printVerdict(_ verdict: MeasurementVerdict) {
     print("VERDICT: \(verdict.rawValue.uppercased())")
-}
-
-func printSummary() {
-    let summary = CapabilitySummary.current
-
-    print(summary.description)
-    for capability in summary.capabilities {
-        print("- \(capability)")
-    }
 }
 
 func printTopLevelUsage() {

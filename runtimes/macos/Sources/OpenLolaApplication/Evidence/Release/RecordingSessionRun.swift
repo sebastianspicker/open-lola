@@ -181,25 +181,6 @@ public enum RecordingSessionRunConfigurationError: Error, Equatable, Sendable {
 }
 /// Runs the recording-session artifact evaluation from supplied artifacts while retaining their measurement provenance in the resulting report.
 public enum RecordingSessionRunner {
-    public static func run(configuration: RecordingSessionRunConfiguration) throws -> RecordingSessionArtifactReport {
-        let baselineData: Data
-        do {
-            baselineData = try BoundedFileReader.data(atPath: configuration.integratedBaselinePath)
-        } catch {
-            throw RecordingSessionRunConfigurationError.integratedBaselineReadFailed(
-                configuration.integratedBaselinePath
-            )
-        }
-        let baseline: IntegratedAvReport
-        do {
-            baseline = try IntegratedAvReport.decode(from: baselineData)
-        } catch {
-            throw RecordingSessionRunConfigurationError.integratedBaselineDecodeFailed(
-                configuration.integratedBaselinePath
-            )
-        }
-        return try run(configuration: configuration, integratedBaseline: baseline)
-    }
     public static func run(
         configuration: RecordingSessionRunConfiguration,
         integratedBaseline: IntegratedAvReport

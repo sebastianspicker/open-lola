@@ -27,53 +27,6 @@ public enum LoLaParityFeatureStatus: String, Codable, Equatable, Sendable {
 
 /// Captures structured result required to validate, interpret, and reproduce a LoLa-parity deferral result.
 public struct LoLaParityDeferredFeature: Codable, Equatable, Sendable {
-    public struct Identity: Sendable {
-        public let id: String
-        public let title: String
-        public let category: LoLaParityFeatureCategory
-        public let status: LoLaParityFeatureStatus
-
-        public init(
-            id: String,
-            title: String,
-            category: LoLaParityFeatureCategory,
-            status: LoLaParityFeatureStatus
-        ) {
-            self.id = id
-            self.title = title
-            self.category = category
-            self.status = status
-        }
-    }
-
-    public struct Promotion: Sendable {
-        public let gate: String
-        public let requiredEvidence: [String]
-        public let measuredReportID: String
-
-        public init(gate: String, requiredEvidence: [String], measuredReportID: String) {
-            self.gate = gate
-            self.requiredEvidence = requiredEvidence
-            self.measuredReportID = measuredReportID
-        }
-    }
-
-    public struct Safety: Sendable {
-        public let preservesDefaultAudioPlayoutLatency: Bool
-        public let changesNativeUdpPcmDefaults: Bool
-        public let uiOwnsRealtimePaths: Bool
-
-        public init(
-            preservesDefaultAudioPlayoutLatency: Bool,
-            changesNativeUdpPcmDefaults: Bool,
-            uiOwnsRealtimePaths: Bool
-        ) {
-            self.preservesDefaultAudioPlayoutLatency = preservesDefaultAudioPlayoutLatency
-            self.changesNativeUdpPcmDefaults = changesNativeUdpPcmDefaults
-            self.uiOwnsRealtimePaths = uiOwnsRealtimePaths
-        }
-    }
-
     public var featureId: String
     public var title: String
     public var category: LoLaParityFeatureCategory
@@ -85,25 +38,6 @@ public struct LoLaParityDeferredFeature: Codable, Equatable, Sendable {
     public var changesNativeUdpPcmDefaults: Bool
     public var uiOwnsRealtimePaths: Bool
     public var notes: String
-
-    public init(
-        identity: Identity,
-        promotion: Promotion,
-        safety: Safety,
-        notes: String
-    ) {
-        self.featureId = identity.id
-        self.title = identity.title
-        self.category = identity.category
-        self.status = identity.status
-        self.promotionGate = promotion.gate
-        self.requiredEvidenceBeforePromotion = promotion.requiredEvidence
-        self.ownMeasuredReportId = promotion.measuredReportID
-        self.preservesDefaultAudioPlayoutLatency = safety.preservesDefaultAudioPlayoutLatency
-        self.changesNativeUdpPcmDefaults = safety.changesNativeUdpPcmDefaults
-        self.uiOwnsRealtimePaths = safety.uiOwnsRealtimePaths
-        self.notes = notes
-    }
 }
 
 /// Describes failures that prevent LoLa-parity deferral inputs or evidence from satisfying the required validation invariants.
@@ -126,42 +60,6 @@ public enum LoLaParityDeferredValidationError: Error, Equatable, Sendable,
 
 /// Captures report contents required to validate, interpret, and reproduce a LoLa-parity deferral result.
 public struct LoLaParityDeferredLedgerReport: ReportValidatingArtifact, Codable, Equatable, Sendable {
-    public struct Identity: Sendable {
-        public let id: String
-        public let title: String
-        public let capturedAt: String
-        public let runMode: MeasurementMethodology
-
-        public init(id: String, title: String, capturedAt: String, runMode: MeasurementMethodology) {
-            self.id = id
-            self.title = title
-            self.capturedAt = capturedAt
-            self.runMode = runMode
-        }
-    }
-
-    public struct PromotionPolicy: Sendable {
-        public let nativePacketContractID: String
-        public let nativePacketContractDefaultsProtected: Bool
-        public let g10PassRequiredBeforePromotion: Bool
-        public let fastestPathBlockedByParity: Bool
-
-        public init(
-            nativePacketContractID: String,
-            nativePacketContractDefaultsProtected: Bool,
-            g10PassRequiredBeforePromotion: Bool,
-            fastestPathBlockedByParity: Bool
-        ) {
-            self.nativePacketContractID = nativePacketContractID
-            self.nativePacketContractDefaultsProtected = nativePacketContractDefaultsProtected
-            self.g10PassRequiredBeforePromotion = g10PassRequiredBeforePromotion
-            self.fastestPathBlockedByParity = fastestPathBlockedByParity
-        }
-    }
-
-    public enum OutcomeDomain {}
-    public typealias Outcome = ImmutableReportOutcome<OutcomeDomain>
-
     public var id: String
     public var title: String
     public var capturedAt: String
@@ -173,25 +71,6 @@ public struct LoLaParityDeferredLedgerReport: ReportValidatingArtifact, Codable,
     public var features: [LoLaParityDeferredFeature]
     public var verdict: MeasurementVerdict
     public var notes: String
-
-    public init(
-        identity: Identity,
-        promotionPolicy: PromotionPolicy,
-        features: [LoLaParityDeferredFeature],
-        outcome: Outcome
-    ) {
-        self.id = identity.id
-        self.title = identity.title
-        self.capturedAt = identity.capturedAt
-        self.runMode = identity.runMode
-        self.nativePacketContractId = promotionPolicy.nativePacketContractID
-        self.nativePacketContractDefaultsProtected = promotionPolicy.nativePacketContractDefaultsProtected
-        self.g10PassRequiredBeforePromotion = promotionPolicy.g10PassRequiredBeforePromotion
-        self.fastestPathBlockedByParity = promotionPolicy.fastestPathBlockedByParity
-        self.features = features
-        self.verdict = outcome.verdict
-        self.notes = outcome.notes
-    }
 
     public static func decode(from data: Data) throws -> LoLaParityDeferredLedgerReport {
         try JSONDecoder().decode(LoLaParityDeferredLedgerReport.self, from: data)

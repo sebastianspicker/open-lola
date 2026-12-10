@@ -80,20 +80,6 @@ public struct PerformanceCounterSummary: Codable, Equatable, Sendable, LatencyPe
         )
     }
 
-    public mutating func record(_ microseconds: Double) {
-        recordedSamplesMicroseconds.append(microseconds)
-        finalize()
-    }
-
-    public mutating func finalize() {
-        guard !recordedSamplesMicroseconds.isEmpty else {
-            return
-        }
-        let samples = recordedSamplesMicroseconds
-        self = PerformanceCounterSummary.fromSamples(samples)
-        recordedSamplesMicroseconds = samples
-    }
-
     enum CodingKeys: String, CodingKey, LatencyPercentileCodingKeys {
         case sampleCount
         case p50Microseconds

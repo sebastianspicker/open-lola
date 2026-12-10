@@ -385,31 +385,8 @@ func deferVideoFrameForSync(
     deferredFrame = frame
 }
 
-func deferVideoFrameForSync(
-    _ frame: RawCapturedVideoFrame,
-    deferredFrame: inout RawCapturedVideoFrame?,
-    result: inout DirectPeerVideoRXDrainResult
-) {
-    if deferredFrame != nil {
-        result.framesReplacedDuringSyncDefer += 1
-        result.framesDroppedForSync += 1
-    }
-    deferredFrame = frame
-}
-
 func dropDeferredVideoFrameAtShutdown(
     _ deferredFrame: inout DirectPeerPreparedVideoFrame?,
-    metrics: inout DirectPeerSessionAVRuntimeMetrics
-) {
-    guard deferredFrame != nil else {
-        return
-    }
-    metrics.videoFramesDroppedForSync += 1
-    deferredFrame = nil
-}
-
-func dropDeferredVideoFrameAtShutdown(
-    _ deferredFrame: inout RawCapturedVideoFrame?,
     metrics: inout DirectPeerSessionAVRuntimeMetrics
 ) {
     guard deferredFrame != nil else {

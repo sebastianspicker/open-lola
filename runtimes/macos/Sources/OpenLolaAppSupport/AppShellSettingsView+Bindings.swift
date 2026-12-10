@@ -114,13 +114,6 @@ extension AppShellSettingsView {
         )
     }
 
-    var preflightBinding: Binding<Bool> {
-        Binding(
-            get: { settingsDraft.requirePreflight },
-            set: { settingsDraft.requirePreflight = $0 }
-        )
-    }
-
     var avProfileBinding: Binding<DirectPeerSessionAVProfile> {
         Binding(
             get: { DirectPeerSessionAVProfile(rawValue: settingsDraft.avProfile) ?? .fastest },
@@ -263,15 +256,6 @@ extension AppShellSettingsView {
         storage: Binding<Int>
     ) -> Binding<Int> {
         boundedIntBinding(storage, lowerBound: 0)
-    }
-
-    func intBinding<Surface>(
-        _ keyPath: WritableKeyPath<Surface, Int>,
-        surface: WritableKeyPath<NativeAppShellOperatorPrototypeState, Surface>,
-        storage: Binding<Int>,
-        lowerBound: Int
-    ) -> Binding<Int> {
-        boundedIntBinding(storage, lowerBound: lowerBound)
     }
 
     private func boundedIntBinding(_ storage: Binding<Int>, lowerBound: Int) -> Binding<Int> {

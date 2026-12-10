@@ -7,19 +7,6 @@ import OpenLolaMediaPlatform
 import Foundation
 
 extension JackTripAudioPayloadCodec {
-    public static func planarInt16Payload(
-        interleavedLittleEndianPCM: Data,
-        channels: Int,
-        frames: Int
-    ) throws -> Data {
-        return try planarConvertedPayload(
-            interleavedLittleEndianInt16PCM: interleavedLittleEndianPCM,
-            channels: channels,
-            frames: frames,
-            bitResolution: .bit16
-        )
-    }
-
     public static func planarConvertedPayload(
         interleavedLittleEndianInt16PCM: Data,
         channels: Int,
@@ -66,19 +53,6 @@ extension JackTripAudioPayloadCodec {
             }
         }
         return planar
-    }
-
-    public static func interleavedInt16Payload(
-        planarLittleEndianPCM: Data,
-        channels: Int,
-        frames: Int
-    ) throws -> Data {
-        return try interleavedPayload(
-            planarLittleEndianPCM: planarLittleEndianPCM,
-            channels: channels,
-            frames: frames,
-            bitResolution: .bit16
-        )
     }
 
     public static func interleavedPayload(

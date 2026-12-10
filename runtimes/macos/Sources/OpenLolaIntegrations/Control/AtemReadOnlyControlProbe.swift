@@ -20,22 +20,6 @@ public enum AtemReadOnlyControlProbe {
         )
     }
 
-    public static func makeUnavailableReport(host: String, capturedAt: String? = nil) -> AtemReadOnlyControlReport {
-        let configuration = AtemReadOnlyProbeConfiguration(
-            host: host,
-            outputPath: ""
-        )
-        return makeReport(
-            configuration: configuration,
-            observation: AtemReadOnlyNetworkObservation(
-                health: .unavailable,
-                durationMilliseconds: 0,
-                errorMessage: "No live ATEM network probe was run."
-            ),
-            capturedAt: capturedAt ?? ISO8601DateFormatter().string(from: Date())
-        )
-    }
-
     public static func makeReport(
         configuration: AtemReadOnlyProbeConfiguration,
         observation: AtemReadOnlyNetworkObservation,

@@ -43,19 +43,6 @@ struct MadiReceiveCompletedPendingPacket {
     var expectedFragmentCount: Int
 }
 
-struct MadiReceiveSampleMixContext {
-    var frame: Int
-    var mode: AudioTransportMode
-    var outputChannelCount: Int
-}
-
-struct MadiReceiveSampleMixRequest {
-    var sourceChannelIndex: Int
-    var destinationChannelIndex: Int
-    var gain: Double
-    var context: MadiReceiveSampleMixContext
-}
-
 /// Owns MADI reassembly, playout deadlines, mixing, and receive-buffer state for a running receiver.
 public struct MadiReceiveEngine: Sendable {
     public static let maxPendingDeadlines = 8

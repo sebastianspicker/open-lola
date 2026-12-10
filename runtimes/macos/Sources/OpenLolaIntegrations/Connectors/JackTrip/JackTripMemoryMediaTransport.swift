@@ -10,8 +10,6 @@ import Foundation
 public final class JackTripMemoryMediaTransmitter: JackTripCompatibilityMediaTransmitting {
     private let storage = ExternalConnectorMemoryMediaStorage<JackTripCompatibilityDatagram>()
 
-    public var transmittedDatagrams: [JackTripCompatibilityDatagram] { storage.datagrams }
-
     public init() {}
 
     public func transmit(

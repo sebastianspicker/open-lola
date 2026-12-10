@@ -45,7 +45,6 @@ public enum AES67ST2110L24Profile {
     public static let channelCount = 2
     public static let packetTime = AES67ST2110L24PacketTime.levelA1Millisecond
     public static let framesPerPacket = packetTime.framesPerPacket
-    public static let packetTimeMilliseconds = packetTime.milliseconds
     public static let payloadByteCount = payloadByteCount(for: packetTime)
     public static let profileName = "aes67-st2110-l24"
 
@@ -148,10 +147,6 @@ public struct RTPPacket: Codable, Equatable, Sendable {
         )
     }
 
-    public static func decode<Bytes: DataProtocol>(_ data: Bytes) throws -> RTPPacket {
-        try decode(Data(data))
-    }
-
     public func encoded() throws -> Data {
         guard header.ssrc != 0 else {
             throw RTPPacketError.invalidSSRC(header.ssrc)
@@ -225,25 +220,6 @@ public enum L24PCMCodec {
             outputBase.storeBytes(of: UInt8((unsigned >> 8) & 0xff), toByteOffset: offset + 1, as: UInt8.self)
             outputBase.storeBytes(of: UInt8(unsigned & 0xff), toByteOffset: offset + 2, as: UInt8.self)
         }
-    }
-
-    public static func decodeFloat32InterleavedStereo(
-        _ payload: Data,
-        framesPerPacket: Int = AES67ST2110L24Profile.framesPerPacket
-    ) throws -> Data {
-        let sampleCount = framesPerPacket * AES67ST2110L24Profile.channelCount
-        let expectedByteCount = sampleCount * 3
-        guard payload.count == expectedByteCount else {
-            throw L24PCMCodecError.invalidL24PayloadByteCount(payload.count)
-        }
-        var floats = Data()
-        floats.count = sampleCount * MemoryLayout<Float>.size
-        try payload.withUnsafeBytes { input in
-            try floats.withUnsafeMutableBytes { output in
-                try decodeFloat32InterleavedStereo(input, into: output, framesPerPacket: framesPerPacket)
-            }
-        }
-        return floats
     }
 
     public static func decodeFloat32InterleavedStereo(

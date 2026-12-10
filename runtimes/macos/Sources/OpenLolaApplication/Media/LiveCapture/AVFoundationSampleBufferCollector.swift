@@ -183,14 +183,6 @@ extension AVFoundationSampleBufferCollector {
         )
     }
 
-    func rawCaptureMetrics() -> RawVideoCaptureMetrics {
-        stateLock.lock()
-        defer {
-            stateLock.unlock()
-        }
-        return rawCaptureMetricsLocked()
-    }
-
     func rawVideoArtifact() -> RecordingCapturedVideo? {
         stateLock.lock()
         defer {

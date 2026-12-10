@@ -97,14 +97,6 @@ enum AppMenuActionPolicy {
         validationUnavailableMessage
     }
 
-    static func armDisabled(
-        sessionMode: NativeAppShellSessionMode,
-        isRunning: Bool
-    ) -> Bool {
-        AppRuntimeInputLock.mutatingInputsLocked(isRunning: isRunning)
-            || !AppTransportWorkflowPolicy.isWorkflowAvailable(sessionMode: sessionMode)
-    }
-
     static func armDisabledReason(
         sessionMode: NativeAppShellSessionMode,
         isRunning: Bool

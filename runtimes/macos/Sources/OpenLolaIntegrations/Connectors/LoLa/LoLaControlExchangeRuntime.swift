@@ -61,15 +61,6 @@ public struct LoLaControlRetryResponderReport: Codable, Equatable, Sendable {
         }
     }
 }
-func runLoLaControlExchange(
-    configuration: ExternalConnectorSessionConfiguration
-) throws -> LoLaControlExchange {
-    let attempt = try runLoLaControlExchangeAttempt(configuration: configuration)
-    if let runtimeError = attempt.runtimeError {
-        throw ExternalConnectorSessionError.processLaunchFailed(runtimeError)
-    }
-    return attempt.exchange
-}
 
 struct LoLaControlExchangeAttempt {
     var exchange: LoLaControlExchange

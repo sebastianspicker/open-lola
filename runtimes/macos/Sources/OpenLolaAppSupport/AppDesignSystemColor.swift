@@ -169,36 +169,6 @@ struct AppColorComponents: Sendable {
     }
     #endif
 
-    var relativeLuminance: Double {
-        0.2126 * linearized(red) + 0.7152 * linearized(green) + 0.0722 * linearized(blue)
-    }
-
-    func contrastRatio(against background: AppColorComponents) -> Double {
-        let lighter = max(relativeLuminance, background.relativeLuminance)
-        let darker = min(relativeLuminance, background.relativeLuminance)
-        return (lighter + 0.05) / (darker + 0.05)
-    }
-
-    func withAlpha(_ alpha: Double) -> AppColorComponents {
-        AppColorComponents(red: red, green: green, blue: blue, alpha: alpha)
-    }
-
-    func composited(over background: AppColorComponents) -> AppColorComponents {
-        let outputAlpha = alpha + background.alpha * (1 - alpha)
-        guard outputAlpha > 0 else {
-            return AppColorComponents(red: 0, green: 0, blue: 0, alpha: 0)
-        }
-        return AppColorComponents(
-            red: ((red * alpha) + (background.red * background.alpha * (1 - alpha))) / outputAlpha,
-            green: ((green * alpha) + (background.green * background.alpha * (1 - alpha))) / outputAlpha,
-            blue: ((blue * alpha) + (background.blue * background.alpha * (1 - alpha))) / outputAlpha,
-            alpha: outputAlpha
-        )
-    }
-
-    private func linearized(_ component: Double) -> Double {
-        component <= 0.03928 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
-    }
 }
 
 struct AppColorPalette: Sendable {

@@ -94,10 +94,6 @@ public struct AudioOpusCeltLowDelayPacket: PacketCodec {
         self.payload = payload
     }
 
-    public static func decode<Bytes: DataProtocol>(_ data: Bytes) throws -> AudioOpusCeltLowDelayPacket {
-        try decode(Data(data))
-    }
-
     public static func decode(_ data: Data) throws -> AudioOpusCeltLowDelayPacket {
         let header = try decodeHeader(from: data)
         try validatePayloadByteCount(data, codecByteCount: header.codecByteCount)

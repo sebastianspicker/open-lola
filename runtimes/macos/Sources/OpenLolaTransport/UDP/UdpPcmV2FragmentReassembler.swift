@@ -20,10 +20,6 @@ public struct UdpPcmV2ReassemblyResult: Equatable, Sendable {
     public var duplicateFragmentIndices: [UInt16]
     public var payload: Data?
 
-    public var isComplete: Bool {
-        missingFragmentIndices.isEmpty && payload != nil
-    }
-
     public init(
         sequenceNumber: UInt64,
         missingFragmentIndices: [UInt16],

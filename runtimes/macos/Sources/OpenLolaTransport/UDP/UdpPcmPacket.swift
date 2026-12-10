@@ -103,40 +103,12 @@ public struct UdpPcmPacket: PacketCodec {
         self.payload = payload
     }
 
-    public static func silence(
-        sequenceNumber: UInt64,
-        senderFrameIndex: UInt64,
-        senderHostTimeNanoseconds: UInt64,
-        mode: UdpPcmPacketMode
-    ) -> UdpPcmPacket {
-        UdpPcmPacket(
-            header: UdpPcmPacketHeader(
-                transport: .init(
-                    sequenceNumber: sequenceNumber,
-                    senderFrameIndex: senderFrameIndex,
-                    senderHostTimeNanoseconds: senderHostTimeNanoseconds
-                ),
-                format: .init(
-                    sampleRateHertz: UInt32(mode.sampleRateHertz),
-                    framesPerPacket: UInt32(mode.framesPerPacket),
-                    channelCount: UInt16(mode.channelCount),
-                    sampleFormat: mode.sampleFormat
-                )
-            ),
-            payload: Data(repeating: 0, count: mode.payloadByteCount)
-        )
-    }
-
     public func matches(_ mode: UdpPcmPacketMode) -> Bool {
         header.sampleRateHertz == UInt32(mode.sampleRateHertz)
             && header.framesPerPacket == UInt32(mode.framesPerPacket)
             && header.channelCount == UInt16(mode.channelCount)
             && header.sampleFormat == mode.sampleFormat
             && payload.count == mode.payloadByteCount
-    }
-
-    public static func decode<Bytes: DataProtocol>(_ data: Bytes) throws -> UdpPcmPacket {
-        try decode(Data(data))
     }
 
     public static func decode(_ data: Data) throws -> UdpPcmPacket {

@@ -33,7 +33,7 @@ mod video_decode;
 mod watchdog;
 
 pub(crate) use control::check_queued_control;
-pub use presets::{run_default_session, run_reject_session};
+pub use presets::run_reject_session;
 pub use runner::{run_check_only, run_session};
 #[cfg(any(feature = "gui", test))]
 pub(crate) use types::VideoPreviewUpdate;

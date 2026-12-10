@@ -77,12 +77,6 @@ public struct DebugTraceFieldPolicy: Equatable, Sendable {
         self.unsafeFieldKeyFragments = unsafeFieldKeyFragments.map { $0.lowercased() }
     }
 
-    public func allowing(_ fieldKeys: [String]) -> DebugTraceFieldPolicy {
-        var copy = self
-        copy.allowedFieldKeys.formUnion(fieldKeys.map { $0.lowercased() })
-        return copy
-    }
-
     public func allows(_ fieldKey: String) -> Bool {
         let normalized = fieldKey.lowercased()
         if alwaysAllowedFieldKeys.contains(normalized) {

@@ -1,8 +1,8 @@
 //! Pure-logic station UI controller — fully testable without GUI.
 
 use crate::config::{
-    default_settings, load_settings, save_settings, AudioBackend, ControlDialect,
-    MediaTransportKind, StationSettings, VideoBackend,
+    default_settings, AudioBackend, ControlDialect, MediaTransportKind, StationSettings,
+    VideoBackend,
 };
 use crate::net::check_reachable;
 use crate::station::live_session::LiveStationService;
@@ -10,24 +10,12 @@ use crate::station::monitor::NetworkMonitor;
 use crate::station::tabs::SessionTabBoard;
 use crate::ui::state::StationUIState;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 mod connection;
 mod productivity;
 mod signal_desk;
 pub use signal_desk::*;
-pub struct RecordingSetup<'a> {
-    pub mode: &'a str,
-    pub path: &'a str,
-    pub local_audio: bool,
-    pub remote_audio: bool,
-    pub local_video: bool,
-    pub remote_video: bool,
-    pub video_format: &'a str,
-    pub enabled: Option<bool>,
-}
-
 /// Pure logic controller — binds to real run_session / settings / live service.
 pub struct StationUIController {
     settings: StationSettings,
@@ -35,7 +23,6 @@ pub struct StationUIController {
     session_board: SessionTabBoard,
     monitor: NetworkMonitor,
     live: LiveStationService,
-    settings_path: Option<PathBuf>,
     reachability_rx: Option<Receiver<Value>>,
     check_in_progress: bool,
     ready_fingerprint: Option<u64>,
@@ -64,7 +51,6 @@ impl StationUIController {
             session_board: SessionTabBoard::new(),
             monitor: NetworkMonitor::new(),
             live,
-            settings_path: None,
             reachability_rx: None,
             check_in_progress: false,
             ready_fingerprint: None,
@@ -243,27 +229,6 @@ impl StationUIController {
         s.network.video_receive_queue_depth = st.video_receive_queue_depth;
         s.network.video_receive_prefill = st.video_receive_prefill;
         s
-    }
-
-    pub fn load_settings_file(&mut self, path: impl AsRef<Path>) -> Result<(), String> {
-        if self.settings_are_locked() {
-            return Err("runtime settings are locked while a session is active".into());
-        }
-        let loaded = load_settings(path.as_ref()).map_err(|e| e.to_string())?;
-        self.settings = loaded.clone();
-        self.settings_path = Some(path.as_ref().to_path_buf());
-        self.sync_state_from_settings();
-        self.live.update_settings(loaded);
-        self.state.status = "settings_loaded".into();
-        Ok(())
-    }
-
-    pub fn save_settings_file(&mut self, path: impl AsRef<Path>) -> Result<(), String> {
-        self.set_settings_from_state();
-        save_settings(path.as_ref(), &self.settings).map_err(|e| e.to_string())?;
-        self.settings_path = Some(path.as_ref().to_path_buf());
-        self.state.status = "settings_saved".into();
-        Ok(())
     }
 
     pub fn send_chat(&mut self, text: &str) -> Value {

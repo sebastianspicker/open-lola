@@ -24,18 +24,7 @@ final class UltraGridRuntimeDeadline: @unchecked Sendable {
         )
     }
 
-    init(deadlineNanoseconds: UInt64, nowNanoseconds: @escaping () -> UInt64) {
-        self.deadlineNanoseconds = deadlineNanoseconds
-        self.nowNanoseconds = nowNanoseconds
-    }
-
     var hasExpired: Bool { nowNanoseconds() >= deadlineNanoseconds }
-
-    func check() throws {
-        guard !hasExpired else {
-            throw UltraGridCompatibilityError.receiveTimeout(expected: 0, actual: 0)
-        }
-    }
 
 }
 /// Defines transmission routines that return the count of emitted compatibility datagrams.
@@ -139,8 +128,6 @@ public extension UltraGridCompatibilityMediaReceiving {
 /// Retains emitted datagrams in memory so callers can inspect a transmit attempt.
 public final class UltraGridMemoryMediaTransmitter: UltraGridCompatibilityMediaTransmitting {
     private let storage = ExternalConnectorMemoryMediaStorage<UltraGridCompatibilityDatagram>()
-
-    public var transmittedDatagrams: [UltraGridCompatibilityDatagram] { storage.datagrams }
 
     public init() {}
 
@@ -472,21 +459,6 @@ public struct UltraGridSocketMediaReceiver: Sendable, UltraGridCompatibilityMedi
             videoSocket: sockets.video,
             state: state,
             transmitTask: transmitTask,
-            receiver: self
-        ).run()
-    }
-
-    private func receiveUntilTransmissionCompletes(
-        _ request: UltraGridMediaReceiveRequest,
-        audioSocket: Int32,
-        videoSocket: Int32,
-        state: UltraGridConcurrentReceiveState
-    ) throws -> UltraGridConcurrentReceiveOutcome {
-        try UltraGridFullDuplexReceiveLoop(
-            request: request,
-            audioSocket: audioSocket,
-            videoSocket: videoSocket,
-            state: state,
             receiver: self
         ).run()
     }

@@ -18,10 +18,6 @@ public struct UdpPcmV2Packet: PacketCodec {
         self.payload = payload
     }
 
-    public static func decode<Bytes: DataProtocol>(_ data: Bytes) throws -> UdpPcmV2Packet {
-        try decode(Data(data))
-    }
-
     public static func decode(_ data: Data) throws -> UdpPcmV2Packet {
         guard data.count >= UdpPcmV2PacketHeader.byteCount else {
             throw UdpPcmV2PacketError.truncatedPacket(byteCount: data.count)

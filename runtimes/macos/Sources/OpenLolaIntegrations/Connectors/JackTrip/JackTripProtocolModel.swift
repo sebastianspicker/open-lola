@@ -141,14 +141,6 @@ public struct JackTripAudioPacket: PacketCodec, Codable, Equatable, Sendable {
         try validate()
     }
 
-    public static func decode<Bytes: DataProtocol>(_ data: Bytes) throws -> JackTripAudioPacket {
-        try JackTripAudioPayloadCodec.decodeDefaultPacket(data)
-    }
-
-    public func encoded() throws -> Data {
-        try JackTripAudioPayloadCodec.encodeDefaultPacket(self)
-    }
-
     public func validate() throws {
         try header.validate()
         let expected = Int(header.bufferSizeSamples)
@@ -259,8 +251,6 @@ public struct JackTripJamLinkHeader: Codable, Equatable, Sendable {
 
 /// Defines JackTrip wire defaults, sentinel values, evidence boundaries, and unsupported-mode inventory.
 public enum JackTripCompatibility {
-    public static let defaultAudioPort: UInt16 = 4464
-    public static let defaultBitResolution = JackTripBitResolution.bit16
     public static let matchingOutgoingChannelSentinel: UInt8 = 0
     public static let noInputChannelsSentinel: UInt8 = 0xff
     public static let stopControlDatagramByteCount = 63

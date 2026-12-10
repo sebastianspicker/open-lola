@@ -146,12 +146,3 @@ private func jackTripExchangeDeadlineNanoseconds(
     let result = deadlineNanoseconds.addingReportingOverflow(duration.overflow ? UInt64.max : duration.partialValue)
     return result.overflow ? UInt64.max : result.partialValue
 }
-
-private extension Result where Success == Int, Failure == Error {
-    var successValue: Int? {
-        guard case .success(let value) = self else {
-            return nil
-        }
-        return value
-    }
-}

@@ -109,10 +109,6 @@ public final class ManagedProcess: @unchecked Sendable {
         process.isRunning
     }
 
-    public var processIdentifier: pid_t {
-        process.processIdentifier
-    }
-
     public var terminationStatus: Int32 {
         process.terminationStatus
     }
@@ -239,10 +235,6 @@ public struct ManagedProcessTerminationResult: Equatable, Sendable {
         self.forcedKillSent = forcedKillSent
         self.exitedAfterKill = exitedAfterKill
         self.cleanupWarnings = cleanupWarnings
-    }
-
-    public var allExited: Bool {
-        exitedAfterTerminate || exitedAfterKill
     }
 }
 

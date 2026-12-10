@@ -198,13 +198,6 @@ func requiredIntegratedAvRunAtemHost(_ values: [String: String]) throws -> Strin
     }
 }
 
-func integratedAvVideoLaneOwner(configuration: IntegratedAvRunConfiguration) -> String {
-    if configuration.videoCaptureEnabled || configuration.videoTransportEnabled {
-        return "headless-av-runner"
-    }
-    return "disabled"
-}
-
 func isIntegratedProofPlaceholder(_ value: String) -> Bool {
     PlaceholderDetection.matches(
         value,

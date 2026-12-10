@@ -189,7 +189,7 @@ correctness was also checked on 3.11.14.
 | Additional: optional Rust GUI | Retained default-enabled gui feature. CLI-only builds keep the ui command and headless controller; interactive invocation explains how to rebuild with gui. |
 | Additional: Swift video receive | Retained receive/peek scratch buffers through the existing buffered socket API. Real-loopback tests cover truncation recovery, malformed packets, ownership, and repeated buffer identity/capacity. |
 | Additional: duplicate history | Retained a 256-slot circular history with set membership and in-place dictionary mutation. Eviction no longer shifts 255 entries; wraparound and duplicate behavior remain covered. |
-| Python dead helpers | Removed only message_ip and loopback_alias_capability after checking imports, exports, registration, tests, docs, and invocation contracts. The separate Rust symbol remains. |
+| Python dead helpers | Removed only message_ip and loopback_alias_capability after checking imports, exports, registration, tests, docs, and invocation contracts. |
 
 Rejected:
 

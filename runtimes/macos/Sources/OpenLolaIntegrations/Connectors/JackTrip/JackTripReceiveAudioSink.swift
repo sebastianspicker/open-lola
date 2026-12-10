@@ -36,18 +36,6 @@ public final class JackTripReceiveAudioSink: @unchecked Sendable {
         coreAudioPlayout = try Self.coreAudioPlayout(configuration)
     }
 
-    init(
-        configuration: ExternalConnectorSessionConfiguration,
-        audioPlayout: any JackTripReceiveAudioPlayout
-    ) throws {
-        payloadEncoding = configuration.jackTrip.payloadEncoding
-        channels = configuration.channels
-        opusDecoder = configuration.jackTrip.payloadEncoding == .opusCELTLowDelay
-            ? try OpusCELTLowDelayDecoder(channelCount: configuration.channels)
-            : nil
-        coreAudioPlayout = audioPlayout
-    }
-
     func start() throws {
         try coreAudioPlayout?.start()
     }

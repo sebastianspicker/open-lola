@@ -7,8 +7,6 @@ import OpenLolaMediaPlatform
 import OpenLolaSessionDomain
 /// Provides the implementation version and local capability advertisement shared by the CLI and tests.
 public enum OpenLolaCLI {
-    public static let implementationVersion = PeerSessionCapabilityProvider.openLolaDefault.implementationVersion
-
     public static func localCapabilitySet() -> CapabilitySet {
         PeerSessionCapabilityProvider.openLolaDefault.localCapabilitySet()
     }

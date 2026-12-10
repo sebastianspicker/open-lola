@@ -1,18 +1,7 @@
-// Declares the macOS app entry, keeping application lifecycle setup separate from operator screens.
+// Declares the operator app scene, keeping application lifecycle setup separate from operator screens.
 import AppKit
 import OpenLolaCore
 import SwiftUI
-
-/// Starts the native operator application and installs its AppKit lifecycle delegate.
-public struct OpenLolaApp: App {
-    @NSApplicationDelegateAdaptor(OpenLolaApplicationDelegate.self) private var appDelegate
-
-    public init() {}
-
-    public var body: some Scene {
-        OpenLolaAppScene(appDelegate: appDelegate)
-    }
-}
 
 /// Owns the operator scene state, menus, persisted settings, and runtime controllers.
 public struct OpenLolaAppScene: Scene {

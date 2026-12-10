@@ -3,7 +3,6 @@
 use crate::audio::{WavError, WavStreamWriter};
 use crate::video::{decode_jpeg, encode_frame_jpeg};
 use image::{ColorType, ImageFormat};
-use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::fs;
 use std::io::Write;
@@ -35,23 +34,6 @@ pub struct DualRecordFinalize {
 }
 
 impl DualRecordResult {
-    pub fn to_json(&self) -> Value {
-        json!({
-            "local_audio_path": self.local_audio_path.as_ref().map(|p| p.display().to_string()),
-            "remote_audio_path": self.remote_audio_path.as_ref().map(|p| p.display().to_string()),
-            "local_audio_segments": self.local_audio_segments.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
-            "remote_audio_segments": self.remote_audio_segments.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
-            "local_video_paths": self.local_video_paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
-            "remote_video_paths": self.remote_video_paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
-            "local_frames": self.local_frames,
-            "remote_frames": self.remote_frames,
-            "local_audio_bytes": self.local_audio_bytes,
-            "remote_audio_bytes": self.remote_audio_bytes,
-            "local_video_paths_omitted": self.local_video_paths_omitted,
-            "remote_video_paths_omitted": self.remote_video_paths_omitted,
-        })
-    }
-
     pub fn all_paths(&self) -> Vec<String> {
         let mut out = Vec::new();
         if let Some(p) = &self.local_audio_path {
@@ -363,10 +345,6 @@ impl DualStreamRecorder {
                 None
             }
         }
-    }
-
-    pub fn close(mut self) -> DualRecordResult {
-        self.finalize_checked().result
     }
 
     pub fn close_checked(mut self) -> DualRecordFinalize {

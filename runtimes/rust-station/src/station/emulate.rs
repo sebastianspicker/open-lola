@@ -2,7 +2,7 @@
 
 use crate::config::{default_settings, StationSettings};
 use crate::station::session::{run_session, SessionOptions, SessionResult};
-use serde_json::{json, Value};
+use serde_json::json;
 
 #[derive(Debug, Clone)]
 pub struct EmulationMode {
@@ -11,18 +11,6 @@ pub struct EmulationMode {
     pub height: u32,
     pub pixel_format: String,
     pub description: String,
-}
-
-impl EmulationMode {
-    pub fn to_json(&self) -> Value {
-        json!({
-            "mode_id": self.mode_id,
-            "width": self.width,
-            "height": self.height,
-            "pixel_format": self.pixel_format,
-            "description": self.description,
-        })
-    }
 }
 
 /// Closed TESTER-style software camera emulation modes.

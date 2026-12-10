@@ -76,11 +76,6 @@ extension PeerSessionRunner {
         )
     }
 
-    func audioMode(for audioStream: AudioStreamDescription) throws -> AudioTransportMode {
-        let mtuBytes = acceptedConfiguration?.mtuBytes ?? 1_200
-        return try Self.audioMode(for: audioStream, mtuBytes: mtuBytes)
-    }
-
     static func audioMode(
         for audioStream: AudioStreamDescription,
         mtuBytes: Int

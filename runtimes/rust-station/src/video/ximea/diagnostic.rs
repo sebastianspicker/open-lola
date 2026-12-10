@@ -1,6 +1,6 @@
 use super::ffi::{load_xiapi, xi_lock};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
 pub struct CameraBackendInfo {
@@ -46,10 +46,4 @@ pub fn probe_ximea() -> CameraBackendInfo {
             loaded: false,
         },
     }
-}
-
-/// Copies the discovered xiAPI DLL into a shipping directory when possible.
-pub fn ensure_shipped_ximea_dll(ship_dir: impl AsRef<Path>) -> Option<PathBuf> {
-    let library = load_xiapi().ok()?;
-    crate::native_loader::copy_trusted(library.path(), &ship_dir.as_ref().join("xiapi64.dll"))
 }

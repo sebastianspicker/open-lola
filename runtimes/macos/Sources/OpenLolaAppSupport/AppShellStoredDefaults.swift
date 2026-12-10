@@ -26,23 +26,6 @@ enum AppShellStoredDefaults {
         )
     }
 
-    static func hydratedOperatorSurface(
-        commandIntent: NativeAppShellOperatorCommandIntent = .idle,
-        remoteInventory: NativeAppShellLocalMediaInventory = .editableRemotePlaceholder()
-    ) -> NativeAppShellOperatorPrototypeState {
-        AppLocalOperatorInventory.capture(AppLocalOperatorInventoryCaptureRequest(
-            sessionMode: sessionMode(),
-            controlMode: controlMode(),
-            commandIntent: commandIntent,
-            localSelection: localMediaSelection(),
-            remoteInventory: remoteInventory,
-            directPeerCommandFields: directPeerCommandFields(),
-            windowsLoLaPeerFields: windowsLoLaPeerFields(),
-            jackTripPeerFields: jackTripPeerFields(),
-            ultraGridPeerFields: ultraGridPeerFields()
-        ))
-    }
-
     static func sessionMode(defaults: UserDefaults = .standard) -> NativeAppShellSessionMode {
         NativeAppShellSessionMode(rawValue: defaults.string(forKey: AppStorageKeys.sessionMode) ?? "")
             ?? .directMacPeer
@@ -104,16 +87,6 @@ enum AppShellStoredDefaults {
             monitorGain: doubleDefault(AppStorageKeys.monitorGain, fallback: 0.65, defaults: defaults),
             videoScale: doubleDefault(AppStorageKeys.videoScale, fallback: 1.0, defaults: defaults)
         )
-    }
-
-    @MainActor
-    static func hydratePreviewState(_ previewState: AppPreviewReceiverState) {
-        let storedDefaults = previewDefaults()
-        previewState.audioPreviewEnabled = storedDefaults.audioPreviewEnabled
-        previewState.videoPreviewEnabled = storedDefaults.videoPreviewEnabled
-        previewState.showSafeFrame = storedDefaults.showSafeFrame
-        previewState.monitorGain = storedDefaults.monitorGain
-        previewState.videoScale = storedDefaults.videoScale
     }
 
     static func intDefault(_ key: String, fallback: Int, defaults: UserDefaults = .standard) -> Int {

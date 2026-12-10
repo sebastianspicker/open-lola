@@ -172,38 +172,3 @@ public enum NetworkDiagnosticsRunConfigurationError: Error, Equatable, Sendable 
     case invalidInteger(argument: String, value: String)
     case nonPositiveArgument(String)
 }
-
-/// Provides deterministic NetworkDiagnosticsSyntheticSmoke coverage without requiring external network diagnostics infrastructure.
-public enum NetworkDiagnosticsSyntheticSmoke {
-    public static func run() -> NetworkDiagnosticsReport {
-        NetworkDiagnosticsReport(
-            identity: NetworkDiagnosticsReport.Identity(
-                id: "network-diagnostics-synthetic",
-                capturedAt: "2026-05-03T00:00:00Z",
-                peer: "127.0.0.1"
-            ),
-            ping: NetworkDiagnosticsReport.PingEvidence(result: NetworkPingResult(
-                transmitted: 2,
-                received: 2,
-                packetLossPercent: 0,
-                minRttMilliseconds: 0.05,
-                averageRttMilliseconds: 0.08,
-                maxRttMilliseconds: 0.10,
-                standardDeviationMilliseconds: 0.01
-            )),
-            traceroute: NetworkDiagnosticsReport.TracerouteEvidence(result: NetworkTracerouteResult(
-                hops: [
-                    NetworkTracerouteHop(
-                        index: 1,
-                        address: "127.0.0.1",
-                        timingsMilliseconds: [0.1, 0.1, 0.1]
-                    )
-                ],
-                blocked: false,
-                blockedReason: nil
-            )),
-            verdict: .partial,
-            notes: "Synthetic diagnostics fixture."
-        )
-    }
-}

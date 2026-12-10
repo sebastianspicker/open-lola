@@ -8,26 +8,6 @@ import Darwin
 import Foundation
 
 extension PeerSessionRunner {
-    @discardableResult
-    public mutating func sendAES67ST2110L24AudioPayload(
-        _ payload: UnsafeRawBufferPointer,
-        sequenceNumber: UInt64,
-        senderFrameIndex: UInt64,
-        ssrc: UInt32,
-        streamID: Int = 1
-    ) throws -> Int {
-        guard try trySendAES67ST2110L24AudioPayload(
-            payload,
-            sequenceNumber: sequenceNumber,
-            senderFrameIndex: senderFrameIndex,
-            ssrc: ssrc,
-            streamID: streamID
-        ) else {
-            throw UdpPcmRouteProbeError.sendFailed(EWOULDBLOCK)
-        }
-        return 1
-    }
-
     mutating func trySendAES67ST2110L24AudioPayload(
         _ payload: UnsafeRawBufferPointer,
         sequenceNumber: UInt64,

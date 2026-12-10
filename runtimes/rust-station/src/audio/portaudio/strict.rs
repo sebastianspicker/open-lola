@@ -76,12 +76,6 @@ impl StrictPortAudio {
         Ok(())
     }
 
-    pub fn read_pcm(&mut self) -> PortAudioResult<Vec<u8>> {
-        let mut pcm = Vec::with_capacity(self.expected_pcm_bytes());
-        self.read_pcm_into(&mut pcm)?;
-        Ok(pcm)
-    }
-
     /// Reads one capture block into caller-owned storage. After the first
     /// successful call at a fixed configuration, callback mode performs no
     /// capture-buffer allocation on the session thread.
@@ -153,12 +147,6 @@ impl StrictPortAudio {
 
     pub fn stop(&mut self) -> PortAudioResult<()> {
         self.stream.stop_checked()
-    }
-
-    pub fn close(mut self) -> PortAudioResult<()> {
-        let stop_result = self.stream.stop_checked();
-        let close_result = self.stream.close_checked();
-        stop_result.and(close_result)
     }
 
     pub(super) fn bytes_per_frame(&self) -> usize {

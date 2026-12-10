@@ -326,16 +326,6 @@ public struct MadiFullDuplexDriftSimulationResult: Codable, Equatable, Sendable 
         self.estimate = estimate
         self.correctionEvents = correctionEvents
     }
-
-    public func validate() throws {
-        guard !samples.isEmpty else {
-            throw MadiFullDuplexError.emptyField("samples")
-        }
-        try estimate.validate()
-        for event in correctionEvents {
-            try event.validate()
-        }
-    }
 }
 
 /// Models madi full duplex clock drift conditions without perturbing a live MADI full-duplex transport path.

@@ -63,73 +63,6 @@ public enum LolaBaselineComparisonValidationError: Error, Equatable, Sendable,
 
 /// Captures structured result required to validate, interpret, and reproduce a LoLa baseline comparison result.
 public struct LolaBaselineComparison: Codable, Equatable, Sendable {
-    public struct Setup: Sendable {
-        public let availability: LolaBaselineAvailability
-        public let lolaVersion: String
-        public let lolaSettings: String
-        public let audioInterface: String
-        public let route: RouteIdentity
-        public let packetMode: UdpPcmPacketMode
-        public let measurementMethod: LolaBaselineMeasurementMethod
-
-        public init(
-            availability: LolaBaselineAvailability,
-            lolaVersion: String,
-            lolaSettings: String,
-            audioInterface: String,
-            route: RouteIdentity,
-            packetMode: UdpPcmPacketMode,
-            measurementMethod: LolaBaselineMeasurementMethod
-        ) {
-            self.availability = availability
-            self.lolaVersion = lolaVersion
-            self.lolaSettings = lolaSettings
-            self.audioInterface = audioInterface
-            self.route = route
-            self.packetMode = packetMode
-            self.measurementMethod = measurementMethod
-        }
-    }
-
-    public struct Measurements: Sendable {
-        public let latency: LolaBaselineLatencyMetrics
-        public let lostPackets: Int
-        public let latePackets: Int
-        public let underruns: Int
-
-        public init(
-            latency: LolaBaselineLatencyMetrics,
-            lostPackets: Int,
-            latePackets: Int,
-            underruns: Int
-        ) {
-            self.latency = latency
-            self.lostPackets = lostPackets
-            self.latePackets = latePackets
-            self.underruns = underruns
-        }
-    }
-
-    public struct Evidence: Sendable {
-        public let artifactNotes: String
-        public let measuredOnSameHardwareAndRoute: Bool
-
-        public init(artifactNotes: String, measuredOnSameHardwareAndRoute: Bool) {
-            self.artifactNotes = artifactNotes
-            self.measuredOnSameHardwareAndRoute = measuredOnSameHardwareAndRoute
-        }
-    }
-
-    public struct Outcome: Sendable {
-        public let result: LolaBaselineComparisonResult
-        public let notTestedReason: String?
-
-        public init(result: LolaBaselineComparisonResult, notTestedReason: String?) {
-            self.result = result
-            self.notTestedReason = notTestedReason
-        }
-    }
-
     public var availability: LolaBaselineAvailability
     public var lolaVersion: String
     public var lolaSettings: String
@@ -145,29 +78,6 @@ public struct LolaBaselineComparison: Codable, Equatable, Sendable {
     public var measuredOnSameHardwareAndRoute: Bool
     public var result: LolaBaselineComparisonResult
     public var notTestedReason: String?
-
-    public init(
-        setup: Setup,
-        measurements: Measurements,
-        evidence: Evidence,
-        outcome: Outcome
-    ) {
-        self.availability = setup.availability
-        self.lolaVersion = setup.lolaVersion
-        self.lolaSettings = setup.lolaSettings
-        self.audioInterface = setup.audioInterface
-        self.route = setup.route
-        self.packetMode = setup.packetMode
-        self.measurementMethod = setup.measurementMethod
-        self.latency = measurements.latency
-        self.lostPackets = measurements.lostPackets
-        self.latePackets = measurements.latePackets
-        self.underruns = measurements.underruns
-        self.artifactNotes = evidence.artifactNotes
-        self.measuredOnSameHardwareAndRoute = evidence.measuredOnSameHardwareAndRoute
-        self.result = outcome.result
-        self.notTestedReason = outcome.notTestedReason
-    }
 
     public func validate() throws {
         try LolaBaselineComparisonValidator.requireNonEmpty(lolaVersion, "lolaVersion")

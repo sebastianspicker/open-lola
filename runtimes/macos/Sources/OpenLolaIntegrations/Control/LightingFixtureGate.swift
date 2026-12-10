@@ -320,10 +320,6 @@ public struct LightingSafetyPolicy: Codable, Equatable, Sendable {
         allowedUniverses.contains { $0.allows(request) }
     }
 
-    private func blocked(_ reason: LightingGateBlockReason) -> LightingGateDecision {
-        LightingGateDecision(state: lightingGateState(for: reason), canTransmit: false, reason: reason)
-    }
-
     private func blocked(_ reasons: [LightingGateBlockReason]) -> LightingGateDecision {
         let primaryReason = reasons.first
         return LightingGateDecision(

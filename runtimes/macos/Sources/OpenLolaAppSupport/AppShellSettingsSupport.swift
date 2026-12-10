@@ -12,29 +12,6 @@ enum AppShellSettingsTabID: String, CaseIterable, Equatable {
     case externalConnector
     case externalConnectorNotice
     case snapshot
-
-    var title: String {
-        switch self {
-        case .execution:
-            return "Execution"
-        case .peers:
-            return "Peers"
-        case .audio:
-            return "Audio"
-        case .video:
-            return "Video"
-        case .preview:
-            return "Preview"
-        case .windowsLoLa:
-            return "Windows LoLa"
-        case .externalConnector:
-            return "External Connector"
-        case .externalConnectorNotice:
-            return "External Connector"
-        case .snapshot:
-            return "Snapshot"
-        }
-    }
 }
 
 /// Gives configuration groups the same quiet, flat surface used by the operator console.

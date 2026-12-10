@@ -37,24 +37,6 @@ public final class UdpMediaTransport: @unchecked Sendable {
 
     static let maximumTrackedReceiveStreams = 256
 
-    var trackedReceiveStreamCount: Int {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return nextSequenceByStream.count
-    }
-
-    package var receiveScratchStorageForTesting: UdpMediaReceiveScratchStorage {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return receiveScratch.withUnsafeBufferPointer {
-            UdpMediaReceiveScratchStorage(
-                byteCount: receiveScratch.count,
-                capacity: receiveScratch.capacity,
-                address: $0.baseAddress.map { UInt(bitPattern: $0) }
-            )
-        }
-    }
-
     private init(
         descriptor: Int32,
         localEndpoint: SessionNetworkEndpoint,
@@ -350,21 +332,6 @@ public final class UdpMediaTransport: @unchecked Sendable {
         }
     }
 
-    public func drain(maxByteCount: Int, limit: Int) throws -> [UdpMediaPacket] {
-        guard limit > 0 else {
-            return []
-        }
-        var packets: [UdpMediaPacket] = []
-        packets.reserveCapacity(limit)
-        while packets.count < limit {
-            guard let packet = try tryReceive(maxByteCount: maxByteCount) else {
-                break
-            }
-            packets.append(packet)
-        }
-        return packets
-    }
-
     @discardableResult
     package func resetReceiveContinuity(maxByteCount: Int, drainLimit: Int) throws -> Int {
         try withOpenSocketLock {
@@ -526,12 +493,6 @@ struct UdpMediaSequenceKey: Hashable {
 }
 
 private let udpMediaSequenceHalfWindowThreshold = UInt64.max / 2
-
-package struct UdpMediaReceiveScratchStorage: Equatable {
-    package var byteCount: Int
-    package var capacity: Int
-    package var address: UInt?
-}
 
 private func udpMediaSequenceIsForward(actual: UInt64, expected: UInt64) -> Bool {
     let forwardDistance = actual &- expected

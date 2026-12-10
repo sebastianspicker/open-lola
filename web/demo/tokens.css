@@ -18,7 +18,6 @@
   --tape: #ffe200;
   --on-tape: #121415;
   --pass: #1b6538;
-  --pass-wash: #e3efe6;
   --fault: #a3221a;
   --fault-wash: #f8e8e5;
   --inverse: #121415;
@@ -54,7 +53,6 @@
   --radius: 2px;
   --hairline: 1px;
   --rule-heavy: 2px;
-  --dash: 4px;
   --lift: 0 10px 30px rgba(18, 20, 21, 0.18);
 
   /* Layout. */
@@ -84,7 +82,6 @@
     --rule: rgba(242, 242, 238, 0.13);
     --rule-strong: rgba(242, 242, 238, 0.5);
     --pass: #7fd39a;
-    --pass-wash: #16291d;
     --fault: #ff9a90;
     --fault-wash: #3a1b18;
     --inverse: #f2f2ee;
@@ -141,11 +138,6 @@ a:hover { text-decoration-thickness: 2px; }
   letter-spacing: var(--tracking-legend);
   text-transform: uppercase;
   color: var(--ink-3);
-}
-
-.visually-hidden {
-  position: absolute; width: 1px; height: 1px; overflow: hidden;
-  clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap;
 }
 
 @media (prefers-reduced-motion: reduce) {

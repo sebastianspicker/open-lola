@@ -1,6 +1,5 @@
 /// Declares the capability-validation protocol inherited by audio and video negotiators, keeping shared session checks independent of either media-specific capability set.
 public protocol SessionCapabilityValidating {
-    func validateForSessionCapabilities() throws
 }
 
 /// Requires conformers to honor the stated operations for session audio capability negotiating.

@@ -4,27 +4,6 @@ import Foundation
 
 /// Owns incomplete-frame state and emits a video frame only after fragment consistency checks pass.
 public final class VideoFrameReassembler: Equatable, @unchecked Sendable {
-    public var maxActiveFrames: Int {
-        get { withLockedState { maxActiveFramesStorage } }
-        set { withLockedState { maxActiveFramesStorage = max(1, newValue) } }
-    }
-    public var maxFrameAgeNanoseconds: UInt64 {
-        get { withLockedState { maxFrameAgeNanosecondsStorage } }
-        set { withLockedState { maxFrameAgeNanosecondsStorage = newValue } }
-    }
-    public var maxFragmentsPerFrame: Int {
-        get { withLockedState { maxFragmentsPerFrameStorage } }
-        set { withLockedState { maxFragmentsPerFrameStorage = max(1, newValue) } }
-    }
-    public var maxCompletedStreamStates: Int {
-        get { withLockedState { maxCompletedStreamStatesStorage } }
-        set {
-            withLockedState {
-                maxCompletedStreamStatesStorage = max(1, newValue)
-                trimCompletedStreamStates()
-            }
-        }
-    }
     public var metrics: VideoReassemblyMetrics {
         withLockedState { metricsStorage }
     }
@@ -39,10 +18,6 @@ public final class VideoFrameReassembler: Equatable, @unchecked Sendable {
     private var activeFrameOrderCursor: Int
     private var latestCompletedFrameSequenceNumbersByStreamID: [UInt32: UInt64]
     private var completedStreamOrder: [UInt32]
-
-    var completedStreamStateCount: Int {
-        withLockedState { latestCompletedFrameSequenceNumbersByStreamID.count }
-    }
 
     public init(
         maxActiveFrames: Int = 4,
@@ -86,14 +61,6 @@ public final class VideoFrameReassembler: Equatable, @unchecked Sendable {
     }
 
     #if DEBUG
-    func receive(
-        _ fragment: VideoTransportFragment,
-        receivedAtNanosecondsForTesting receivedAt: UInt64
-    ) throws -> VideoTransportPacket? {
-        try withLockedState {
-            try receiveLocked(fragment, receivedAt: receivedAt)
-        }
-    }
     #endif
 
     public func flushIncomplete() {
@@ -360,14 +327,6 @@ private extension VideoFrameReassembler {
         }
         activeFrameOrder.removeFirst(activeFrameOrderCursor)
         activeFrameOrderCursor = 0
-    }
-
-    private func trimCompletedStreamStates() {
-        while latestCompletedFrameSequenceNumbersByStreamID.count > maxCompletedStreamStatesStorage,
-              let evictedStreamID = completedStreamOrder.first {
-            completedStreamOrder.removeFirst()
-            latestCompletedFrameSequenceNumbersByStreamID.removeValue(forKey: evictedStreamID)
-        }
     }
 
     private func withLockedState<T>(_ body: () throws -> T) rethrows -> T {

@@ -2,8 +2,6 @@
 **/*.rs.bk
 Cargo.lock.bak
 .DS_Store
-# Optional vendor DLLs for local hardware probes
-/ship/*.dll
 .agents/
 .claude/
 .codex/

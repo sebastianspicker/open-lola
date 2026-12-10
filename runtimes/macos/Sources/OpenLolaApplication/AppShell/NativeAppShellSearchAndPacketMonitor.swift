@@ -93,23 +93,6 @@ public enum NativeAppPacketMonitorRows {
     }
 }
 
-/// Filters native shell sections and actions by normalized operator search text.
-public enum NativeAppShellSectionSearch {
-    public static func visibleSections(
-        _ sections: [NativeAppShellSurfaceSection],
-        query: String
-    ) -> [NativeAppShellSurfaceSection] {
-        let normalizedQuery = normalized(query.trimmingCharacters(in: .whitespacesAndNewlines))
-        guard !normalizedQuery.isEmpty else {
-            return sections
-        }
-        return sections.filter {
-            normalizedContains($0.title, normalizedQuery) ||
-                normalizedContains($0.id.rawValue, normalizedQuery)
-        }
-    }
-}
-
 private func normalized(_ value: String) -> String {
     value.precomposedStringWithCanonicalMapping
 }

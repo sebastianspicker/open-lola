@@ -100,13 +100,6 @@ impl SoftwareAudio {
 
     pub fn stop(&mut self) {}
 
-    /// Read one buffer of interleaved signed little-endian PCM.
-    pub fn read_pcm(&mut self) -> Vec<u8> {
-        let mut out = Vec::new();
-        self.read_pcm_into(&mut out);
-        out
-    }
-
     /// Caller-buffered capture used by the session loop.
     pub fn read_pcm_into(&mut self, out: &mut Vec<u8>) {
         let n = self.buffer_samples as usize;

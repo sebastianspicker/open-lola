@@ -15,8 +15,6 @@ struct DirectPeerAVControlServiceResult: Equatable, Sendable {
     var controlMessagesReceived = 0
     var controlMessagesDropped = 0
     var stopReason: DirectPeerAVControlStopReason?
-
-    var shouldStop: Bool { stopReason != nil }
 }
 
 func serviceDirectPeerAVControl(

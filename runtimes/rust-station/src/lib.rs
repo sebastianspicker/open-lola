@@ -52,18 +52,6 @@ pub fn shipped_ximea_colors() -> PathBuf {
     shipped_camera_modes_dir().join("XimeaColors.ini")
 }
 
-/// Staging directory `ship/` beside the running executable (never a former Cargo
-/// source tree), where the shipping helpers copy vendor DLLs. The loader itself searches
-/// the executable's own directory first, then the system and vendor directories listed in
-/// `native_loader`; it does not search this `ship/` subdirectory.
-pub fn ship_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(Path::to_path_buf))
-        .unwrap_or_else(crate_root)
-        .join("ship")
-}
-
 fn resource_root_for_executable(executable: &Path) -> Option<PathBuf> {
     let root = executable.parent()?.to_path_buf();
     let camera_modes = root.join("data").join("camera_modes");

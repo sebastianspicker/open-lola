@@ -179,18 +179,4 @@ public struct ReceiverMixSnapshotStore: Sendable {
         )
         self.revision = 1
     }
-
-    public mutating func replace(
-        with replacement: ReceiverMixSnapshot,
-        inputChannelCount: Int,
-        outputChannelCount: Int
-    ) throws {
-        let prepared = try replacement.prepared(
-            inputChannelCount: inputChannelCount,
-            outputChannelCount: outputChannelCount
-        )
-        self.snapshot = replacement
-        self.prepared = prepared
-        self.revision &+= 1
-    }
 }

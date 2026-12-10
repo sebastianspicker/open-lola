@@ -36,20 +36,6 @@ final class DirectPeerVideoPreparationWorker: @unchecked Sendable {
         worker.submitLatest(request)
     }
 
-    func takeCompletedPackets() throws -> [UdpMediaPacket]? {
-        guard let transmit = try takeCompletedTransmit() else {
-            return nil
-        }
-        var cursor = transmit.preparedFrame.makeCursor()
-        var packets: [UdpMediaPacket] = []
-        packets.reserveCapacity(cursor.fragmentCount)
-        var datagram = Data()
-        while cursor.encodeNext(into: &datagram) {
-            packets.append(try UdpMediaPacket.decode(datagram))
-        }
-        return packets
-    }
-
     func takeCompletedTransmit() throws -> DirectPeerPreparedVideoTransmit? {
         let completion = worker.takeCompletion()
         guard let completion else {

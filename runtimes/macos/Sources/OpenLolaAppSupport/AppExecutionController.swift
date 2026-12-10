@@ -86,23 +86,8 @@ final class AppExecutionController {
         }
     }
 
-    func dryRun(executablePath: String) {
-        start(executablePath: executablePath, execute: false)
-    }
-
     func dryRun(operatorSurface: NativeAppShellOperatorPrototypeState) {
         start(operatorSurface: operatorSurface, execute: false)
-    }
-
-    @discardableResult
-    func startArmed(executablePath: String) -> Bool {
-        guard armedForExecution else {
-            lastError = "Execution is not armed."
-            status = "Execution blocked."
-            phase = .failedToStart
-            return false
-        }
-        return start(executablePath: executablePath, execute: true)
     }
 
     @discardableResult

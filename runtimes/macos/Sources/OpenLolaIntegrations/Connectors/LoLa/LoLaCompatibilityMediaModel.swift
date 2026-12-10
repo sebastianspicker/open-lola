@@ -18,18 +18,10 @@ public enum LoLaCompatibilityMediaModel {
     /// "fragment helper evidence exposes a 0x21 payload offset".
     public static let fragmentPayloadOffset = 0x21
 
-    /// Recovered LoLa compatibility fragment sentinel observed before serialized fragment metadata.
-    /// Evidence anchor: `LoLaConnectorLaunchPlan.protocolFacts`, "0xeeeeeeee marker".
-    public static let fragmentMarker: UInt32 = 0xeeeeeeee
-
     /// Encoder seed used only for generated compatibility frames; decoded captures may carry variable IPv4 IDs.
     /// Evidence anchor: `LoLaConnectorLaunchPlan.protocolFacts`,
     /// "encoder seed IPv4 ID 0x1337, variable decoded IPv4 IDs".
     public static let ipv4Identification: UInt16 = 0x1337
-
-    /// Recovered video sendqueue/ring slot count for source-level compatibility packetization.
-    /// Evidence anchor: `LoLaConnectorLaunchPlan.protocolFacts`, "30-slot video ring/sendqueue".
-    public static let videoRingSlotCount = 0x1e
 
     public static let maxAudioChannels = 256
 
@@ -51,16 +43,6 @@ public enum LoLaCompatibilityMediaModel {
     public static func audioWireFrameByteCount(channels: Int) throws -> Int {
         _ = try audioPayloadByteCount(channels: channels)
         return wirePayloadOffset + audioUdpPayloadByteCount
-    }
-
-    public static func samplesPerPacketPerChannel(bitsPerSample: Int) throws -> Int {
-        guard bitsPerSample > 0, bitsPerSample % 8 == 0 else {
-            throw ExternalConnectorSessionError.invalidPositiveInteger(
-                "bitsPerSample",
-                String(bitsPerSample)
-            )
-        }
-        return defaultAudioPayloadBytesPerChannel / (bitsPerSample / 8)
     }
 
     public static func mediaBpfFilter(

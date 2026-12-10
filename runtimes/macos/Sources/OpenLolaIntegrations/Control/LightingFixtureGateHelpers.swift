@@ -61,14 +61,6 @@ func requireLightingNonNegative(_ value: Double, _ field: String) throws {
     )
 }
 
-func requireLightingFinite(_ value: Double, _ field: String) throws {
- try ValidationPrimitives.requireFinite(
- value,
- field: field,
- nonFinite: LightingFixtureGateValidationError.nonFiniteField
- )
-}
-
 func lightingCurrentStandardEvidence() -> [LightingProtocolStandardEvidence] {
     [
         LightingProtocolStandardEvidence(

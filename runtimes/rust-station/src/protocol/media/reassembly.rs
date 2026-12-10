@@ -178,11 +178,6 @@ impl MediaReassembler {
     pub fn active_frames(&self) -> usize {
         self.active.len()
     }
-    pub fn reset(&mut self) {
-        self.superseded_partial = None;
-        self.active.clear();
-        self.buffered_bytes = 0;
-    }
     /// Returns how many incomplete frames were dropped because a newer frame
     /// began or completed, and resets the counter.
     pub fn take_evicted_older_frames(&mut self) -> u64 {
@@ -424,12 +419,6 @@ impl FrameReassembler {
             return Ok(None);
         }
         self.inner.add(parse_fragment(data)?)
-    }
-    pub fn reset(&mut self) {
-        self.inner.reset();
-    }
-    pub fn expire(&mut self) -> usize {
-        self.inner.expire()
     }
     pub fn take_evicted_older_frames(&mut self) -> u64 {
         self.inner.take_evicted_older_frames()

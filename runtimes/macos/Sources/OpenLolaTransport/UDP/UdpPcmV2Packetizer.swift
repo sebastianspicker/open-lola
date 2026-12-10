@@ -6,21 +6,6 @@ import Foundation
 
 /// Splits one interleaved PCM deadline payload into validated UDP PCM v2 fragment packets.
 public enum UdpPcmV2Packetizer {
-  public static func silence(
-    sequenceNumber: UInt64,
-    senderFrameIndex: UInt64,
-    senderHostTimeNanoseconds: UInt64,
-    mode: AudioTransportMode
-  ) throws -> [UdpPcmV2Packet] {
-    try packetize(
-      Data(repeating: 0, count: expectedDeadlinePayloadByteCount(mode)),
-      sequenceNumber: sequenceNumber,
-      senderFrameIndex: senderFrameIndex,
-      senderHostTimeNanoseconds: senderHostTimeNanoseconds,
-      mode: mode
-    )
-  }
-
   public static func packetize(
     _ payload: Data,
     sequenceNumber: UInt64,
@@ -57,23 +42,6 @@ public enum UdpPcmV2Packetizer {
     return try mode.fragments.map { fragment in
       try packetizedFragment(fragment, context: context)
     }
-  }
-
-  package static func packetize(
-    _ payload: UnsafeRawBufferPointer,
-    sequenceNumber: UInt64,
-    senderFrameIndex: UInt64,
-    senderHostTimeNanoseconds: UInt64,
-    mode: AudioTransportMode,
-    plan: UdpPcmV2ValidatedFragmentPlan
-  ) throws -> [UdpPcmV2Packet] {
-    guard mode == plan.mode else {
-      throw UdpPcmV2PacketizerError.fragmentPlanMismatch("preparedMode")
-    }
-    return try packetize(
-      payload, sequenceNumber: sequenceNumber, senderFrameIndex: senderFrameIndex,
-      senderHostTimeNanoseconds: senderHostTimeNanoseconds, plan: plan
-    )
   }
 
   package static func packetize(

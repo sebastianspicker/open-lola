@@ -458,13 +458,6 @@ public struct NatRendezvousClientConfiguration: Codable, Equatable, Sendable {
     }
 }
 
-/// Represents the NatRendezvousClientResult produced by NAT traversal and relay setup without exposing its execution state.
-public struct NatRendezvousClientResult: Equatable, Sendable {
-    public var localEndpoint: NatEndpoint
-    public var response: NatRendezvousRegistrationResponse?
-    public var attempts: Int
-}
-
 struct NatRegisteredSocket {
     let socket: Int32
     let localEndpoint: NatEndpoint

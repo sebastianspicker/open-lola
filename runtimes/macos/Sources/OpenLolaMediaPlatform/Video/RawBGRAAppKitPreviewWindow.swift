@@ -125,37 +125,6 @@ public final class RawBGRAAppKitPreviewWindow: RawBGRAPreviewSink, @unchecked Se
         beforeMainActorDelivery = {}
     }
 
-    init(beforeMainActorDelivery: @escaping @Sendable () -> Void) {
-        self.beforeMainActorDelivery = beforeMainActorDelivery
-    }
-
-    @MainActor
-    func performCloseForTesting() {
-        state.performClose()
-    }
-
-    @MainActor
-    var hasPreviewWindowForTesting: Bool {
-        state.hasWindow
-    }
-
-    @MainActor
-    var previewWindowIsReleasedWhenClosedForTesting: Bool? {
-        state.windowIsReleasedWhenClosed
-    }
-
-    var scheduledDeliveryCountForTesting: Int {
-        taskLock.lock()
-        defer { taskLock.unlock() }
-        return scheduledDeliveryCountStorage
-    }
-
-    func waitForRenderQueueForTesting() async {
-        await withCheckedContinuation { continuation in
-            renderQueue.async { continuation.resume() }
-        }
-    }
-
     public var droppedFrameCount: Int {
         taskLock.lock()
         defer { taskLock.unlock() }
@@ -249,12 +218,6 @@ public final class RawBGRAAppKitPreviewWindow: RawBGRAPreviewSink, @unchecked Se
         renderedFrameCountStorage += 1
     }
 
-    private func recordDroppedFrame() {
-        taskLock.lock()
-        defer { taskLock.unlock() }
-        droppedFrameCountStorage += 1
-    }
-
     private func schedulePreparedImageDelivery(_ preparedImage: RawBGRAPreparedImage) {
         taskLock.lock()
         guard !closed else {
@@ -319,9 +282,6 @@ public final class RawBGRAAppKitPreviewWindow: RawBGRAPreviewSink, @unchecked Se
     }
 
     #if DEBUG
-    func submitPreparedImageForTesting(image: CGImage, width: Int, height: Int) {
-        schedulePreparedImageDelivery(.init(image: image, width: width, height: height))
-    }
     #endif
 }
 
@@ -348,14 +308,6 @@ private final class RawBGRAAppKitPreviewWindowState: NSObject, NSWindowDelegate 
         super.init()
     }
 
-    var hasWindow: Bool {
-        window != nil
-    }
-
-    var windowIsReleasedWhenClosed: Bool? {
-        window?.isReleasedWhenClosed
-    }
-
     func submit(image: CGImage, width: Int, height: Int) {
         ensureWindow(width: width, height: height)
         imageView?.image = makeNSImage(from: image, size: NSSize(width: width, height: height))
@@ -365,10 +317,6 @@ private final class RawBGRAAppKitPreviewWindowState: NSObject, NSWindowDelegate 
         window?.close()
         window = nil
         imageView = nil
-    }
-
-    func performClose() {
-        window?.performClose(nil)
     }
 
     func windowWillClose(_ notification: Notification) {

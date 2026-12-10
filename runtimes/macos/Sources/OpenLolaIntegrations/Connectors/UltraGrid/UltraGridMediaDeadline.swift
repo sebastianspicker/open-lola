@@ -29,10 +29,3 @@ func ultraGridReceiveDeadlineNanoseconds(
     let deadline = nowNanoseconds.addingReportingOverflow(timeoutNanoseconds)
     return deadline.overflow ? UInt64.max : deadline.partialValue
 }
-
-private func ultraGridReceiveDeadlineNanoseconds(timeoutSeconds: Int) -> UInt64 {
-    ultraGridReceiveDeadlineNanoseconds(
-        nowNanoseconds: DispatchTime.now().uptimeNanoseconds,
-        timeoutSeconds: timeoutSeconds
-    )
-}

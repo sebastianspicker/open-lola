@@ -140,19 +140,13 @@ struct AppConsoleStatusSnapshot {
 }
 
 enum AppCopyVocabulary {
-    static let windowsLoLaConnector = "Windows LoLa connector"
     static let windowsLoLaReportNotLoaded = "Windows LoLa report not loaded"
     static let windowsLoLaReportLoaded = "Windows LoLa report loaded"
     static let sourceSyntheticReport = "Source checks"
-    static let sourceSyntheticPartial = "Source checks · Partial"
-    static let sourceSyntheticBaseline = "Not measured"
-    static let currentRuntimeEvidence = "Measured report"
     static let measuredReportValidated = "Measured report · Validated"
     static let measuredReportIncomplete = "Measured report · Incomplete"
-    static let stale = "Stale"
     static let notMeasured = "Not measured"
     static let packetEvidence = "Packet evidence"
-    static let remotePacketEvidence = "Remote packet evidence"
     static let remotePlanUnavailable = "Remote plan unavailable"
     static let remotePlanOnly = "Remote plan only"
     static let remotePlanOnlyNoReceivedMedia = "Remote plan only; no received-media proof"
@@ -169,62 +163,4 @@ enum AppSyntheticMetricsRefreshState: Equatable {
         self == .refreshing
     }
 
-    var badgeTitle: String {
-        switch self {
-        case .idle:
-            return "Source/synthetic"
-        case .refreshing:
-            return "Refreshing source/synthetic"
-        case .refreshed:
-            return "Source/synthetic refreshed"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .idle:
-            return "doc.text.magnifyingglass"
-        case .refreshing:
-            return "arrow.triangle.2.circlepath"
-        case .refreshed:
-            return "checkmark.seal"
-        }
-    }
-
-    var tone: Color {
-        switch self {
-        case .idle:
-            return .secondary
-        case .refreshing:
-            return AppDesignSystem.stateConnecting
-        case .refreshed:
-            return AppDesignSystem.stateWarning
-        }
-    }
-
-    var buttonAccessibilityLabel: String {
-        "Refresh Source/Synthetic Report"
-    }
-
-    var buttonHelp: String {
-        switch self {
-        case .idle:
-            return "Refresh the source/synthetic report. This does not measure live runtime."
-        case .refreshing:
-            return "Refreshing the source/synthetic report. This does not measure live runtime."
-        case .refreshed:
-            return "Source/synthetic report refreshed. This is not live runtime evidence."
-        }
-    }
-
-    var badgeHelp: String {
-        switch self {
-        case .idle:
-            return "Source/synthetic report status. No live runtime measurement is implied."
-        case .refreshing:
-            return "Source/synthetic report refresh is running. No live runtime measurement is implied."
-        case .refreshed:
-            return "Source/synthetic report refresh completed. No live runtime measurement is implied."
-        }
-    }
 }

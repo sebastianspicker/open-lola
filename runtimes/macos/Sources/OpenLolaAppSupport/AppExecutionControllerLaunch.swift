@@ -10,38 +10,6 @@ extension AppExecutionController {
         var dryRunStatus: String
     }
     @discardableResult
-    func start(executablePath: String, execute: Bool) -> Bool {
-        clearFinishedProcess()
-        guard !isRunning else {
-            lastError = "A run is already active."
-            return false
-        }
-        lastCommand = []
-        do {
-            settings.execute = execute
-            executionKind = .directMacPeer
-            externalConnectorReportPath = nil
-            let arguments = try settings.supervisorArguments(
-                executablePath: AppExecutablePathResolver.verifiedPath(executablePath)
-            )
-            try launchProcess(
-                arguments: arguments,
-                execute: execute,
-                runningStatus: "Supervisor running.",
-                dryRunStatus: "Supervisor dry run running."
-            )
-            return true
-        } catch {
-            let startError = AppRunFailureMessage.describe(error)
-            lastError = startError
-            status = "Run failed to start."
-            phase = .failedToStart
-            finishReport()
-            lastError = startError
-            return false
-        }
-    }
-    @discardableResult
     func start(operatorSurface: NativeAppShellOperatorPrototypeState, execute: Bool) -> Bool {
         clearFinishedProcess()
         guard !isRunning else {
