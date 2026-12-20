@@ -225,7 +225,6 @@ impl StationUIController {
                 .unwrap_or(true);
             out.insert("ok".into(), json!(check_ok && connect_ok));
         }
-        // Productivity snapshot always present
         out.insert("productivity".into(), self.productivity_report_fields());
         Value::Object(out)
     }

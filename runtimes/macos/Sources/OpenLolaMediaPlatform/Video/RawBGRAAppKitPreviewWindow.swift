@@ -280,9 +280,6 @@ public final class RawBGRAAppKitPreviewWindow: RawBGRAPreviewSink, @unchecked Se
             }
         }
     }
-
-    #if DEBUG
-    #endif
 }
 
 private struct RawBGRAPreparedImage: @unchecked Sendable {

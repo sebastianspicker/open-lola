@@ -13,7 +13,7 @@ UV_PROJECT_ENVIRONMENT ?= $(OPEN_LOLA_SWIFT_BUILD_PATH)-uv
 export UV_PROJECT_ENVIRONMENT
 PYTHON_RUN := $(UV) run --locked --extra dev
 
-.PHONY: verify-full architecture architecture-self-test code-quality code-quality-self-test test-python test-rust lint shellcheck swift-lint web-lint workflow-lint verify swift-build swift-test rust-fmt rust-clippy rust-test rust-cli-test python-ruff python-mypy python-tool-tests python rust all
+.PHONY: verify-full architecture architecture-self-test code-quality code-quality-self-test test-python test-rust lint shellcheck web-lint workflow-lint verify swift-build swift-test rust-fmt rust-clippy rust-test rust-cli-test python-ruff python-mypy python-tool-tests all
 
 architecture: architecture-self-test
 	$(PYTHON_RUN) python tools/verify_architecture.py
@@ -56,8 +56,6 @@ test-python: python-ruff python-mypy python-tool-tests
 shellcheck:
 	shellcheck -x tools/*.sh tools/lib/*.sh tools/macos/*.sh
 
-swift-lint: swift-build
-
 swift-build:
 	DEVELOPER_DIR="$(DEVELOPER_DIR)" swift build --disable-sandbox --scratch-path "$(OPEN_LOLA_SWIFT_BUILD_PATH)" -Xswiftc -warnings-as-errors
 
@@ -77,9 +75,7 @@ workflow-lint:
 	test "$$(actionlint -version | head -n 1)" = "1.7.12"
 	actionlint
 
-lint: code-quality code-quality-self-test python-ruff python-mypy shellcheck swift-lint web-lint workflow-lint rust-fmt rust-clippy
-
-python: test-python
+lint: code-quality code-quality-self-test python-ruff python-mypy shellcheck swift-build web-lint workflow-lint rust-fmt rust-clippy
 
 # Headless-safe gate: skips the GUI launch probe and the raw-checkout residue scan.
 # The script prints a "SKIPPED:" line for each skip.
@@ -91,8 +87,5 @@ verify-full:
 	DEVELOPER_DIR="$(DEVELOPER_DIR)" OPEN_LOLA_SWIFT_BUILD_PATH="$(OPEN_LOLA_SWIFT_BUILD_PATH)" OPEN_LOLA_SKIP_INTERACTIVE_APP=0 OPEN_LOLA_SKIP_LIVE_RESIDUE=0 $(PYTHON_RUN) bash tools/verify-release-readiness.sh
 
 test-rust: rust-fmt rust-clippy rust-test rust-cli-test
-
-
-rust: test-rust
 
 all: verify

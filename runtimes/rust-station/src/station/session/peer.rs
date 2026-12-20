@@ -443,7 +443,6 @@ fn receive_peer_control_extras(
     Ok(false)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn open_peer_media_transport(
     settings: &StationSettings,
     options: &SessionOptions,

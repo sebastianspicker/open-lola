@@ -12,8 +12,6 @@ import Glibc
 import Foundation
 import os
 
-// swiftlint:disable:next type_name
-
 /// Measures operations with a monotonic clock and summarizes warm-up and repeated samples.
 public enum LatencyBenchmark {
     public static func measure<T>(_ operation: () throws -> T) rethrows -> (

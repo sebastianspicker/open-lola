@@ -77,7 +77,6 @@ pub(super) fn client_session(
     if let Some(control) = options.runtime_control.as_ref() {
         control.set_activity(result);
     }
-    // Color settings for stream path
     let colors: Option<ColorSettings> = session_color_settings(options, load_shipped_colors);
     let negotiation::ClientNegotiation::Accepted {
         remote_video_bpp,

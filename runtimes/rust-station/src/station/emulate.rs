@@ -138,7 +138,6 @@ pub fn run_emulation(
     opts.apply_color = mode.pixel_format == "RGB24" || mode.pixel_format == "Mono8";
     opts.auto_bayer = mode.pixel_format == "Mono8";
     let mut result = run_session(settings, timeout, opts);
-    // Annotate capabilities with emulation mode
     result
         .capabilities
         .insert("EMULATION_MODE".into(), json!(mode.mode_id));

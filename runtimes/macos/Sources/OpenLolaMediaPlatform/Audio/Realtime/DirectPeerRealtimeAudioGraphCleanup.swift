@@ -287,8 +287,6 @@ extension DirectPeerRealtimeAudioGraph {
     }
 
 #if DEBUG
-// swiftlint:disable:next function_parameter_count
-
     func setHostTimeConversionForTesting(_ conversion: ((UInt64) -> UInt64?)?) {
         callbackState.hostTimeConversionForTesting = conversion
     }

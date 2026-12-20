@@ -120,7 +120,6 @@ const AUDIO_REALIGN_PATIENCE_DEADLINES: u32 = 512;
 /// keeps the device clock, not the network, in charge of playout pacing.
 /// This is intentionally separate from `recv_media`, whose retry loop remains
 /// for the explicitly diagnostic sequential path.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn receive_audio_datagram_step(
     audio: &mut SessionAudioBackend,
     media_transport: &mut SessionMediaTransport,

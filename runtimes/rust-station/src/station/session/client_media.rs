@@ -32,7 +32,6 @@ impl PreparedClientMedia {
 /// Acquires the media sockets/Npcap adapter and starts audio after control
 /// negotiation. Returning partially acquired resources lets the caller run the
 /// same checked, ordered finalizer while retaining the original setup error.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn prepare_client_media(
     settings: &StationSettings,
     options: &SessionOptions,

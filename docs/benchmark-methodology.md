@@ -311,10 +311,6 @@ frames plus harness overhead. Codec and socket time are excluded.
 
 ### Build measurements
 
-For `make -n test-swift lint`, Swift test invocations fell from two to one and
-build invocations stayed at one. Each of the six interpreter-independent CI
-quality steps now runs once instead of three times.
-
 The Swift baseline cold build was contaminated by ModuleCache and concurrent
 load, and the warm baseline rebuilt, so neither is comparable. The final
 cold/warm builds took 53.42/1.45 seconds. Rust cold builds also overlapped other

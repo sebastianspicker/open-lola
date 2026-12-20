@@ -225,7 +225,6 @@ fn record_backend_selection(
     result.stream_frames = n_frames;
 }
 
-#[allow(clippy::too_many_arguments)]
 fn finalize_listen_resources(
     shared: &Arc<Mutex<SessionResult>>,
     transport: &mut SessionMediaTransport,

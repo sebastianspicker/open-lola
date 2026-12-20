@@ -1,6 +1,5 @@
 use super::*;
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn drive_transfer<B, F>(
     backend: &mut B,
     cancelled: &AtomicBool,

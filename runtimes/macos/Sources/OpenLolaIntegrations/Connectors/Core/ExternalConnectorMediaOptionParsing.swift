@@ -30,7 +30,7 @@ public struct ExternalConnectorMediaOptionValues: Equatable, Sendable {
     /// LoLa video defaults shared with the Rust station: its `VideoSettings`
     /// default of 1280x720 at 60 fps, 8 bpp, uncompressed, sent as Mono8
     /// (`BAYER:0`). The Rust responder checks FPS, BPP and BAYER exactly, so a
-    /// default session no longer fails with `video frame rate mismatch`.
+    /// default session that differs fails with `video frame rate mismatch`.
     public static let lolaDefaultValues = ExternalConnectorMediaOptionValues(
         durationSeconds: 1,
         channels: 2,

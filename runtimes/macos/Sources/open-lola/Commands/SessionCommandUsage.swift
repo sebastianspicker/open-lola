@@ -1,4 +1,4 @@
-// Prints the --help text for the session commands that take flags but previously rejected help requests.
+// Prints the --help text for the session commands that take flags.
 
 func printDirectP2PTwoPeerPlanRunUsage() {
     print(

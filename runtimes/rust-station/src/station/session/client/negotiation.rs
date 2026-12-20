@@ -23,7 +23,6 @@ pub(super) enum ClientNegotiation {
     },
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn negotiate_client(
     settings: &StationSettings,
     options: &SessionOptions,

@@ -60,9 +60,6 @@ public final class VideoFrameReassembler: Equatable, @unchecked Sendable {
         }
     }
 
-    #if DEBUG
-    #endif
-
     public func flushIncomplete() {
         withLockedState {
             for frame in activeFrames.values {

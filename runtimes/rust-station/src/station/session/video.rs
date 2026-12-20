@@ -365,7 +365,6 @@ fn accept_video(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn present_display_frame(
     frame: ReceivedVideoFrame,
     stream_w: u32,
