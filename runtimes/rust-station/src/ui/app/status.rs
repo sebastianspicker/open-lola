@@ -1,7 +1,10 @@
 //! Header, preview, status, and monitoring panes.
 
 use super::{PreviewSource, StationApp};
-use crate::ui::controller::{DeskSection, Measurement};
+use crate::station::recording_worker::recording_trouble;
+use crate::ui::controller::{
+    live_counts_line, phase_word, session_state_label, DeskSection, Measurement,
+};
 use eframe::egui;
 use eframe::egui::Color32;
 
@@ -17,13 +20,16 @@ impl StationApp {
                 ui.separator();
                 self.render_navigation(ui);
                 ui.separator();
-                ui.strong(format!("{:?}", snapshot.phase));
+                ui.strong(phase_word(snapshot.phase, &status));
                 ui.label(&snapshot.actions.next_action);
                 self.live_indicators(ui);
                 ui.menu_button("Inspector", |ui| self.session_inspector(ui, &status));
                 ui.separator();
                 ui.label(format!("TX est. {:.1} Mbps", self.bw_mbps));
             });
+            if let Some(error) = self.controller.session_error() {
+                ui.colored_label(Color32::LIGHT_RED, error);
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.strong("Audio health");
                 ui.label(format!("backend: {}", audio.backend.label()));
@@ -40,10 +46,16 @@ impl StationApp {
     }
 
     fn live_indicators(&self, ui: &mut egui::Ui) {
-        if self.controller.live_running() {
-            ui.colored_label(Color32::LIGHT_GREEN, "● LIVE");
+        let state = self.controller.get_state();
+        let running = self.controller.live_running();
+        if let Some(label) = session_state_label(running, &state.status, &state.peer_mode) {
+            if state.status == "streaming" {
+                ui.colored_label(Color32::LIGHT_GREEN, label);
+            } else {
+                ui.label(label);
+            }
         }
-        if self.controller.get_state().test_signal_active {
+        if state.test_signal_active {
             ui.colored_label(Color32::YELLOW, "TEST SIG");
         }
     }
@@ -53,14 +65,11 @@ impl StationApp {
         let tabs = self.controller.board().to_dict();
         if let Some(leds) = tabs.get("leds") {
             ui.label(format!(
-                "LED1={} LED2={} LED3={}",
+                "LED1={} LED2={}",
                 leds.get("1")
                     .and_then(|value| value.as_str())
                     .unwrap_or("?"),
                 leds.get("2")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("?"),
-                leds.get("3")
                     .and_then(|value| value.as_str())
                     .unwrap_or("?")
             ));
@@ -187,11 +196,7 @@ impl StationApp {
                 "ports C={} A={} V={} SID={}",
                 state.control_port, state.audio_port, state.video_port, state.session_id
             ));
-            ui.monospace(format!(
-                "live_running={} continuous={}",
-                self.controller.live_running(),
-                state.continuous_live
-            ));
+            ui.monospace(format!("live_running={}", self.controller.live_running()));
             ui.monospace(format!(
                 "tx_level={} cam_idx={} bw={:.3} prio={}",
                 state.tx_audio_level,
@@ -270,24 +275,17 @@ impl StationApp {
                 .and_then(|value| value.as_str())
                 .unwrap_or("unknown"),
         ));
+        let recording = recording_trouble(|key| {
+            report
+                .get("counters")
+                .and_then(|counters| counters.get(key))
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0)
+        });
         ui.monospace(format!(
-            "segments={} vf_sent={} af_sent={} status={}",
-            report
-                .get("segments")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(0),
-            report
-                .get("video_frames_sent")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(0),
-            report
-                .get("audio_frames_sent")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(0),
-            report
-                .get("status")
-                .and_then(|value| value.as_str())
-                .unwrap_or("?"),
+            "{} {}",
+            live_counts_line(&report),
+            recording.as_deref().unwrap_or(""),
         ));
     }
 

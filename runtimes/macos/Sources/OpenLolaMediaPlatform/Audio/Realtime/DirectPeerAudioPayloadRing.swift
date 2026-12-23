@@ -16,7 +16,11 @@ public final class DirectPeerAudioPayloadRing: @unchecked Sendable {
     private var occupied: UnsafeMutablePointer<OpenLolaAtomicUInt64>
     private let state: SPSCAtomicRingState
 
-    public init(capacity: Int, payloadByteCount: Int, frameCount: Int) {
+    public convenience init(capacity: Int, payloadByteCount: Int, frameCount: Int) {
+        self.init(capacity: capacity, payloadByteCount: payloadByteCount, frameCount: frameCount, callbackEnd: nil)
+    }
+
+    init(capacity: Int, payloadByteCount: Int, frameCount: Int, callbackEnd: SPSCAtomicRingEnd?) {
         precondition(capacity > 0, "capacity must be positive")
         precondition(payloadByteCount > 0, "payloadByteCount must be positive")
         precondition(frameCount > 0, "frameCount must be positive")
@@ -40,7 +44,7 @@ public final class DirectPeerAudioPayloadRing: @unchecked Sendable {
         self.capacity = capacity
         self.payloadByteCount = payloadByteCount
         self.frameCount = frameCount
-        self.state = SPSCAtomicRingState(capacity: capacity)
+        self.state = SPSCAtomicRingState(capacity: capacity, callbackEnd: callbackEnd)
         self.storage = UnsafeMutableRawPointer.allocate(
             byteCount: storageByteCount.partialValue,
             alignment: payloadRingStorageAlignment
@@ -63,6 +67,13 @@ public final class DirectPeerAudioPayloadRing: @unchecked Sendable {
         hostTimes.deinitialize(count: capacity)
         hostTimes.deallocate()
         occupied.deallocate()
+    }
+
+    var ownerChangeCount: UInt64 { state.ownerChangeCount }
+
+    /// Only while no thread is inside the ring.
+    func resetOwners() {
+        state.resetOwners()
     }
 
     public func push(
@@ -182,6 +193,17 @@ extension DirectPeerAudioPayloadRing {
         skipReleasedHeadSlots(startingAt: read)
         return false
     }
+
+    #if DEBUG
+    /// Looks at the queued start frames without consuming; only for tests while nothing else runs.
+    func holdsPayloadForTesting(startFrame: UInt64) -> Bool {
+        let write = state.writeIndexValue()
+        return (state.readIndexValue()..<write).contains { cursor in
+            let slot = Int(cursor % UInt64(capacity))
+            return isOccupied(slot) && startFrames[slot] == startFrame
+        }
+    }
+    #endif
 
     public func dropAllButNewest() -> Int {
         guard state.validateConsumer() else {

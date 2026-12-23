@@ -78,6 +78,7 @@ public enum EndpointLoopbackValidationError: Error, Equatable, Sendable {
     case eightFrameStabilityRunTooShort(seconds: Int, minimumSeconds: Int)
     case dropoutEventsDetected(Int)
     case hiddenBufferGrowthDetected
+    case passContradiction(PassContradiction)
 }
 
 /// Captures EndpointLoopbackReport evidence in a stable form for validation and serialized reporting.

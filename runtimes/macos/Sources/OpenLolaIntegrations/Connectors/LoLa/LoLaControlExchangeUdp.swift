@@ -45,15 +45,8 @@ func makeExternalConnectorUdpSocket() throws -> Int32 {
     guard descriptor >= 0 else {
         throw ExternalConnectorSessionError.socketFailed("socket")
     }
-    var reuse: Int32 = 1
-    guard setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
-        throw ExternalConnectorSessionError.socketFailed("udp setsockopt SO_REUSEADDR errno \(errno)")
-    }
-    #if os(macOS)
-    guard setsockopt(descriptor, SOL_SOCKET, SO_REUSEPORT, &reuse, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
-        throw ExternalConnectorSessionError.socketFailed("udp setsockopt SO_REUSEPORT errno \(errno)")
-    }
-    #endif
+    // No SO_REUSEADDR or SO_REUSEPORT: a second session on the fixed control port must fail to bind,
+    // not share the peer's datagrams with the first one.
     return descriptor
 }
 
@@ -101,7 +94,7 @@ func sendExternalConnectorUdp(
     return sent
 }
 
-/// Produces the fixed-width ASCII datagram used by every LoLa control transport.
+/// Produces the fixed-width ASCII datagram LoLa control uses.
 public enum LoLaControlDatagramEncoder {
     public static func encode(_ message: String) throws -> [UInt8] {
         guard message.unicodeScalars.allSatisfy({ $0.value <= 0x7f }) else {
@@ -196,6 +189,9 @@ func lolaInetNtopString(_ address: in_addr, failurePrefix: String) throws -> Str
 
 func bindExternalConnectorUdp(socket: Int32, host: String, port: UInt16) throws {
     let bindErrno = try externalConnectorUdpBindErrno(socket: socket, host: host, port: port)
+    guard bindErrno != EADDRINUSE else {
+        throw ExternalConnectorSessionError.socketFailed("UDP port \(port) is in use")
+    }
     guard bindErrno == 0 else {
         throw ExternalConnectorSessionError.socketFailed("bind \(host):\(port) errno \(bindErrno)")
     }

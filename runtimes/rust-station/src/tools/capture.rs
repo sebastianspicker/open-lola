@@ -2,7 +2,8 @@
 //! Capture checksums are observations, not admission gates: transmit captures
 //! can precede NIC checksum offload. Live transport validation remains separate.
 use crate::protocol::{
-    parse_fragment, parse_video_prelude, MAX_MEDIA_FRAGMENT_COUNT, MAX_MEDIA_FRAME_SIZE,
+    parse_audio_datagram, parse_control_datagram, parse_fragment, parse_video_prelude,
+    serial_u32_is_newer, VideoPrelude, MAX_MEDIA_FRAGMENT_COUNT, MAX_MEDIA_FRAME_SIZE,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,9 +23,24 @@ pub struct CaptureSummary {
     pub frame_limit_drops: usize,
     pub fragment_total: usize,
     pub prelude_total: usize,
+    pub control_packets: usize,
+    pub audio: BTreeMap<String, AudioSummary>,
     pub frames: BTreeMap<String, FrameSummary>,
     #[serde(skip)]
     active: BTreeMap<String, String>,
+}
+
+/// Audio packets of one pair of endpoints. Each packet is a whole frame, so they
+/// are counted and not kept.
+#[derive(Default, Serialize)]
+pub struct AudioSummary {
+    pub packets: usize,
+    pub first_sequence: u32,
+    pub newest_sequence: u32,
+    /// Sequence numbers left out between one newest packet and the next.
+    pub skipped: u64,
+    /// Packets that were not newer than the newest one before them.
+    pub repeated_or_late: usize,
 }
 
 #[derive(Default, Serialize)]
@@ -89,29 +105,15 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<CaptureSummary, String> {
 impl CaptureSummary {
     fn observe(&mut self, endpoints: String, payload: &[u8]) {
         if let Some(prelude) = parse_video_prelude(payload) {
-            if prelude.expected_size as usize > MAX_MEDIA_FRAME_SIZE
-                || prelude.fragment_count > MAX_MEDIA_FRAGMENT_COUNT
-            {
-                self.malformed_drops += 1;
-                return;
-            }
-            self.prelude_total += 1;
-            let base = format!("{endpoints}/{}", prelude.frame_id);
-            if self.frames.len() >= MAX_FRAMES {
-                self.frame_limit_drops += 1;
-                return;
-            }
-            // Each prelude starts a new occurrence, even when the wire ID repeats.
-            let key = format!("{base}/generation-{}", self.prelude_total);
-            self.active.insert(base, key.clone());
-            if let Some(frame) = self.frame(key) {
-                frame.expected_fragments = prelude.fragment_count;
-                frame.expected_bytes = Some(prelude.expected_size);
-            }
+            self.observe_prelude(&endpoints, &prelude);
             return;
         }
         let fragment = match parse_fragment(payload) {
             Ok(fragment) => fragment,
+            Err(_) if parse_control_datagram(payload).is_some() => {
+                self.control_packets += 1;
+                return;
+            }
             Err(_) => {
                 self.malformed_drops += 1;
                 return;
@@ -128,7 +130,14 @@ impl CaptureSummary {
         }
         self.fragment_total += 1;
         let base = format!("{endpoints}/{}", fragment.frame_id);
-        let key = self.active.get(&base).cloned().unwrap_or(base);
+        let active = self.active.get(&base).cloned();
+        if active.is_none() {
+            if let Ok(audio) = parse_audio_datagram(payload) {
+                self.observe_audio(endpoints, audio.sequence);
+                return;
+            }
+        }
+        let key = active.unwrap_or(base);
         let Some(frame) = self.frame(key) else {
             return;
         };
@@ -164,6 +173,48 @@ impl CaptureSummary {
             }
         }
     }
+    fn observe_prelude(&mut self, endpoints: &str, prelude: &VideoPrelude) {
+        if prelude.expected_size as usize > MAX_MEDIA_FRAME_SIZE
+            || prelude.fragment_count > MAX_MEDIA_FRAGMENT_COUNT
+        {
+            self.malformed_drops += 1;
+            return;
+        }
+        self.prelude_total += 1;
+        let base = format!("{endpoints}/{}", prelude.frame_id);
+        if self.frames.len() >= MAX_FRAMES {
+            // Fragments of this frame do not belong to an earlier one.
+            self.active.remove(&base);
+            self.frame_limit_drops += 1;
+            return;
+        }
+        // Each prelude starts a new occurrence, even when the wire ID repeats.
+        let key = format!("{base}/generation-{}", self.prelude_total);
+        self.active.insert(base, key.clone());
+        if let Some(frame) = self.frame(key) {
+            frame.expected_fragments = prelude.fragment_count;
+            frame.expected_bytes = Some(prelude.expected_size);
+        }
+    }
+
+    fn observe_audio(&mut self, endpoints: String, sequence: u32) {
+        if !self.audio.contains_key(&endpoints) && self.audio.len() >= MAX_FRAMES {
+            self.frame_limit_drops += 1;
+            return;
+        }
+        let audio = self.audio.entry(endpoints).or_default();
+        audio.packets += 1;
+        if audio.packets == 1 {
+            audio.first_sequence = sequence;
+            audio.newest_sequence = sequence;
+        } else if serial_u32_is_newer(sequence, audio.newest_sequence) {
+            audio.skipped += u64::from(sequence.wrapping_sub(audio.newest_sequence) - 1);
+            audio.newest_sequence = sequence;
+        } else {
+            audio.repeated_or_late += 1;
+        }
+    }
+
     fn frame(&mut self, key: String) -> Option<&mut FrameSummary> {
         if !self.frames.contains_key(&key) && self.frames.len() >= MAX_FRAMES {
             self.frame_limit_drops += 1;

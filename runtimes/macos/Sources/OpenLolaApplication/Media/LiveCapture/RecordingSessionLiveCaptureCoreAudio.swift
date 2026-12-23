@@ -27,14 +27,47 @@ enum CoreAudioRawInputRecorder {
         defer {
             cleanupRecordingAudioInputIOProc(deviceID: plan.deviceID, registration: registration, state: state)
         }
-        try runRecordingAudioInputIOProc(
-            deviceID: plan.deviceID,
-            ioProcID: registration.ioProcID,
+        return try take(
+            state: state,
             durationSeconds: durationSeconds,
-            stop: stop
+            stop: stop,
+            device: RecordingAudioDeviceControl(
+                start: { AudioDeviceStart(plan.deviceID, registration.ioProcID) },
+                stop: { AudioDeviceStop(plan.deviceID, registration.ioProcID) },
+                watch: { recordingAudioDeviceFault(plan: plan, uid: selection.inputUID ?? "", state: state) }
+            )
         )
-        let audio = state.capturedAudio()
+    }
+
+    /// Runs the started device until the take ends. Only a failed start throws away nothing but an empty take:
+    /// once it ran, whatever arrived is returned, also when the device is gone or cannot be stopped.
+    static func take(
+        state: CoreAudioRawInputState,
+        durationSeconds: Int,
+        stop: DispatchSemaphore,
+        device: RecordingAudioDeviceControl
+    ) throws -> RecordingCapturedAudio {
+        try throwRecordingAudioStatus(device.start(), "start recording AudioDeviceIOProc")
+        let fault = device.watch()
+        let earlyEndReason = RecordingLiveCaptureWait.wait(
+            durationSeconds: durationSeconds,
+            cancellation: stop,
+            started: { state.deliveredCallbacks > 0 },
+            endReason: fault
+        )
+        let stopStatus = device.stop()
+        // A callback may still run if the stop failed, so no further one may write before the take is read.
+        state.invalidateCallbacks()
+        var audio = state.capturedAudio()
+        audio.earlyEndReason = earlyEndReason
+        if stopStatus != noErr {
+            os_log(.error, "AudioDeviceStop failed for recording input with status %{public}d", stopStatus)
+            audio.warnings.append("Core Audio could not stop the input device (status \(stopStatus)); the take was kept")
+        }
         guard !audio.data.isEmpty else {
+            if let earlyEndReason {
+                throw RecordingLiveCaptureError.audioTakeEndedWithoutData(earlyEndReason)
+            }
             throw RecordingLiveCaptureError.audioCapturedNoBytes
         }
         return audio
@@ -42,14 +75,7 @@ enum CoreAudioRawInputRecorder {
 
     // The IOProc delivers the stream's virtual format; the copy loops only understand Float32.
     private static func requireFloat32InputFormat(deviceID: AudioObjectID) throws {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyStreamFormat,
-            mScope: kAudioDevicePropertyScopeInput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var format = AudioStreamBasicDescription()
-        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &format)
+        let (status, format) = coreAudioStreamFormat(deviceID, kAudioDevicePropertyScopeInput)
         try throwRecordingAudioStatus(status, "read recording input stream format")
         guard recordingInputFormatIsFloat32(format) else {
             throw RecordingLiveCaptureError.audioInputFormatUnsupported(
@@ -122,43 +148,32 @@ enum CoreAudioRawInputRecorder {
     ) {
         state.invalidateCallbacks()
         let destroyStatus = AudioDeviceDestroyIOProcID(deviceID, registration.ioProcID)
-        if destroyStatus != noErr {
-            os_log(
-                .error,
-                "AudioDeviceDestroyIOProcID failed for recording input cleanup with status %{public}d",
-                destroyStatus
-            )
-        }
-        registration.retainedState.release()
+        releaseAudioIOProcState(registration.retainedState, destroyStatus: destroyStatus)
     }
+}
 
-    private static func runRecordingAudioInputIOProc(
-        deviceID: AudioObjectID,
-        ioProcID: AudioDeviceIOProcID,
-        durationSeconds: Int,
-        stop: DispatchSemaphore
-    ) throws {
-        var didStartDevice = false
-        defer {
-            if didStartDevice {
-                let stopStatus = AudioDeviceStop(deviceID, ioProcID)
-                if stopStatus != noErr {
-                    os_log(
-                        .error,
-                        "AudioDeviceStop failed for recording input cleanup with status %{public}d",
-                        stopStatus
-                    )
-                }
-            }
-        }
-        var status = AudioDeviceStart(deviceID, ioProcID)
-        try throwRecordingAudioStatus(status, "start recording AudioDeviceIOProc")
-        didStartDevice = true
-        RecordingLiveCaptureWait.wait(durationSeconds: durationSeconds, cancellation: stop)
-        status = AudioDeviceStop(deviceID, ioProcID)
-        didStartDevice = false
-        try throwRecordingAudioStatus(status, "stop recording AudioDeviceIOProc")
-    }
+/// The three calls of a take, so that it can run without a device.
+struct RecordingAudioDeviceControl {
+    var start: () -> OSStatus
+    var stop: () -> OSStatus
+    /// Called once after the start; the result says between waits why the device can no longer record.
+    var watch: () -> () -> String?
+}
+
+/// The same health rules as for a running session: not alive, another sample rate, or no callbacks.
+private func recordingAudioDeviceFault(
+    plan: RecordingAudioInputPlan,
+    uid: String,
+    state: CoreAudioRawInputState
+) -> () -> String? {
+    let watch = DirectPeerAudioDeviceWatch(
+        devices: [DirectPeerAudioDeviceWatch.Device(
+            role: "input", uid: uid, id: plan.deviceID, callbacks: { state.deliveredCallbacks }
+        )],
+        expectedRateHertz: Double(plan.sampleRateHertz),
+        nowNanoseconds: DispatchTime.now().uptimeNanoseconds
+    )
+    return { watch.fault(nowNanoseconds: DispatchTime.now().uptimeNanoseconds)?.description }
 }
 
 private struct RecordingAudioInputPlan {
@@ -186,10 +201,17 @@ final class CoreAudioRawInputState {
     private let bytesPerSample: Int
     private let outputIsFloat32: Bool
     private var callbacksActive = OpenLolaAtomicUInt64()
+    // The callback counts in plain values and publishes them when it is done, so that a reader never
+    // touches what a still running callback changes; bytes below the published count stay as they are.
     private var writtenBytes = 0
     private var callbackCount = 0
     private var overflowedBuffers = 0
     private var frameCountMismatches = 0
+    private var publishedBytes = OpenLolaAtomicUInt64()
+    private var publishedCallbackCount = OpenLolaAtomicUInt64()
+    private var publishedOverflowedBuffers = OpenLolaAtomicUInt64()
+    private var publishedFrameCountMismatches = OpenLolaAtomicUInt64()
+    private var deliveries = OpenLolaAtomicUInt64()
 
     init(
         framesPerBuffer: Int,
@@ -215,6 +237,11 @@ final class CoreAudioRawInputState {
         self.bufferStorage = RecordingRawByteBuffer(byteCount: capacity, alignment: 16)
         self.callbackDurationsStorage = RecordingUInt64Buffer(capacity: callbackCapacity)
         open_lola_atomic_u64_init(&callbacksActive, 1)
+        open_lola_atomic_u64_init(&publishedBytes, 0)
+        open_lola_atomic_u64_init(&publishedCallbackCount, 0)
+        open_lola_atomic_u64_init(&publishedOverflowedBuffers, 0)
+        open_lola_atomic_u64_init(&publishedFrameCountMismatches, 0)
+        open_lola_atomic_u64_init(&deliveries, 0)
     }
 
     fileprivate convenience init(plan: RecordingAudioInputPlan) throws {
@@ -236,9 +263,18 @@ final class CoreAudioRawInputState {
         open_lola_atomic_u64_store(&callbacksActive, 0)
     }
 
+    /// Moves with every callback, for the device watch.
+    var deliveredCallbacks: UInt64 {
+        open_lola_atomic_u64_load(&deliveries)
+    }
+
     func record(input: UnsafePointer<AudioBufferList>) {
         let start = DispatchTime.now().uptimeNanoseconds
-        defer { recordCallbackDuration(startNanoseconds: start) }
+        _ = open_lola_atomic_u64_fetch_add(&deliveries, 1)
+        defer {
+            recordCallbackDuration(startNanoseconds: start)
+            publishCounts()
+        }
         let buffers = ReadOnlyAudioBufferListPointer(input)
         guard buffers.count > 0 else {
             return
@@ -278,19 +314,26 @@ final class CoreAudioRawInputState {
         return frames ?? 0
     }
 
+    private func publishCounts() {
+        open_lola_atomic_u64_store(&publishedBytes, UInt64(writtenBytes))
+        open_lola_atomic_u64_store(&publishedCallbackCount, UInt64(callbackCount))
+        open_lola_atomic_u64_store(&publishedOverflowedBuffers, UInt64(overflowedBuffers))
+        open_lola_atomic_u64_store(&publishedFrameCountMismatches, UInt64(frameCountMismatches))
+    }
+
     func capturedAudio() -> RecordingCapturedAudio {
         let metrics = callbackMetrics()
         return RecordingCapturedAudio(
             // The Data keeps the take buffer alive instead of copying the whole take again.
             data: Data(
                 bytesNoCopy: bufferStorage.pointer,
-                count: writtenBytes,
+                count: Int(open_lola_atomic_u64_load(&publishedBytes)),
                 deallocator: .custom { [bufferStorage] _, _ in withExtendedLifetime(bufferStorage) {} }
             ),
             callbackP99Microseconds: metrics.p99Microseconds,
             callbackMaxMicroseconds: metrics.maxMicroseconds,
-            underruns: overflowedBuffers,
-            frameCountMismatches: frameCountMismatches
+            underruns: Int(open_lola_atomic_u64_load(&publishedOverflowedBuffers)),
+            frameCountMismatches: Int(open_lola_atomic_u64_load(&publishedFrameCountMismatches))
         )
     }
 
@@ -303,13 +346,13 @@ final class CoreAudioRawInputState {
     }
 
     private func callbackMetrics() -> (p99Microseconds: Double?, maxMicroseconds: Double?) {
-        guard callbackCount > 0 else {
+        let count = Int(open_lola_atomic_u64_load(&publishedCallbackCount))
+        guard count > 0 else {
             return (nil, nil)
         }
-        let durations = (0..<callbackCount).map { callbackDurationsStorage.pointer[$0] }.sorted()
-        let p99Index = min(durations.count - 1, max(0, Int(ceil(Double(durations.count) * 0.99)) - 1))
+        let durations = (0..<count).map { callbackDurationsStorage.pointer[$0] }.sorted()
         return (
-            Double(durations[p99Index]) / 1_000.0,
+            percentile(durations.map(Double.init), 0.99, rank: .nearestRank) / 1_000.0,
             Double(durations[durations.count - 1]) / 1_000.0
         )
     }
@@ -459,8 +502,10 @@ func recordingAudioTakeSize(
     ) else {
         throw RecordingLiveCaptureError.audioBufferSizingOverflow
     }
-    let durationProduct = durationSeconds.multipliedReportingOverflow(by: sampleRateHertz)
-    guard !durationProduct.overflow else {
+    // One second of headroom, as for video: the take counts from the first callback and ends a little late.
+    let heldSeconds = durationSeconds.addingReportingOverflow(1)
+    let durationProduct = heldSeconds.partialValue.multipliedReportingOverflow(by: sampleRateHertz)
+    guard !heldSeconds.overflow, !durationProduct.overflow else {
         throw RecordingLiveCaptureError.audioBufferSizingOverflow
     }
     let callbackCount = max(1, durationProduct.partialValue / framesPerBuffer + 2)

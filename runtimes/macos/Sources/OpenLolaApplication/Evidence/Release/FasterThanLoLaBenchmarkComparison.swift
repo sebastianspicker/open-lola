@@ -7,6 +7,8 @@ import OpenLolaMediaPlatform
 import Foundation
 
 /// Captures structured result required to validate, interpret, and reproduce a faster-than-LoLa closure result.
+///
+/// Latency, packet health, drift and artifacts are absent when nothing was compared (`result` is `unavailable`).
 public struct FasterThanLoLaBenchmarkComparison: Codable, Equatable, Sendable {
     public struct BaselineIdentity: Codable, Equatable, Sendable {
         public var lolaBaselineReportID: String
@@ -49,14 +51,14 @@ public struct FasterThanLoLaBenchmarkComparison: Codable, Equatable, Sendable {
     public struct Measurements: Codable, Equatable, Sendable {
         public var lolaBaselineMeasured: Bool
         public var sameHardwareAndRoute: Bool
-        public var openLolaLatency: LolaBaselineLatencyMetrics
-        public var lolaLatency: LolaBaselineLatencyMetrics
+        public var openLolaLatency: LolaBaselineLatencyMetrics?
+        public var lolaLatency: LolaBaselineLatencyMetrics?
 
         public init(
             lolaBaselineMeasured: Bool,
             sameHardwareAndRoute: Bool,
-            openLolaLatency: LolaBaselineLatencyMetrics,
-            lolaLatency: LolaBaselineLatencyMetrics
+            openLolaLatency: LolaBaselineLatencyMetrics?,
+            lolaLatency: LolaBaselineLatencyMetrics?
         ) {
             self.lolaBaselineMeasured = lolaBaselineMeasured
             self.sameHardwareAndRoute = sameHardwareAndRoute
@@ -66,11 +68,11 @@ public struct FasterThanLoLaBenchmarkComparison: Codable, Equatable, Sendable {
     }
 
     public struct PacketHealth: Codable, Equatable, Sendable {
-        public var lostPackets: Int
-        public var latePackets: Int
-        public var underruns: Int
+        public var lostPackets: Int?
+        public var latePackets: Int?
+        public var underruns: Int?
 
-        public init(lostPackets: Int, latePackets: Int, underruns: Int) {
+        public init(lostPackets: Int?, latePackets: Int?, underruns: Int?) {
             self.lostPackets = lostPackets
             self.latePackets = latePackets
             self.underruns = underruns
@@ -78,13 +80,13 @@ public struct FasterThanLoLaBenchmarkComparison: Codable, Equatable, Sendable {
     }
 
     public struct QualityAssessment: Codable, Equatable, Sendable {
-        public var maxAbsoluteDriftPpm: Double
-        public var artifactsDetected: Bool
+        public var maxAbsoluteDriftPpm: Double?
+        public var artifactsDetected: Bool?
         public var result: LolaBaselineComparisonResult
 
         public init(
-            maxAbsoluteDriftPpm: Double,
-            artifactsDetected: Bool,
+            maxAbsoluteDriftPpm: Double?,
+            artifactsDetected: Bool?,
             result: LolaBaselineComparisonResult
         ) {
             self.maxAbsoluteDriftPpm = maxAbsoluteDriftPpm
@@ -132,13 +134,13 @@ public struct FasterThanLoLaBenchmarkComparison: Codable, Equatable, Sendable {
     public var durationSeconds: Int
     public var lolaBaselineMeasured: Bool
     public var measuredOnSameHardwareAndRoute: Bool
-    public var openLolaLatency: LolaBaselineLatencyMetrics
-    public var lolaLatency: LolaBaselineLatencyMetrics
-    public var lostPackets: Int
-    public var latePackets: Int
-    public var underruns: Int
-    public var maxAbsoluteDriftPpm: Double
-    public var artifactsDetected: Bool
+    public var openLolaLatency: LolaBaselineLatencyMetrics?
+    public var lolaLatency: LolaBaselineLatencyMetrics?
+    public var lostPackets: Int?
+    public var latePackets: Int?
+    public var underruns: Int?
+    public var maxAbsoluteDriftPpm: Double?
+    public var artifactsDetected: Bool?
     public var result: LolaBaselineComparisonResult
 
     public init(_ input: Input) {

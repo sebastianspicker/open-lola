@@ -15,7 +15,9 @@ enum AppExecutionDefaultLogURLs {
             stdout: logDirectory.appendingPathComponent("execution-stdout.log"),
             stderr: logDirectory.appendingPathComponent("execution-stderr.log"),
             previousStdout: logDirectory.appendingPathComponent("previous-execution-stdout.log"),
-            previousStderr: logDirectory.appendingPathComponent("previous-execution-stderr.log")
+            previousStderr: logDirectory.appendingPathComponent("previous-execution-stderr.log"),
+            validationStdout: logDirectory.appendingPathComponent("validation-stdout.log"),
+            validationStderr: logDirectory.appendingPathComponent("validation-stderr.log")
         )
     }
 }
@@ -25,6 +27,8 @@ struct AppExecutionLogURLs {
     let stderr: URL
     let previousStdout: URL
     let previousStderr: URL
+    let validationStdout: URL
+    let validationStderr: URL
 }
 
 enum AppExecutionLogSnapshot {

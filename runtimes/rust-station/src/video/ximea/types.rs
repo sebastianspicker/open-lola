@@ -4,7 +4,11 @@ use thiserror::Error;
 pub(super) const XI_OK: i32 = 0;
 pub(super) const XI_MONO8: i32 = 0;
 pub(super) const XI_RGB24: i32 = 2;
-pub(super) const XI_ACQ_TIMING_MODE_FRAME_RATE: i32 = 2;
+pub(super) const XI_NO_IMAGE: i32 = 9;
+pub(super) const XI_TIMEOUT: i32 = 10;
+pub(super) const XI_ACQ_TIMING_MODE_FREE_RUN: i32 = 0;
+pub(super) const XI_ACQ_TIMING_MODE_FRAME_RATE: i32 = 1;
+pub(super) const XI_ACQ_TIMING_MODE_FRAME_RATE_LIMIT: i32 = 2;
 
 pub(super) type XiGetNumberDevices = unsafe extern "C" fn(*mut u32) -> i32;
 pub(super) type XiOpenDevice = unsafe extern "C" fn(u32, *mut *mut std::ffi::c_void) -> i32;
@@ -191,12 +195,14 @@ pub enum XimeaError {
     NotStarted,
     #[error("XIMEA frame validation failed: {0}")]
     InvalidFrame(String),
+    #[error("XIMEA xiGetImage delivered no image in time: {0}")]
+    Timeout(i32),
 }
 
 impl XimeaError {
-    /// A frame that failed validation; the next grab can still succeed.
+    /// A late frame or one that failed validation; the next grab can still succeed.
     pub fn is_transient(&self) -> bool {
-        matches!(self, Self::InvalidFrame(_))
+        matches!(self, Self::InvalidFrame(_) | Self::Timeout(_))
     }
 }
 

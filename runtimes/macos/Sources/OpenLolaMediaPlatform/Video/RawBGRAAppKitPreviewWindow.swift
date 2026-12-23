@@ -117,6 +117,7 @@ public final class RawBGRAAppKitPreviewWindow: RawBGRAPreviewSink, @unchecked Se
     private var deliveryScheduled = false
     private var scheduledDeliveryCountStorage = 0
     private var closed = false
+    private var closedByUser = false
     private var droppedFrameCountStorage = 0
     private var renderedFrameCountStorage = 0
     private let beforeMainActorDelivery: @Sendable () -> Void
@@ -146,6 +147,11 @@ public final class RawBGRAAppKitPreviewWindow: RawBGRAPreviewSink, @unchecked Se
             taskLock.unlock()
             throw RawBGRAPreviewError.closed
         }
+        guard !closedByUser else {
+            droppedFrameCountStorage += 1
+            taskLock.unlock()
+            return
+        }
         if pendingFrame != nil {
             droppedFrameCountStorage += 1
         }
@@ -173,6 +179,17 @@ public final class RawBGRAAppKitPreviewWindow: RawBGRAPreviewSink, @unchecked Se
         taskLock.unlock()
         guard shouldClose else { return }
         performOnMainActorSynchronously { self.state.close() }
+    }
+
+    /// The window stays closed for the rest of the session; frames for it are dropped, which is not a failure.
+    func windowClosedByUser() {
+        taskLock.lock()
+        defer { taskLock.unlock() }
+        closedByUser = true
+        if pendingFrame != nil {
+            droppedFrameCountStorage += 1
+        }
+        pendingFrame = nil
     }
 
     private func renderNewestFrame() {
@@ -246,7 +263,7 @@ public final class RawBGRAAppKitPreviewWindow: RawBGRAPreviewSink, @unchecked Se
     func deliverNewestPreparedImage() {
         let preparedImage: RawBGRAPreparedImage?
         taskLock.lock()
-        guard !closed else {
+        guard !closed, !closedByUser else {
             if pendingPreparedImage != nil {
                 droppedFrameCountStorage += 1
             }
@@ -260,6 +277,7 @@ public final class RawBGRAAppKitPreviewWindow: RawBGRAPreviewSink, @unchecked Se
         taskLock.unlock()
 
         if let preparedImage {
+            state.userClosed = { [weak self] in self?.windowClosedByUser() }
             state.submit(
                 image: preparedImage.image,
                 width: preparedImage.width,
@@ -300,6 +318,7 @@ private func performOnMainActorSynchronously(_ body: @MainActor @escaping () -> 
 private final class RawBGRAAppKitPreviewWindowState: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var imageView: NSImageView?
+    var userClosed: (@MainActor () -> Void)?
 
     nonisolated override init() {
         super.init()
@@ -311,17 +330,20 @@ private final class RawBGRAAppKitPreviewWindowState: NSObject, NSWindowDelegate 
     }
 
     func close() {
-        window?.close()
+        let closing = window
+        // Cleared first, so this close is not taken for one by the user.
         window = nil
         imageView = nil
+        closing?.close()
     }
 
     func windowWillClose(_ notification: Notification) {
-        guard notification.object as? NSWindow === window else {
+        guard let window, notification.object as? NSWindow === window else {
             return
         }
-        window = nil
+        self.window = nil
         imageView = nil
+        userClosed?()
     }
 
     private func ensureWindow(width: Int, height: Int) {

@@ -184,7 +184,7 @@ private let milestoneReportValidators: [String: MilestoneReportValidator] = [
                     "plan: \($0.planID)",
                     "side: \($0.side.rawValue)",
                     "results: \($0.results.count)",
-                    "failing-results: \($0.results.filter { $0.report.verdict == .fail }.count)"
+                    "failing-results: \($0.results.filter { $0.error != nil || $0.report?.verdict == .fail }.count)"
                 ]
             }
         )

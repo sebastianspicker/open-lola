@@ -13,6 +13,7 @@ private struct JackTripMediaRunContext {
     let audioProvider: any JackTripAudioFrameProviding
     let fullDuplexLifecycleLease: JackTripProviderLifecycleLease?
     let clock: (any JackTripMonotonicClock)?
+    let cancellation: LoLaSessionCancellation
 }
 
 private struct JackTripMediaReportContext {
@@ -45,24 +46,31 @@ public enum JackTripCompatibilityRunner {
         try JackTripNativeSocketModeValidator.validate(configuration)
     }
 
+    /// Sends and receives on the network. A dry run is refused here; the session runner reports one without
+    /// running media.
     public static func run(
-        configuration: ExternalConnectorSessionConfiguration
+        configuration: ExternalConnectorSessionConfiguration,
+        cancellation: LoLaSessionCancellation = LoLaSessionCancellation()
     ) throws -> JackTripCompatibilityMediaReport {
-        let transmitter: any JackTripCompatibilityMediaTransmitting = configuration.dryRun
-            ? JackTripMemoryMediaTransmitter()
-            : JackTripSocketMediaTransmitter()
-        let receiver: any JackTripCompatibilityMediaReceiving = configuration.dryRun
-            ? JackTripMemoryMediaReceiver(datagrams: [])
-            : JackTripSocketMediaReceiver()
+        guard !configuration.dryRun else {
+            throw ExternalConnectorSessionError.unsupportedRuntimeMode("jacktrip-dry-run-without-media")
+        }
+        let configuration = try resolvingExternalConnectorPeer(configuration, cancellation: cancellation)
         let providerConfiguration = transmitProviderConfiguration(for: configuration)
-        let audioProvider: any JackTripAudioFrameProviding = configuration.role.transmits
-            ? try JackTripSessionAudioFrameProvider(configuration: providerConfiguration)
-            : JackTripSyntheticAudioFrameProvider()
+        let audioProvider: any JackTripAudioFrameProviding
+        if configuration.role.transmits {
+            let provider = try JackTripSessionAudioFrameProvider(configuration: providerConfiguration)
+            provider.cancellation = cancellation
+            audioProvider = provider
+        } else {
+            audioProvider = JackTripSyntheticAudioFrameProvider()
+        }
         return try run(
             configuration: configuration,
-            transmitter: transmitter,
-            receiver: receiver,
-            audioProvider: audioProvider
+            transmitter: JackTripSocketMediaTransmitter(),
+            receiver: JackTripSocketMediaReceiver(),
+            audioProvider: audioProvider,
+            cancellation: cancellation
         )
     }
 
@@ -96,14 +104,16 @@ public enum JackTripCompatibilityRunner {
         transmitter: any JackTripCompatibilityMediaTransmitting,
         receiver: any JackTripCompatibilityMediaReceiving,
         audioProvider: any JackTripAudioFrameProviding,
-        clock: (any JackTripMonotonicClock)? = nil
+        clock: (any JackTripMonotonicClock)? = nil,
+        audioPlayout: (any JackTripReceiveAudioPlayout)? = nil,
+        cancellation: LoLaSessionCancellation = LoLaSessionCancellation()
     ) throws -> JackTripCompatibilityMediaReport {
         try validateNativeSocketModes(configuration)
         let lifecycle = configuration.role.transmits
             ? audioProvider as? any JackTripAudioProviderLifecycle
             : nil
         let topology = try topologyReport(configuration)
-        let tcpHandshake = try tcpHandshakeReport(configuration)
+        let tcpHandshake = tcpHandshakeReport()
         try lifecycle?.start()
         let lifecycleLease = JackTripProviderLifecycleLease(lifecycle)
         let fullDuplex = configuration.role.transmits && configuration.role.receives
@@ -116,10 +126,13 @@ public enum JackTripCompatibilityRunner {
             receiver: receiver,
             audioProvider: audioProvider,
             fullDuplexLifecycleLease: fullDuplex ? lifecycleLease : nil,
-            clock: clock
+            clock: clock,
+            audioPlayout: audioPlayout,
+            cancellation: cancellation
         )
         return makeMediaReport(
             configuration: configuration,
+            stopped: cancellation.isCancelled,
             media: media,
             topology: topology,
             tcpHandshake: tcpHandshake,
@@ -133,33 +146,37 @@ public enum JackTripCompatibilityRunner {
         receiver: any JackTripCompatibilityMediaReceiving,
         audioProvider: any JackTripAudioFrameProviding,
         fullDuplexLifecycleLease: JackTripProviderLifecycleLease?,
-        clock: (any JackTripMonotonicClock)?
+        clock: (any JackTripMonotonicClock)?,
+        audioPlayout: (any JackTripReceiveAudioPlayout)?,
+        cancellation: LoLaSessionCancellation
     ) throws -> JackTripRunMediaResult {
-        let receiveAudioSink = configuration.role.receives
-            ? try JackTripReceiveAudioSink(configuration: configuration)
-            : nil
-        try receiveAudioSink?.start()
-        defer { receiveAudioSink?.stop() }
+        // Without a receiving role the sink opens no playout and stays empty.
+        let receiveAudioSink = try JackTripReceiveAudioSink(
+            configuration: configuration, playout: configuration.role.receives ? audioPlayout : nil
+        )
+        try receiveAudioSink.start()
+        defer { receiveAudioSink.stop() }
         let context = JackTripMediaRunContext(
             configuration: configuration,
             transmitter: transmitter,
             receiver: receiver,
             audioProvider: audioProvider,
             fullDuplexLifecycleLease: fullDuplexLifecycleLease,
-            clock: clock
+            clock: clock,
+            cancellation: cancellation
         )
         if configuration.role.transmits, configuration.role.receives {
             return try runFullDuplexMedia(context, receiveAudioSink: receiveAudioSink)
         }
         if configuration.role.transmits {
-            return try runTransmittingMedia(context)
+            return try runTransmittingMedia(context, receiveAudioSink: receiveAudioSink)
         }
         return try runReceivingMedia(context, receiveAudioSink: receiveAudioSink)
     }
 
     private static func runFullDuplexMedia(
         _ context: JackTripMediaRunContext,
-        receiveAudioSink: JackTripReceiveAudioSink?
+        receiveAudioSink: JackTripReceiveAudioSink
     ) throws -> JackTripRunMediaResult {
         var generated: [JackTripCompatibilityDatagram] = []
         let expectedReceiveCount = expectedDatagramCount(context.configuration)
@@ -171,7 +188,8 @@ public enum JackTripCompatibilityRunner {
                 configuration: context.configuration,
                 expectedReceiveCount: expectedReceiveCount,
                 exchangeDeadlineNanoseconds: deadlineNanoseconds,
-                audioSink: receiveAudioSink
+                audioSink: receiveAudioSink,
+                cancellation: context.cancellation
             ),
             transmit: {
                 defer { context.fullDuplexLifecycleLease?.finish() }
@@ -192,7 +210,8 @@ public enum JackTripCompatibilityRunner {
     }
 
     private static func runTransmittingMedia(
-        _ context: JackTripMediaRunContext
+        _ context: JackTripMediaRunContext,
+        receiveAudioSink: JackTripReceiveAudioSink
     ) throws -> JackTripRunMediaResult {
         var generated: [JackTripCompatibilityDatagram] = []
         let deadlineNanoseconds = context.configuration.usesDurationBoundedRuntime
@@ -208,20 +227,21 @@ public enum JackTripCompatibilityRunner {
             transmitted: transmitted,
             receiveResult: JackTripCompatibilityReceiveResult(datagrams: []),
             expectedReceiveCount: 0,
-            receiveAudioSink: nil
+            receiveAudioSink: receiveAudioSink
         )
     }
 
     private static func runReceivingMedia(
         _ context: JackTripMediaRunContext,
-        receiveAudioSink: JackTripReceiveAudioSink?
+        receiveAudioSink: JackTripReceiveAudioSink
     ) throws -> JackTripRunMediaResult {
         let expectedReceiveCount = expectedDatagramCount(context.configuration)
         let receiveResult = try context.receiver.receive(
             try receiveRequest(
                 configuration: context.configuration,
                 expectedReceiveCount: context.configuration.usesDurationBoundedRuntime ? 0 : expectedReceiveCount,
-                audioSink: receiveAudioSink
+                audioSink: receiveAudioSink,
+                cancellation: context.cancellation
             )
         )
         return makeRunMediaResult(
@@ -248,7 +268,8 @@ public enum JackTripCompatibilityRunner {
                 deadlineNanoseconds: deadlineNanoseconds,
                 clock: context.clock ?? (context.configuration.usesDurationBoundedRuntime
                     ? JackTripSystemMonotonicClock()
-                    : nil)
+                    : nil),
+                cancellation: context.cancellation
             ) { datagram in
                 retainGeneratedEvidence(datagram, in: &generated)
                 try emit(datagram)
@@ -261,8 +282,12 @@ public enum JackTripCompatibilityRunner {
         transmitted: Int,
         receiveResult: JackTripCompatibilityReceiveResult,
         expectedReceiveCount: Int,
-        receiveAudioSink: JackTripReceiveAudioSink?
+        receiveAudioSink: JackTripReceiveAudioSink
     ) -> JackTripRunMediaResult {
+        // A receiver that hands its datagrams back instead of feeding the sink as they arrive.
+        if !receiveAudioSink.didConsumeDatagrams {
+            receiveResult.datagrams.forEach(receiveAudioSink.consume)
+        }
         return JackTripRunMediaResult(
             generated: generated,
             transmitted: transmitted,
@@ -271,7 +296,9 @@ public enum JackTripCompatibilityRunner {
             stopControlDatagramCount: receiveResult.stopControlDatagramCount,
             rejectedDatagramCount: receiveResult.rejectedDatagramCount ?? 0,
             expectedReceiveCount: expectedReceiveCount,
-            sink: receiveAudioSink?.didConsumeDatagrams == true ? receiveAudioSink?.report() : nil
+            sink: receiveAudioSink.summary(),
+            refusals: receiveResult.refusals,
+            senderTakeoverCount: receiveResult.senderTakeoverCount
         )
     }
 
@@ -279,10 +306,11 @@ public enum JackTripCompatibilityRunner {
         configuration: ExternalConnectorSessionConfiguration,
         expectedReceiveCount: Int,
         exchangeDeadlineNanoseconds: UInt64? = nil,
-        audioSink: JackTripReceiveAudioSink? = nil
+        audioSink: JackTripReceiveAudioSink? = nil,
+        cancellation: LoLaSessionCancellation
     ) throws -> JackTripMediaReceiveRequest {
         let headerTemplate = try emptyHeaderTemplate(configuration)
-        return JackTripMediaReceiveRequest(
+        var request = JackTripMediaReceiveRequest(
             expectedDatagrams: expectedReceiveCount,
             localHost: configuration.localHost,
             peer: receivePeer(configuration),
@@ -293,32 +321,26 @@ public enum JackTripCompatibilityRunner {
             exchangeDeadlineNanoseconds: exchangeDeadlineNanoseconds,
             runUntilDeadline: configuration.usesDurationBoundedRuntime
         ).attaching(audioSink: audioSink)
+        request.cancellation = cancellation
+        return request
     }
 
     private static func makeMediaReport(
         configuration: ExternalConnectorSessionConfiguration,
+        stopped: Bool,
         media: JackTripRunMediaResult,
         topology: JackTripTopologyReport,
         tcpHandshake: JackTripTCPHandshakeReport,
         audioProvider: any JackTripAudioFrameProviding
     ) -> JackTripCompatibilityMediaReport {
-        let analysis = analyze(media.received)
         let zeroSuccessfulTransmission = configuration.role.transmits
             && configuration.mediaPacketCount > 0
             && media.transmitted == 0
-        let sink = media.sink ?? consumeReceivedAudio(
-            configuration.role.receives ? media.received : [],
-            payloadEncoding: configuration.jackTrip.payloadEncoding,
-            channels: configuration.channels
-        )
-        let runtimeError = runtimeError(
-            role: configuration.role,
-            receivedCount: media.receivedDatagramCount,
-            expectedReceiveCount: media.expectedReceiveCount,
-            durationBoundedRuntime: configuration.usesDurationBoundedRuntime
-        ) ?? rejectedSinkError(sink) ?? (zeroSuccessfulTransmission
-            ? "no JackTrip UDP audio datagrams were successfully transmitted"
-            : nil)
+            && !(stopped && media.generated.isEmpty)
+        let received = media.sink
+        let sink = received.report
+        let runtimeError = receiveError(configuration: configuration, media: media, received: received, stopped: stopped)
+            ?? (zeroSuccessfulTransmission ? "no JackTrip UDP audio datagrams were successfully transmitted" : nil)
         let observedEvidenceClasses = audioProvider.providerReport.observedEvidenceClasses
         let missingEvidenceClassesForPass = ExternalConnectorEvidenceClass.missingRuntimePassEvidence(
             observed: observedEvidenceClasses
@@ -329,7 +351,7 @@ public enum JackTripCompatibilityRunner {
             topology: topology,
             tcpHandshake: tcpHandshake,
             provider: audioProvider.providerReport,
-            analysis: analysis,
+            analysis: received.analysis,
             runtimeError: runtimeError,
             zeroSuccessfulTransmission: zeroSuccessfulTransmission,
             sink: sink,
@@ -353,9 +375,12 @@ public enum JackTripCompatibilityRunner {
         fields.stopControlDatagramCount = context.media.stopControlDatagramCount
         fields.rejectedDatagramCount = context.media.rejectedDatagramCount
         fields.redundancyRecoveredPacketCount = context.analysis.redundancyRecovered
-        fields.packetLossCount = context.runtimeError == nil
+        // A fixed count also misses what never arrived after the last number.
+        fields.packetLossCount = context.runtimeError == nil || context.configuration.usesDurationBoundedRuntime
             ? context.analysis.missing
-            : max(0, context.media.expectedReceiveCount - context.media.receivedDatagramCount)
+            : max(context.analysis.missing, context.media.expectedReceiveCount - context.media.receivedDatagramCount)
+        fields.rejectedForeignDatagramCount = context.media.refusals?.foreign
+        fields.senderTakeoverCount = context.media.senderTakeoverCount
         fields.duplicatePacketCount = context.analysis.duplicates
         fields.outOfOrderPacketCount = context.analysis.outOfOrder
         fields.learnedPeerHost = learnedPeer.host
@@ -376,7 +401,39 @@ public enum JackTripCompatibilityRunner {
         return fields
     }
 
-    private static func runtimeError(
+    /// A run bounded by its duration is judged by what it could use; a fixed count must be complete.
+    private static func receiveError(
+        configuration: ExternalConnectorSessionConfiguration,
+        media: JackTripRunMediaResult,
+        received: JackTripReceiveSinkSummary,
+        stopped: Bool
+    ) -> String? {
+        if configuration.usesDurationBoundedRuntime, !configuration.dryRun, configuration.role.receives {
+            let errors = ExternalConnectorReceiveJudgement.errors(
+                connector: "JackTrip",
+                durationSeconds: configuration.durationSeconds,
+                receivedDatagramCount: media.receivedDatagramCount,
+                refusals: media.refusals ?? ExternalConnectorRefusals(),
+                streams: [.init(
+                    unit: "audio blocks",
+                    expected: received.expectedBlocks,
+                    usable: received.usableBlocks,
+                    minimumSample: ExternalConnectorReceiveJudgement.minimumAudioSample(configuration)
+                )],
+                stopped: stopped
+            )
+            return errors.isEmpty ? nil : errors.joined(separator: "; ")
+        }
+        // A stopped session has not failed to receive what there was no time for.
+        return countError(
+            role: configuration.role,
+            receivedCount: media.receivedDatagramCount,
+            expectedReceiveCount: media.expectedReceiveCount,
+            durationBoundedRuntime: configuration.usesDurationBoundedRuntime || stopped
+        ) ?? rejectedSinkError(received.report)
+    }
+
+    private static func countError(
         role: ExternalConnectorSessionRole,
         receivedCount: Int,
         expectedReceiveCount: Int,
@@ -423,6 +480,7 @@ public enum JackTripCompatibilityRunner {
         deadlineNanoseconds: UInt64? = nil,
         opusEncoderFactory: @escaping (Int) throws -> OpusCELTLowDelayEncoder = { try OpusCELTLowDelayEncoder(channelCount: $0) },
         clock: (any JackTripMonotonicClock)? = nil,
+        cancellation: LoLaSessionCancellation? = nil,
         emit: (JackTripCompatibilityDatagram) throws -> Void
     ) throws {
         let pacingClock = clock ?? (configuration.usesDurationBoundedRuntime
@@ -433,7 +491,8 @@ public enum JackTripCompatibilityRunner {
             audioProvider: audioProvider,
             deadlineNanoseconds: deadlineNanoseconds,
             opusEncoderFactory: opusEncoderFactory,
-            clock: pacingClock
+            clock: pacingClock,
+            cancellation: cancellation
             ),
             emit: emit
         )

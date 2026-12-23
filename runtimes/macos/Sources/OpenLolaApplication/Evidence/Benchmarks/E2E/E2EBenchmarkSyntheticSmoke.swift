@@ -43,13 +43,9 @@ private struct E2EBenchmarkSyntheticReportDraft {
 
 private func report(_ draft: E2EBenchmarkSyntheticReportDraft) -> E2EBenchmarkReport {
     E2EBenchmarkReport(
-        id: draft.runMode == .measured
-            ? "m13-e2e-integrated-benchmark-pass-candidate"
-            : "m13-e2e-integrated-benchmark-synthetic-smoke",
+        id: "m13-e2e-integrated-benchmark-synthetic-smoke",
         title: "M13 E2E integrated benchmark",
-        capturedAt: draft.runMode == .measured
-            ? "2026-05-04T12:00:00Z"
-            : "2026-05-04T00:00:00Z",
+        capturedAt: "2026-05-04T00:00:00Z",
         durationSeconds: draft.durationSeconds,
         runMode: draft.runMode,
         evidenceKind: draft.evidenceKind,
@@ -67,8 +63,8 @@ private func report(_ draft: E2EBenchmarkSyntheticReportDraft) -> E2EBenchmarkRe
             reconnectP99Microseconds: 120_000,
             cleanShutdownObserved: true,
             leakedRealtimeCallbacksAfterShutdown: 0,
-            recoveryReportId: draft.measured ? "measured-reconnect-pass" : "m13-reconnect-required",
-            shutdownReportId: draft.measured ? "measured-shutdown-pass" : "m13-shutdown-required"
+            recoveryReportId: "m13-reconnect-required",
+            shutdownReportId: "m13-shutdown-required"
         ),
         thresholds: E2EBenchmarkThresholds(
             methodologyDocument: "docs/benchmark-methodology.md",
@@ -129,7 +125,7 @@ private func profileRun(
 ) -> E2EBenchmarkProfileRun {
     E2EBenchmarkProfileRun(
         profile: profile,
-        reportId: measured ? "measured-\(profile.rawValue)-pass" : "m13-\(profile.rawValue)-required",
+        reportId: "m13-\(profile.rawValue)-required",
         measured: measured,
         physicalEvidence: physicalEvidence,
         audio: audioMetrics(delta: 0),
@@ -142,9 +138,7 @@ private func profileRun(
             hotPathAllocationWarnings: 0
         ),
         verdict: verdict,
-        notes: measured
-            ? "Measured physical \(profile.rawValue) benchmark row."
-            : "M13 \(profile.rawValue) physical two-peer evidence required before PASS."
+        notes: "M13 \(profile.rawValue) physical two-peer evidence required before PASS."
     )
 }
 
@@ -229,9 +223,7 @@ private func impairmentRuns(measured: Bool, verdict: MeasurementVerdict) -> [E2E
     E2EBenchmarkImpairmentProfile.allCases.map { profile in
         E2EBenchmarkImpairmentRun(
             profile: profile,
-            reportId: measured
-                ? "measured-\(profile.rawValue)-impairment-pass"
-                : "m13-\(profile.rawValue)-impairment-required",
+            reportId: "m13-\(profile.rawValue)-impairment-required",
             measured: measured,
             injectedPackets: 120,
             observedPackets: 120,
@@ -239,9 +231,7 @@ private func impairmentRuns(measured: Bool, verdict: MeasurementVerdict) -> [E2E
             audioUnderruns: 0,
             videoDroppedFrames: profile == .loss ? 2 : 0,
             verdict: verdict,
-            notes: measured
-                ? "Measured impairment response for \(profile.rawValue)."
-                : "M13 \(profile.rawValue) impairment counters required before PASS."
+            notes: "M13 \(profile.rawValue) impairment counters required before PASS."
         )
     }
 }

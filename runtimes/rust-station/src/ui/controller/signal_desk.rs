@@ -5,6 +5,8 @@ use serde_json::Value;
 
 mod inventory;
 pub(super) use inventory::InventoryResult;
+#[doc(hidden)]
+pub use inventory::{media_foundation_choices, v4l2_choices};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeskSection {
@@ -99,6 +101,10 @@ pub struct DeviceChoice {
     pub supports_input: bool,
     pub supports_output: bool,
     pub formats: Vec<String>,
+    /// Why the device is listed but cannot be chosen.
+    pub unavailable: Option<String>,
+    /// Why the device's formats are unknown.
+    pub formats_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,7 +209,14 @@ impl StationUIController {
             return rejected("Setup is locked while a session or check is active");
         }
         self.set_settings_from_state();
-        match self.settings.validate() {
+        let remote_missing =
+            self.state.peer_mode == "remote" && self.settings.network.remote_ip.is_empty();
+        let checked = if remote_missing {
+            Err("Enter the remote IP address".to_string())
+        } else {
+            self.settings.validate().map_err(|error| error.to_string())
+        };
+        match checked {
             Ok(()) => {
                 let fingerprint = self.configuration_fingerprint();
                 self.ready_fingerprint = Some(fingerprint);
@@ -216,7 +229,7 @@ impl StationUIController {
                 self.ready_fingerprint = None;
                 self.armed_fingerprint = None;
                 self.signal_phase = SessionPhase::Setup;
-                self.readiness_detail = error.to_string();
+                self.readiness_detail = error;
                 rejected(&self.readiness_detail)
             }
         }
@@ -256,7 +269,8 @@ impl StationUIController {
             accepted("Session start requested", Some(report))
         } else {
             self.signal_phase = SessionPhase::Review;
-            rejected_with_report("Session could not start", report)
+            let message = self.note_start_failure(&report);
+            rejected_with_report(message, report)
         }
     }
 
@@ -527,7 +541,7 @@ fn pair_measurement(report: &Value, video: &str, audio: &str, unit: &str) -> Mea
     }
 }
 
-fn value_u64(report: &Value, key: &str) -> Option<u64> {
+pub(super) fn value_u64(report: &Value, key: &str) -> Option<u64> {
     report
         .get(key)
         .or_else(|| report.get("counters").and_then(|value| value.get(key)))

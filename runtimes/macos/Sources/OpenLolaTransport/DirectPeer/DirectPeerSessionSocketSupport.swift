@@ -5,7 +5,7 @@ package let directPeerMaximumTimeoutSeconds = 86_400
 
 public enum DirectPeerSessionSocketRunnerError: Error, Equatable, Sendable {
     case timedOutWaitingForControlMessage(String)
-    case unexpectedControlSource(expected: SessionNetworkEndpoint, actualHost: String, actualPort: UInt16)
+    case controlMessageTooLarge(byteCount: Int, maximum: Int)
     case invalidPacketCount(Int)
     case invalidTimeoutSeconds(Int)
     case invalidAudioChannelCount(Int)

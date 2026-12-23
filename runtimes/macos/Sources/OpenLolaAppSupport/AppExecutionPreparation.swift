@@ -7,7 +7,7 @@ extension AppExecutionController {
     @discardableResult
     func writePlanOrLogError(from operatorSurface: NativeAppShellOperatorPrototypeState) -> Bool {
         do {
-            let result = try operatorSurface.writeTwoPeerRunPlanArtifactResult(
+            let result = try operatorSurface.localRehearsal.writeTwoPeerRunPlanArtifactResult(
                 to: URL(fileURLWithPath: settings.planPath),
                 runDirectory: URL(fileURLWithPath: settings.planPath)
                     .deletingLastPathComponent()

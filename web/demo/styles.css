@@ -35,7 +35,6 @@
   min-height: var(--titlebar-height);
   background: var(--paper); border-bottom: var(--hairline) solid var(--rule-strong);
 }
-.mobile-nav { display: none; }
 .brand { display: flex; align-items: center; gap: var(--s-3); padding: 0 var(--s-4); }
 .brand strong, .brand span { display: block; }
 .brand strong { font-size: var(--text-lead); font-weight: 650; letter-spacing: var(--tracking-heading); line-height: 1.1; }
@@ -237,12 +236,6 @@ fieldset:disabled input, fieldset:disabled select { border-style: dashed; color:
 .result[data-tone="fault"] { color: var(--fault); border-left-color: var(--fault); font-weight: 600; }
 .result[data-tone=""] { padding-left: 0; border-left: 0; }
 form[aria-busy="true"] .btn.primary { cursor: progress; }
-
-.chat-controls { display: flex; gap: var(--s-2); margin: var(--s-2) 0 var(--s-3); }
-.chat-controls input { flex: 1; }
-#chat-form { margin-top: var(--s-4); }
-.chat { display: grid; gap: var(--s-2); list-style: none; overflow-wrap: anywhere; }
-.chat li { padding-left: var(--s-3); border-left: var(--rule-heavy) solid var(--rule-strong); }
 
 /* Tables. */
 .table-wrap { overflow-x: auto; }

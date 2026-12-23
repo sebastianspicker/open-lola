@@ -75,10 +75,6 @@ pub fn emulation_modes() -> Vec<EmulationMode> {
     ]
 }
 
-pub fn list_emulation_modes() -> Vec<EmulationMode> {
-    emulation_modes()
-}
-
 pub fn find_emulation_mode(mode_id: Option<&str>) -> Result<EmulationMode, String> {
     let modes = emulation_modes();
     let key = mode_id.unwrap_or("").trim();
@@ -107,12 +103,6 @@ fn settings_for_emulation(
     compress: bool,
 ) -> StationSettings {
     let mut s = settings.unwrap_or_else(default_settings);
-    if s.network.local_ip.is_empty() {
-        s.network.local_ip = "127.0.0.1".into();
-    }
-    if s.network.remote_ip.is_empty() {
-        s.network.remote_ip = "127.0.0.1".into();
-    }
     s.video.camera_mode_id = mode.mode_id.clone();
     s.video.width = mode.width;
     s.video.height = mode.height;
@@ -135,7 +125,6 @@ pub fn run_emulation(
     opts.stream_frames = frames.max(1);
     opts.control_extras = true;
     opts.use_catalog_geometry = false; // geometry forced by emulation mode
-    opts.apply_color = mode.pixel_format == "RGB24" || mode.pixel_format == "Mono8";
     opts.auto_bayer = mode.pixel_format == "Mono8";
     let mut result = run_session(settings, timeout, opts);
     result

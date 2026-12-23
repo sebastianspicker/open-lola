@@ -55,7 +55,7 @@ package enum DirectPeerTwoPeerChildArtifactResolver {
         )
         let explicitProofPath = argumentValue("--rx-proof-output", in: result.command)
         let receiveProofPath = try nonEmpty(
-            explicitProofPath ?? legacyReceiveProofPath(for: reportPath),
+            explicitProofPath ?? receiveProofPath(for: reportPath),
             otherwise: .passRequiresReceiveProofs
         )
         return ResolvedArtifacts(
@@ -105,7 +105,8 @@ package enum DirectPeerTwoPeerChildArtifactResolver {
         return value.hasPrefix("--") || value.isEmpty ? nil : value
     }
 
-    private static func legacyReceiveProofPath(for reportPath: String) -> String {
+    /// The one naming rule for a peer's receive proof next to its report.
+    static func receiveProofPath(for reportPath: String) -> String {
         if reportPath.hasSuffix(".json") {
             return String(reportPath.dropLast(5)) + "-rx-proof.json"
         }

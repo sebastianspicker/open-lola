@@ -25,7 +25,7 @@ public extension NativeAppShellDirectPeerCommandFields {
         if videoCompression == .jpegXS {
             try JPEGXSReferenceCodec.requireAvailable()
         }
-        try requirePositiveCommandValue(durationSeconds, "durationSeconds")
+        try requireBoundedCommandSeconds(durationSeconds, "durationSeconds")
         try requirePositiveCommandValue(channelCount, "channelCount")
         try requirePositiveCommandValue(sampleRateHertz, "sampleRateHertz")
         try requirePositiveCommandValue(framesPerPacket, "framesPerPacket")
@@ -34,7 +34,7 @@ public extension NativeAppShellDirectPeerCommandFields {
         try requirePositiveCommandValue(videoHeight, "videoHeight")
         try requirePositiveCommandValue(videoFrameRate, "videoFrameRate")
         try requirePositiveCommandValue(videoStreamID, "videoStreamID")
-        try requirePositiveCommandValue(timeoutSeconds, "timeoutSeconds")
+        try requireBoundedCommandSeconds(timeoutSeconds, "timeoutSeconds")
         try validateSharedMediaShape()
         _ = try DirectPeerSessionAVBufferPolicy.resolve(
             avProfile: avProfile,
@@ -103,6 +103,8 @@ public extension NativeAppShellDirectPeerCommandFields {
             ).validate()
         } catch DirectPeerSessionSocketRunnerError.invalidManualHost(let field, _) {
             throw NativeAppShellSurfaceValidationError.invalidCommandField(field)
+        } catch DirectPeerSessionSocketRunnerError.invalidManualHostParse(let field, _, _) {
+            throw NativeAppShellSurfaceValidationError.invalidCommandField(field)
         } catch DirectPeerSessionSocketRunnerError.invalidManualPort(let field, _) {
             throw NativeAppShellSurfaceValidationError.invalidCommandField(field)
         } catch DirectPeerSessionSocketRunnerError.duplicateManualPort(let field, _) {
@@ -127,6 +129,12 @@ private func requireAllowedCommandText(_ value: String, field: String, allowed: 
 
 private func requirePositiveCommandValue(_ value: Int, _ field: String) throws {
     guard value > 0 else {
+        throw NativeAppShellSurfaceValidationError.invalidCommandField(field)
+    }
+}
+
+private func requireBoundedCommandSeconds(_ value: Int, _ field: String) throws {
+    guard (1...directPeerMaximumTimeoutSeconds).contains(value) else {
         throw NativeAppShellSurfaceValidationError.invalidCommandField(field)
     }
 }

@@ -140,7 +140,8 @@ public enum LatencyProfileBenchmarkSyntheticSmoke {
                 jitter: report.timing.jitter
             ),
             runtime: .init(
-                underruns: report.faults.underruns,
+                // The synthetic smoke above always states it.
+                underruns: report.faults.underruns ?? 0,
                 overruns: report.faults.overruns,
                 fastestPassClaimed: false
             ),

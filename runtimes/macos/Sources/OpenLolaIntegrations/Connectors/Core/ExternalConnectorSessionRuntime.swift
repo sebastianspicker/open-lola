@@ -6,50 +6,12 @@ import OpenLolaMediaPlatform
 // Executes connector launch and auxiliary process plans, then assembles their runtime evidence.
 import Darwin
 import Foundation
-import OpenLolaSessionDomain
-#if canImport(Darwin)
-import Darwin
-#endif
-
-func runExternalProcessGroup(
-    plan: ExternalConnectorLaunchPlan,
-    durationSeconds: Int,
-    processRunner: any ExternalConnectorProcessRunning = RealExternalConnectorProcessRunner()
-) -> (primary: ExternalConnectorProcessResult, auxiliaries: [ExternalConnectorProcessResult]) {
-    guard let executable = plan.executable else {
-        return (
-            ExternalConnectorProcessResult(
-                launched: false,
-                error: ExternalConnectorSessionError
-                    .externalConnectorRequiresExecutable(plan.connector)
-                    .localizedDescription
-            ),
-            []
-        )
-    }
-    let invocations = [
-        ExternalConnectorProcessInvocation(
-            executable: executable,
-            arguments: plan.arguments,
-            connector: plan.connector,
-            role: plan.role
-        )
-    ] + plan.auxiliaryProcesses.map {
-        ExternalConnectorProcessInvocation(
-            executable: $0.executable,
-            arguments: $0.arguments,
-            connector: plan.connector,
-            role: plan.role
-        )
-    }
-    let results = processRunner.run(invocations: invocations, durationSeconds: durationSeconds)
-    return (results[0], Array(results.dropFirst()))
-}
 
 func runExternalAuxiliaryProcessGroup(
     plan: ExternalConnectorLaunchPlan,
     durationSeconds: Int,
-    processRunner: any ExternalConnectorProcessRunning = RealExternalConnectorProcessRunner()
+    processRunner: any ExternalConnectorProcessRunning = RealExternalConnectorProcessRunner(),
+    cancellation: LoLaSessionCancellation? = nil
 ) -> [ExternalConnectorProcessResult] {
     let invocations = plan.auxiliaryProcesses.map {
         ExternalConnectorProcessInvocation(
@@ -62,7 +24,9 @@ func runExternalAuxiliaryProcessGroup(
     guard !invocations.isEmpty else {
         return []
     }
-    return processRunner.run(invocations: invocations, durationSeconds: durationSeconds)
+    return processRunner.run(
+        invocations: invocations, durationSeconds: durationSeconds, cancellation: cancellation
+    )
 }
 
 struct ExternalConnectorProcessInvocation: Equatable, Sendable {
@@ -78,25 +42,48 @@ struct ExternalConnectorProcessInvocation: Equatable, Sendable {
 protocol ExternalConnectorProcessRunning: Sendable {
     func run(
         invocations: [ExternalConnectorProcessInvocation],
-        durationSeconds: Int
+        durationSeconds: Int,
+        cancellation: LoLaSessionCancellation?
     ) -> [ExternalConnectorProcessResult]
 }
 
-private struct ExternalConnectorProcessSlot {
-    var running: RunningExternalConnectorProcess?
-    var result: ExternalConnectorProcessResult?
+/// A child that exited by itself while its session was still running.
+struct ExternalConnectorEarlyExit: Sendable {
+    var executable: String
+    var exitStatus: Int32?
+    var terminationSignal: Int32?
+    var errorLine: String
+
+    var notice: String {
+        let how = terminationSignal.map(externalConnectorSignalDescription)
+            ?? "exited with status \(exitStatus ?? -1)"
+        return "NOTICE: \(executable) \(how) while the session was running; the rest of the session goes on."
+            + (errorLine.isEmpty ? "" : " \(errorLine)")
+    }
 }
 
 struct RealExternalConnectorProcessRunner: ExternalConnectorProcessRunning {
+    var onEarlyExit: @Sendable (ExternalConnectorEarlyExit) -> Void = { exit in
+        fputs(exit.notice + "\n", stderr)
+    }
+
     func run(
         invocations: [ExternalConnectorProcessInvocation],
-        durationSeconds: Int
+        durationSeconds: Int,
+        cancellation: LoLaSessionCancellation? = nil
     ) -> [ExternalConnectorProcessResult] {
-        var slots = invocations.map { _ in ExternalConnectorProcessSlot() }
+        var failed: [Int: ExternalConnectorProcessResult] = [:]
+        var running: [(index: Int, process: RunningExternalConnectorProcess)] = []
 
         for (index, invocation) in invocations.enumerated() {
+            guard cancellation?.isCancelled != true else {
+                failed[index] = ExternalConnectorProcessResult(
+                    launched: false, error: externalConnectorProcessNotStartedByStop
+                )
+                continue
+            }
             do {
-                slots[index].running = try startExternalConnectorProcess(
+                running.append((index, try startExternalConnectorProcess(
                     ExternalConnectorProcessRunConfiguration(
                         executable: invocation.executable,
                         arguments: invocation.arguments,
@@ -105,112 +92,63 @@ struct RealExternalConnectorProcessRunner: ExternalConnectorProcessRunning {
                             "OPEN_LOLA_EXTERNAL_CONNECTOR_ROLE": invocation.role.rawValue
                         ]
                     )
-                )
+                )))
             } catch {
-                slots[index].result = ExternalConnectorProcessResult(
+                failed[index] = ExternalConnectorProcessResult(
                     launched: false,
                     error: "failed to launch \(invocation.executable) for \(invocation.connector.rawValue): \(error)"
                 )
             }
         }
 
-        externalConnectorWaitForProcessesOrTimeout(&slots, timeout: TimeInterval(max(1, durationSeconds)))
-
-        for index in slots.indices {
-            guard var launched = slots[index].running else {
-                continue
+        var processes = running.map(\.process)
+        let deadline = MonotonicDeadline(seconds: TimeInterval(max(1, durationSeconds)))
+        waitForExternalConnectorExits(
+            processes.map(\.processIdentifier),
+            deadline: deadline,
+            cancellation: cancellation
+        ) { identifier in
+            guard deadline.hasTimeRemaining, cancellation?.isCancelled != true,
+                  let position = processes.firstIndex(where: { $0.processIdentifier == identifier }) else {
+                return
             }
-            let stillRunningAtDeadline = launched.reapAndCheckRunning()
-            if stillRunningAtDeadline {
-                terminateExternalConnectorProcessGroup(&launched)
-            }
-            launched.waitUntilExitStatus()
-            // Kill the group before reading the pipes: a backgrounded child would otherwise hold them open forever.
-            let cleanupStatus = cleanupExternalConnectorProcessGroup(&launched)
-            slots[index].result = ExternalConnectorProcessResult(
-                launched: true,
-                processIdentifier: launched.processIdentifier,
-                exitStatus: launched.terminationStatus,
-                terminatedAfterDuration: stillRunningAtDeadline,
-                standardOutputPrefix: externalConnectorPipePrefix(launched.stdout),
-                standardErrorPrefix: externalConnectorPipePrefix(launched.stderr),
-                waitStatusKnown: launched.waitStatusKnown,
-                cleanupStatus: cleanupStatus,
-                error: nil
-            )
+            onEarlyExit(externalConnectorEarlyExit(
+                processes[position], executable: invocations[running[position].index].executable
+            ))
         }
 
+        for (index, result) in zip(running.map(\.index), collectExternalConnectorProcessResults(&processes)) {
+            failed[index] = result
+        }
         let missingResult = ExternalConnectorProcessResult(launched: false, error: "process result missing")
-        return slots.map { $0.result ?? missingResult }
+        return invocations.indices.map { failed[$0] ?? missingResult }
     }
 }
 
-private func externalConnectorWaitForProcessesOrTimeout(
-    _ slots: inout [ExternalConnectorProcessSlot],
-    timeout: TimeInterval
-) {
-    let deadline = MonotonicDeadline(seconds: timeout)
-    while deadline.hasTimeRemaining {
-        let activeProcessIdentifiers = slots.indices.compactMap { index -> pid_t? in
-            guard var launched = slots[index].running else {
-                return nil
-            }
-            let isRunning = launched.reapAndCheckRunning()
-            slots[index].running = launched
-            return isRunning ? launched.processIdentifier : nil
+private func externalConnectorEarlyExit(
+    _ process: RunningExternalConnectorProcess,
+    executable: String
+) -> ExternalConnectorEarlyExit {
+    // The last of its error output may still be on the way through the pipe.
+    let outputDeadline = MonotonicDeadline(seconds: 0.1)
+    while process.stderr.captured().isEmpty, outputDeadline.hasTimeRemaining {
+        Thread.sleep(forTimeInterval: 0.005)
+    }
+    var information = siginfo_t()
+    var exitStatus: Int32?
+    var signal: Int32?
+    // Read, not reaped: the group is cleaned up with the others at the end.
+    if waitid(P_PID, id_t(process.processIdentifier), &information, WEXITED | WNOWAIT | WNOHANG) == 0 {
+        if information.si_code == CLD_EXITED {
+            exitStatus = information.si_status
+        } else {
+            signal = information.si_status
         }
-        guard !activeProcessIdentifiers.isEmpty else {
-            return
-        }
-        _ = externalConnectorWaitForAnyProcessExit(
-            processIdentifiers: activeProcessIdentifiers,
-            timeout: deadline.remainingSeconds
-        )
     }
-}
-
-private func externalConnectorWaitForAnyProcessExit(
-    processIdentifiers: [pid_t],
-    timeout: TimeInterval
-) -> Bool {
-    let queue = kqueue()
-    guard queue >= 0 else {
-        return false
-    }
-    defer { close(queue) }
-
-    var events = processIdentifiers.map { processIdentifier in
-        return kevent(
-            ident: UInt(processIdentifier),
-            filter: Int16(EVFILT_PROC),
-            flags: UInt16(EV_ADD | EV_ENABLE | EV_ONESHOT),
-            fflags: UInt32(NOTE_EXIT),
-            data: 0,
-            udata: nil
-        )
-    }
-    guard !events.isEmpty else {
-        return false
-    }
-    guard kevent(queue, &events, Int32(events.count), nil, 0, nil) == 0 else {
-        return false
-    }
-
-    let deadline = MonotonicDeadline(seconds: max(0, timeout))
-    var event = kevent()
-    var wait = externalConnectorRuntimeTimeSpec(seconds: deadline.remainingSeconds)
-    var received = kevent(queue, nil, 0, &event, 1, &wait)
-    while received == -1, errno == EINTR {
-        wait = externalConnectorRuntimeTimeSpec(seconds: deadline.remainingSeconds)
-        received = kevent(queue, nil, 0, &event, 1, &wait)
-    }
-    return received > 0
-}
-
-private func externalConnectorRuntimeTimeSpec(seconds: TimeInterval) -> timespec {
-    let boundedSeconds = max(0, seconds)
-    return timespec(
-        tv_sec: Int(boundedSeconds),
-        tv_nsec: Int((boundedSeconds - floor(boundedSeconds)) * 1_000_000_000)
+    return ExternalConnectorEarlyExit(
+        executable: executable,
+        exitStatus: exitStatus,
+        terminationSignal: signal,
+        errorLine: process.stderr.captured().split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
     )
 }

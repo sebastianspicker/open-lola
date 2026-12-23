@@ -1,12 +1,14 @@
 //! Dual local/remote stream recorder (`_Local` / `_Remote` file suffixes).
 
-use crate::audio::{WavError, WavStreamWriter};
 use crate::video::{decode_jpeg, encode_frame_jpeg};
 use image::{ColorType, ImageFormat};
 use std::collections::VecDeque;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+
+mod audio_output;
+use audio_output::{AudioOutput, PcmFormat};
 
 #[derive(Debug, Clone, Default)]
 pub struct DualRecordResult {
@@ -21,6 +23,9 @@ pub struct DualRecordResult {
     pub remote_frames: u32,
     pub local_audio_bytes: usize,
     pub remote_audio_bytes: usize,
+    /// Blocks of silence written where no audio block existed.
+    pub local_audio_padded_blocks: u64,
+    pub remote_audio_padded_blocks: u64,
     pub local_video_paths_omitted: u32,
     pub remote_video_paths_omitted: u32,
 }
@@ -31,6 +36,8 @@ pub struct DualRecordFinalize {
     /// Preview files that were successfully completed by the recording worker.
     pub preview_paths: Vec<PathBuf>,
     pub warnings: Vec<String>,
+    /// Final status of a session recording; `None` when nothing was to be recorded.
+    pub status: Option<crate::station::recording_worker::RecordingStatus>,
 }
 
 impl DualRecordResult {
@@ -59,112 +66,15 @@ impl DualRecordResult {
     }
 }
 
+/// Failed frames in a row after which a side counts as failing.
+const VIDEO_FAILURE_LIMIT: u32 = 3;
 /// Number of newest video paths retained in each finalize result.
 pub const RECENT_VIDEO_PATH_WINDOW: usize = 128;
-
-struct AudioOutput {
-    path: PathBuf,
-    writer: Option<WavStreamWriter>,
-    /// Finished segment files, oldest first.
-    completed: Vec<PathBuf>,
-    completed_bytes: u64,
-    written_bytes: usize,
-    failed: bool,
-    finalization_attempted: bool,
-}
-
-impl AudioOutput {
-    fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            writer: None,
-            completed: Vec::new(),
-            completed_bytes: 0,
-            written_bytes: 0,
-            failed: false,
-            finalization_attempted: false,
-        }
-    }
-
-    fn append(
-        &mut self,
-        pcm: &[u8],
-        channels: u16,
-        sample_rate: u32,
-        bits_per_sample: u16,
-    ) -> Result<(), WavError> {
-        if self.failed {
-            return Ok(());
-        }
-        let outcome = self.append_once(pcm, channels, sample_rate, bits_per_sample);
-        self.failed = outcome.is_err();
-        outcome
-    }
-    fn append_once(
-        &mut self,
-        pcm: &[u8],
-        channels: u16,
-        sample_rate: u32,
-        bits_per_sample: u16,
-    ) -> Result<(), WavError> {
-        let mut result = Err(WavError::DataTooLarge);
-        for _ in 0..2 {
-            if self.writer.is_none() {
-                self.writer = Some(WavStreamWriter::create(
-                    &self.path,
-                    channels,
-                    sample_rate,
-                    bits_per_sample,
-                )?);
-            }
-            let writer = self.writer.as_mut().expect("writer was created");
-            result = writer.append(pcm);
-            if !matches!(result, Err(WavError::DataTooLarge)) || writer.data_len() == 0 {
-                break;
-            }
-            // A RIFF file cannot exceed 4 GiB, so long sessions continue in a numbered segment.
-            self.close_segment()?;
-            self.path = segment_path(&self.completed[0], self.completed.len() + 1);
-        }
-        let current = self.writer.as_ref().map_or(0, WavStreamWriter::data_len);
-        self.written_bytes = (self.completed_bytes + current).min(usize::MAX as u64) as usize;
-        result
-    }
-
-    fn close_segment(&mut self) -> Result<(), WavError> {
-        let Some(writer) = self.writer.take() else {
-            return Ok(());
-        };
-        // Record the segment first: its data is on disk even when `finish` fails.
-        self.completed_bytes += writer.data_len();
-        self.completed.push(self.path.clone());
-        writer.finish()
-    }
-
-    fn bytes(&self) -> usize {
-        self.written_bytes
-    }
-
-    fn finalize(&mut self) -> Result<(), WavError> {
-        if self.finalization_attempted {
-            return Ok(());
-        }
-        self.finalization_attempted = true;
-        self.close_segment()
-    }
-}
-
-fn segment_path(first: &Path, segment: usize) -> PathBuf {
-    let stem = first.file_stem().unwrap_or_default().to_string_lossy();
-    first.with_file_name(format!("{stem}_{segment:02}.wav"))
-}
 
 /// Record local and remote streams to `_Local` / `_Remote` files.
 pub struct DualStreamRecorder {
     out_dir: PathBuf,
-    sample_rate: u32,
-    channels: u16,
-    bits_per_sample: u16,
+    format: PcmFormat,
     record_audio: bool,
     record_video: bool,
     record_local_video: bool,
@@ -179,6 +89,8 @@ pub struct DualStreamRecorder {
     local_i: u32,
     remote_i: u32,
     video_write_failures: u32,
+    /// Failed frames since the last good one, local then remote.
+    video_failures_in_a_row: [u32; 2],
     closed: bool,
     warnings: Vec<String>,
 }
@@ -226,9 +138,11 @@ impl DualStreamRecorder {
             .then(|| AudioOutput::new(out_dir.join(format!("{stem}_Remote.wav"))));
         Self {
             out_dir,
-            sample_rate,
-            channels,
-            bits_per_sample,
+            format: PcmFormat {
+                channels,
+                sample_rate,
+                bits_per_sample,
+            },
             record_audio,
             record_video,
             record_local_video,
@@ -243,6 +157,7 @@ impl DualStreamRecorder {
             local_i: 0,
             remote_i: 0,
             video_write_failures: 0,
+            video_failures_in_a_row: [0; 2],
             closed: false,
             warnings,
         }
@@ -257,31 +172,64 @@ impl DualStreamRecorder {
         }
     }
 
+    /// Appends a block directly after the previous one of its side.
     pub fn write_audio(&mut self, side: &str, pcm: &[u8]) {
+        self.write_block(side, None, pcm);
+    }
+
+    /// Appends a block at `block_position`, counted in blocks since the stream
+    /// started; missing blocks before it are written as silence.
+    pub fn write_audio_at(&mut self, side: &str, block_position: u64, pcm: &[u8]) {
+        self.write_block(side, Some(block_position), pcm);
+    }
+
+    fn write_block(&mut self, side: &str, position: Option<u64>, pcm: &[u8]) {
         if self.closed || !self.record_audio || pcm.is_empty() {
             return;
         }
-        if side.eq_ignore_ascii_case("remote") {
-            if let Some(output) = self.remote_audio.as_mut() {
-                if let Err(error) =
-                    output.append(pcm, self.channels, self.sample_rate, self.bits_per_sample)
-                {
-                    self.warnings.push(format!(
-                        "write remote WAV {}: {error}",
-                        output.path.display()
-                    ));
-                }
-            }
-        } else if let Some(output) = self.local_audio.as_mut() {
-            if let Err(error) =
-                output.append(pcm, self.channels, self.sample_rate, self.bits_per_sample)
-            {
-                self.warnings.push(format!(
-                    "write local WAV {}: {error}",
-                    output.path.display()
-                ));
-            }
+        let (side, output) = if side.eq_ignore_ascii_case("remote") {
+            ("remote", self.remote_audio.as_mut())
+        } else {
+            ("local", self.local_audio.as_mut())
+        };
+        let Some(output) = output else {
+            return;
+        };
+        match output.append(position, pcm, self.format) {
+            Ok(false) => {}
+            Ok(true) => self.warnings.push(format!(
+                "recording incomplete: a {side} audio gap over 10 minutes was shortened"
+            )),
+            Err(error) => self.warnings.push(format!(
+                "write {side} WAV {}: {error}",
+                output.path.display()
+            )),
         }
+    }
+
+    pub(crate) fn audio_failed(&self) -> bool {
+        [&self.local_audio, &self.remote_audio]
+            .into_iter()
+            .flatten()
+            .any(|output| output.failed)
+    }
+
+    /// Whether a side keeps failing, as opposed to losing single damaged frames.
+    pub(crate) fn video_failing(&self) -> bool {
+        self.video_failures_in_a_row
+            .iter()
+            .any(|failures| *failures >= VIDEO_FAILURE_LIMIT)
+    }
+
+    pub(crate) fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// Silent blocks written so far, local then remote.
+    pub(crate) fn padded_blocks(&self) -> (u64, u64) {
+        let padded =
+            |output: &Option<AudioOutput>| output.as_ref().map_or(0, |output| output.padded_blocks);
+        (padded(&self.local_audio), padded(&self.remote_audio))
     }
 
     pub fn write_video_frame(
@@ -318,6 +266,7 @@ impl DualStreamRecorder {
             .join(format!("frame_{idx:04}.{extension}"));
         match write_video_file(&path, pixels, width, height, extension) {
             Ok(()) => {
+                self.video_failures_in_a_row[usize::from(remote)] = 0;
                 if remote {
                     self.remote_i = idx;
                     retain_recent_path(
@@ -338,6 +287,7 @@ impl DualStreamRecorder {
             Err(error) => {
                 // One bad frame (e.g. a corrupt peer JPEG) must not end video recording.
                 self.video_write_failures += 1;
+                self.video_failures_in_a_row[usize::from(remote)] += 1;
                 if self.video_write_failures == 1 {
                     self.warnings
                         .push(format!("write video frame {}: {error}", path.display()));
@@ -370,6 +320,10 @@ impl DualStreamRecorder {
             remote_video_paths_omitted: self.remote_video_paths_omitted,
             ..Default::default()
         };
+        (
+            result.local_audio_padded_blocks,
+            result.remote_audio_padded_blocks,
+        ) = self.padded_blocks();
         finalize_audio_output(
             self.local_audio.as_mut(),
             "local",
@@ -388,6 +342,7 @@ impl DualStreamRecorder {
             result,
             preview_paths: Vec::new(),
             warnings: self.warnings.clone(),
+            status: None,
         }
     }
 }
@@ -454,13 +409,23 @@ fn write_video_payload(
     if extension == "bin" {
         return file.write_all(pixels).map_err(|error| error.to_string());
     }
-    if extension == "jpg" && pixels.starts_with(&[0xff, 0xd8]) {
+    let mono_len = width as usize * height as usize;
+    let rgb_len = mono_len * 3;
+    // The peer chooses the bytes: a raw picture may begin like a JPEG.
+    let is_jpeg = pixels.starts_with(&[0xff, 0xd8]) && ![mono_len, rgb_len].contains(&pixels.len());
+    if extension == "jpg" && is_jpeg {
         return file.write_all(pixels).map_err(|error| error.to_string());
     }
 
     let decoded;
-    let (raw, color_type, pixel_format) = if pixels.starts_with(&[0xff, 0xd8]) {
+    let (raw, color_type, pixel_format) = if is_jpeg {
         decoded = decode_jpeg(pixels).map_err(|error| error.to_string())?;
+        if (decoded.width, decoded.height) != (width, height) {
+            return Err(format!(
+                "JPEG of {}x{} in a {width}x{height} video",
+                decoded.width, decoded.height
+            ));
+        }
         let color_type = if decoded.mode == "L" {
             ColorType::L8
         } else {
@@ -473,8 +438,6 @@ fn write_video_payload(
         };
         (decoded.pixels.as_slice(), color_type, pixel_format)
     } else {
-        let rgb_len = width as usize * height as usize * 3;
-        let mono_len = width as usize * height as usize;
         if pixels.len() >= rgb_len {
             (&pixels[..rgb_len], ColorType::Rgb8, "RGB24")
         } else if pixels.len() >= mono_len {

@@ -235,7 +235,7 @@ public struct MadiFullDuplexSessionConfiguration: Codable, Equatable, Sendable {
             preallocatedBlockCount: Int = 8,
             overrunPolicy: MadiReceiveOverrunPolicy = .dropNewest,
             rxBufferProfile: RxBufferProfile = .direct,
-            peerBindTimeoutSeconds: Double = 1
+            peerBindTimeoutSeconds: Double = 30
         ) {
             self.maxTransmissionUnitBytes = maxTransmissionUnitBytes
             self.maxFragmentsPerDeadline = maxFragmentsPerDeadline

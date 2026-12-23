@@ -24,11 +24,12 @@ struct LoLaCoreAudioLiveSnapshot: Equatable, Sendable {
     var receivedAudioPackets: Int
     var queuedPlayoutBlocks: Int
     var droppedPlayoutBlocks: Int
+    var playoutSequence = DecodedAudioSequenceCounts()
 }
 
 final class LoLaCoreAudioLiveBridge: @unchecked Sendable {
     private let configuration: ExternalConnectorSessionConfiguration
-    private let graph: DirectPeerRealtimeAudioGraph
+    let graph: DirectPeerRealtimeAudioGraph
     private let graphSampleRateHertz: Int
     private let inputDeviceID: AudioObjectID?
     private let outputDeviceID: AudioObjectID?
@@ -40,6 +41,10 @@ final class LoLaCoreAudioLiveBridge: @unchecked Sendable {
     private var txFloatAccumulator: [Float] = []
     private var droppedCapturedBlocksBeforeSend = 0
     private var preparedAudioPackets = 0
+    /// Where the next captured block starts if none was lost before it.
+    private var nextCapturedFrame: UInt64?
+    private var skippedPackets = 0
+    private var skippedFrameRemainder = 0
 
     static func makeIfRequested(
         configuration: ExternalConnectorSessionConfiguration
@@ -103,7 +108,9 @@ final class LoLaCoreAudioLiveBridge: @unchecked Sendable {
             ), output: Array(0..<configuration.channels)),
             // Four blocks bound the latency an arrival burst can add (about
             // 5.8 ms at 64 frames / 44.1 kHz) while absorbing ordinary jitter.
-            buffering: .init(ringCapacityBlocks: 4, rxBufferPolicy: nil)
+            // Captured blocks are sent as soon as they are there, so more room for them adds no latency; it
+            // keeps the blocks of a sender that wakes late (about 11 ms at 32 frames / 48 kHz).
+            buffering: .init(ringCapacityBlocks: 16, rxBufferPolicy: nil, playoutRingCapacityBlocks: 4)
         )
         _ = try DirectPeerRealtimeAudioGraph.preflight(
             configuration: graphConfiguration,
@@ -189,16 +196,10 @@ final class LoLaCoreAudioLiveBridge: @unchecked Sendable {
     func nextLoLaAudioPayload() throws -> Data? {
         guard graphMode != .outputOnly else { return nil }
         let requiredSamples = configuration.framesPerPacket * configuration.channels
-        let dropped = graph.dropCapturedPayloadsKeepingNewest()
-        if dropped > 0 {
-            txResampler.reset()
-            txFloatAccumulator.removeAll(keepingCapacity: true)
-            lock.lock()
-            droppedCapturedBlocksBeforeSend += dropped
-            lock.unlock()
-        }
+        // A late sender catches up with everything the capture ring still holds.
         while txFloatAccumulator.count < requiredSamples,
-              let resampled = graph.withCapturedPayload({ _, payload in
+              let resampled = graph.withCapturedPayload({ block, payload in
+            noteCaptureGap(before: block)
             txResampler.append(Array(payload.bindMemory(to: Float.self)))
             return txResampler.produce()
         }) {
@@ -213,6 +214,38 @@ final class LoLaCoreAudioLiveBridge: @unchecked Sendable {
         preparedAudioPackets += 1
         lock.unlock()
         return int16LittleEndianData(fromInterleavedFloat: block)
+    }
+
+    /// The callback also counts the frames of a block it had to drop, so a jump in the start frames is lost audio.
+    /// Its time becomes left-out packet numbers, at the wire's sample rate.
+    private func noteCaptureGap(before block: RealtimeAudioFrameBlock) {
+        let expected = nextCapturedFrame ?? block.startFrame
+        nextCapturedFrame = block.startFrame + UInt64(block.frameCount)
+        guard block.startFrame > expected, block.frameCount > 0 else { return }
+        txResampler.reset()
+        txFloatAccumulator.removeAll(keepingCapacity: true)
+        let lostFrames = Int(block.startFrame - expected)
+        let framesPerSkip = graphSampleRateHertz * configuration.framesPerPacket
+        skippedFrameRemainder += lostFrames * configuration.sampleRateHertz
+        skippedPackets += skippedFrameRemainder / framesPerSkip
+        skippedFrameRemainder %= framesPerSkip
+        lock.lock()
+        droppedCapturedBlocksBeforeSend += lostFrames / block.frameCount
+        lock.unlock()
+    }
+
+    /// For the thread that takes the blocks: the next one starts the numbering.
+    func discardCapturedAudio() {
+        // Bounded, because the device goes on capturing.
+        for _ in 0..<64 where graph.withCapturedPayload({ _, _ in true }) == nil { break }
+        lock.lock()
+        resetTXCaptureState()
+        lock.unlock()
+    }
+
+    func takeSkippedPacketCount() -> Int {
+        defer { skippedPackets = 0 }
+        return skippedPackets
     }
 
     func nextLoLaAudioPayload(until deadline: DispatchTime) throws -> Data? {
@@ -230,7 +263,7 @@ final class LoLaCoreAudioLiveBridge: @unchecked Sendable {
     /// Queues one received PCM body. The peer's frames per packet are not
     /// negotiated by LoLa, so any whole number of frames that fits one padded
     /// datagram is accepted; the playout sink re-blocks it to the local graph.
-    func enqueueLoLaPlaybackPayload(_ payload: Data, hostTimeNanoseconds: UInt64) throws {
+    func enqueueLoLaPlaybackPayload(_ payload: Data, sequence: UInt32? = nil, hostTimeNanoseconds: UInt64) throws {
         guard graphMode != .inputOnly else { return }
         let expected = try LoLaCompatibilityMediaModel.audioPayloadByteCount(channels: configuration.channels)
         do {
@@ -241,7 +274,7 @@ final class LoLaCoreAudioLiveBridge: @unchecked Sendable {
         } catch {
             throw LoLaCoreAudioLiveBridgeError.malformedAudioPayload(expected: expected, actual: payload.count)
         }
-        try playoutSink.enqueue(.init(payload: payload, sampleRateHertz: configuration.sampleRateHertz, channels: configuration.channels, representation: .int16LittleEndian), hostTimeNanoseconds: hostTimeNanoseconds)
+        try playoutSink.enqueue(.init(payload: payload, sampleRateHertz: configuration.sampleRateHertz, channels: configuration.channels, representation: .int16LittleEndian), sequence: sequence, hostTimeNanoseconds: hostTimeNanoseconds)
     }
 
     var snapshot: LoLaCoreAudioLiveSnapshot {
@@ -256,13 +289,17 @@ final class LoLaCoreAudioLiveBridge: @unchecked Sendable {
             preparedAudioPackets: preparedAudioPackets,
             receivedAudioPackets: playout.receivedBlocks,
             queuedPlayoutBlocks: playout.queuedBlocks,
-            droppedPlayoutBlocks: playout.droppedBlocks
+            droppedPlayoutBlocks: playout.droppedBlocks,
+            playoutSequence: playout.sequence
         )
     }
 
     private func resetTXCaptureState() {
         txResampler.reset()
         txFloatAccumulator.removeAll(keepingCapacity: true)
+        nextCapturedFrame = nil
+        skippedPackets = 0
+        skippedFrameRemainder = 0
     }
 
     private static func parseCoreAudioUID(_ value: String?, field: String) throws -> String? {

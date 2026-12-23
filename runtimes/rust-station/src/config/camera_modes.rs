@@ -38,6 +38,16 @@ pub struct CameraMode {
     pub raw_line: String,
 }
 
+impl CameraMode {
+    pub fn bits_per_pixel(&self) -> u32 {
+        if self.pixel_format == "RGB24" {
+            24
+        } else {
+            8
+        }
+    }
+}
+
 struct ModeFields<'a> {
     id: &'a str,
     vendor: &'a str,

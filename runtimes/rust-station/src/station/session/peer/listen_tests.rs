@@ -186,10 +186,14 @@ fn disconnected_result(frames: u64) -> SessionResult {
 }
 
 /// The normal-return path and the `Err(PeerDisconnect)` path agree: a peer DISCONNECT
-/// after some media is a clean end, one before any media is a failure with an error.
+/// after some media is a clean end of a run without a frame count, one before any
+/// media is a failure with an error.
 #[test]
 fn both_disconnect_paths_agree_on_whether_media_flowed() {
-    let options = listen_options();
+    let options = SessionOptions {
+        persistent: true,
+        ..listen_options()
+    };
     let disconnect = || Err(SessionError::PeerDisconnect("peer disconnected".into()));
     for (frames, ok) in [(0, false), (2, true)] {
         let mut returned = disconnected_result(frames);
@@ -260,6 +264,12 @@ fn listener_transmits_video_and_audio_while_receiving_video() {
             // The production transport pins the peer to this host's own port
             // numbers; one loopback address cannot give the peer those.
             let mut transport = SessionMediaTransport::diagnostic_udp(audio_socket, video_socket);
+            let mut cleanup = cleanup::ListenerControlCleanup::new(
+                &settings,
+                &control_socket,
+                control_peer,
+                &shared,
+            );
             listen::run_listen_media(
                 &settings,
                 &options,
@@ -273,6 +283,7 @@ fn listener_transmits_video_and_audio_while_receiving_video() {
                 &protocol_media_settings(&settings),
                 &mut transport,
                 None,
+                &mut cleanup,
             )
         })
     };

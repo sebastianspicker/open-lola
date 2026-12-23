@@ -13,114 +13,122 @@ extension AppSettingsDraft {
     }
 
     private func applyExecutionSettings(to settings: AppSettings) {
-        settings.sessionMode = sessionMode
-        settings.controlMode = controlMode
-        settings.executablePath = executablePath
-        settings.planPath = planPath
-        settings.supervisorReportPath = supervisorReportPath
-        settings.executionMode = AppExecutionModeAvailability.normalized(
+        store(sessionMode, \.sessionMode, in: settings)
+        store(controlMode, \.controlMode, in: settings)
+        store(executablePath, \.executablePath, in: settings)
+        store(planPath, \.planPath, in: settings)
+        store(supervisorReportPath, \.supervisorReportPath, in: settings)
+        store(AppExecutionModeAvailability.normalized(
             DirectPeerTwoPeerRunExecutionMode(rawValue: executionMode) ?? .local
-        ).rawValue
-        settings.requirePreflight = true
-        settings.executionMacASSH = executionMacASSH
-        settings.executionMacBSSH = executionMacBSSH
-        settings.executionMacAWorkingDirectory = executionMacAWorkingDirectory
-        settings.executionMacBWorkingDirectory = executionMacBWorkingDirectory
-        settings.executionSSHExecutable = executionSSHExecutable
-        settings.executionSCPExecutable = executionSCPExecutable
+        ).rawValue, \.executionMode, in: settings)
+        store(true, \.requirePreflight, in: settings)
+        store(executionMacASSH, \.executionMacASSH, in: settings)
+        store(executionMacBSSH, \.executionMacBSSH, in: settings)
+        store(executionMacAWorkingDirectory, \.executionMacAWorkingDirectory, in: settings)
+        store(executionMacBWorkingDirectory, \.executionMacBWorkingDirectory, in: settings)
+        store(executionSSHExecutable, \.executionSSHExecutable, in: settings)
+        store(executionSCPExecutable, \.executionSCPExecutable, in: settings)
     }
 
     private func applyDirectPeerSettings(to settings: AppSettings) {
-        settings.role = role
-        settings.localPeer = localPeer
-        settings.remotePeer = remotePeer
-        settings.localHost = localHost
-        settings.remoteHost = remoteHost
-        settings.controlPort = controlPort
-        settings.remoteControlPort = remoteControlPort
-        settings.audioPort = audioPort
-        settings.videoPort = videoPort
-        settings.metricsPort = metricsPort
-        settings.outputPath = outputPath
-        settings.channelCount = channelCount
-        settings.sampleRate = sampleRate
-        settings.frames = frames
-        settings.duration = duration
-        settings.sampleFormat = sampleFormat
-        settings.audioTransport = audioTransport
-        settings.videoWidth = videoWidth
-        settings.videoHeight = videoHeight
-        settings.videoPixelFormat = videoPixelFormat
-        settings.videoCompression = videoCompression
-        settings.videoFrameRate = videoFrameRate
-        settings.videoStreamID = videoStreamID
-        settings.timeoutSeconds = timeoutSeconds
-        settings.avProfile = avProfile
-        settings.rxBufferProfile = rxBufferProfile
-        settings.preview = preview
+        store(role, \.role, in: settings)
+        store(localPeer, \.localPeer, in: settings)
+        store(remotePeer, \.remotePeer, in: settings)
+        store(localHost, \.localHost, in: settings)
+        store(remoteHost, \.remoteHost, in: settings)
+        store(controlPort, \.controlPort, in: settings)
+        store(remoteControlPort, \.remoteControlPort, in: settings)
+        store(audioPort, \.audioPort, in: settings)
+        store(videoPort, \.videoPort, in: settings)
+        store(metricsPort, \.metricsPort, in: settings)
+        store(outputPath, \.outputPath, in: settings)
+        store(channelCount, \.channelCount, in: settings)
+        store(sampleRate, \.sampleRate, in: settings)
+        store(frames, \.frames, in: settings)
+        store(duration, \.duration, in: settings)
+        store(sampleFormat, \.sampleFormat, in: settings)
+        store(audioTransport, \.audioTransport, in: settings)
+        store(videoWidth, \.videoWidth, in: settings)
+        store(videoHeight, \.videoHeight, in: settings)
+        store(videoPixelFormat, \.videoPixelFormat, in: settings)
+        store(videoCompression, \.videoCompression, in: settings)
+        store(videoFrameRate, \.videoFrameRate, in: settings)
+        store(videoStreamID, \.videoStreamID, in: settings)
+        store(timeoutSeconds, \.timeoutSeconds, in: settings)
+        store(avProfile, \.avProfile, in: settings)
+        store(rxBufferProfile, \.rxBufferProfile, in: settings)
+        store(preview, \.preview, in: settings)
     }
 
     private func applyPreviewSettings(to settings: AppSettings) {
-        settings.audioPreviewEnabled = audioPreviewEnabled
-        settings.videoPreviewEnabled = videoPreviewEnabled
-        settings.showSafeFrame = showSafeFrame
-        settings.monitorGain = monitorGain
-        settings.videoScale = videoScale
+        store(audioPreviewEnabled, \.audioPreviewEnabled, in: settings)
+        store(videoPreviewEnabled, \.videoPreviewEnabled, in: settings)
+        store(showSafeFrame, \.showSafeFrame, in: settings)
+        store(videoScale, \.videoScale, in: settings)
     }
 
     private func applyOperatorSettings(to settings: AppSettings) {
-        settings.operatorPlanArtifactPath = operatorPlanArtifactPath
-        settings.operatorSupervisorReportPath = operatorSupervisorReportPath
-        settings.operatorMacASSH = operatorMacASSH
-        settings.operatorMacBSSH = operatorMacBSSH
+        store(operatorPlanArtifactPath, \.operatorPlanArtifactPath, in: settings)
+        store(operatorSupervisorReportPath, \.operatorSupervisorReportPath, in: settings)
+        store(operatorMacASSH, \.operatorMacASSH, in: settings)
+        store(operatorMacBSSH, \.operatorMacBSSH, in: settings)
     }
 
     private func applyWindowsLoLaSettings(to settings: AppSettings) {
-        settings.windowsLoLaLocalHost = windowsLoLaLocalHost
-        settings.windowsLoLaWindowsHost = windowsLoLaWindowsHost
-        settings.windowsLoLaRole = windowsLoLaRole
-        settings.windowsLoLaControlTransport = windowsLoLaControlTransport
-        settings.windowsLoLaControlPort = windowsLoLaControlPort
-        settings.windowsLoLaAudioPort = windowsLoLaAudioPort
-        settings.windowsLoLaVideoPort = windowsLoLaVideoPort
-        settings.windowsLoLaMediaMode = windowsLoLaMediaMode
-        settings.windowsLoLaPayloadMode = windowsLoLaPayloadMode
-        settings.windowsLoLaVideoWidth = windowsLoLaVideoWidth
-        settings.windowsLoLaVideoHeight = windowsLoLaVideoHeight
-        settings.windowsLoLaVideoFrameRate = windowsLoLaVideoFrameRate
-        settings.windowsLoLaVideoBitsPerPixel = windowsLoLaVideoBitsPerPixel
-        settings.windowsLoLaDuration = windowsLoLaDuration
-        settings.windowsLoLaOutputPath = windowsLoLaOutputPath
-        settings.windowsLoLaSampleRate = windowsLoLaSampleRate
-        settings.windowsLoLaFrames = windowsLoLaFrames
-        settings.windowsLoLaChannelCount = windowsLoLaChannelCount
-        settings.windowsLoLaCompression = windowsLoLaCompression
-        settings.windowsLoLaBayer = windowsLoLaBayer
-        settings.windowsLoLaAudioDeviceMode = windowsLoLaAudioDeviceMode
+        store(windowsLoLaLocalHost, \.windowsLoLaLocalHost, in: settings)
+        store(windowsLoLaWindowsHost, \.windowsLoLaWindowsHost, in: settings)
+        store(windowsLoLaRole, \.windowsLoLaRole, in: settings)
+        store(windowsLoLaControlPort, \.windowsLoLaControlPort, in: settings)
+        store(windowsLoLaAudioPort, \.windowsLoLaAudioPort, in: settings)
+        store(windowsLoLaVideoPort, \.windowsLoLaVideoPort, in: settings)
+        store(windowsLoLaMediaMode, \.windowsLoLaMediaMode, in: settings)
+        store(windowsLoLaPayloadMode, \.windowsLoLaPayloadMode, in: settings)
+        store(windowsLoLaVideoWidth, \.windowsLoLaVideoWidth, in: settings)
+        store(windowsLoLaVideoHeight, \.windowsLoLaVideoHeight, in: settings)
+        store(windowsLoLaVideoFrameRate, \.windowsLoLaVideoFrameRate, in: settings)
+        store(windowsLoLaVideoBitsPerPixel, \.windowsLoLaVideoBitsPerPixel, in: settings)
+        store(windowsLoLaDuration, \.windowsLoLaDuration, in: settings)
+        store(windowsLoLaOutputPath, \.windowsLoLaOutputPath, in: settings)
+        store(windowsLoLaSampleRate, \.windowsLoLaSampleRate, in: settings)
+        store(windowsLoLaFrames, \.windowsLoLaFrames, in: settings)
+        store(windowsLoLaChannelCount, \.windowsLoLaChannelCount, in: settings)
+        store(windowsLoLaBayer, \.windowsLoLaBayer, in: settings)
+        store(windowsLoLaAudioDeviceMode, \.windowsLoLaAudioDeviceMode, in: settings)
     }
 
     private func applyJackTripSettings(to settings: AppSettings) {
-        settings.jackTripLocalHost = jackTripLocalHost
-        settings.jackTripPeerHost = jackTripPeerHost
-        settings.jackTripRole = jackTripRole
-        settings.jackTripAudioPort = jackTripAudioPort
-        settings.jackTripPeerAudioPort = jackTripPeerAudioPort
-        settings.jackTripVideoPort = jackTripVideoPort
-        settings.jackTripMediaMode = jackTripMediaMode
-        settings.jackTripDuration = jackTripDuration
-        settings.jackTripOutputPath = jackTripOutputPath
+        store(jackTripLocalHost, \.jackTripLocalHost, in: settings)
+        store(jackTripPeerHost, \.jackTripPeerHost, in: settings)
+        store(jackTripRole, \.jackTripRole, in: settings)
+        store(jackTripAudioPort, \.jackTripAudioPort, in: settings)
+        store(jackTripPeerAudioPort, \.jackTripPeerAudioPort, in: settings)
+        store(jackTripVideoPort, \.jackTripVideoPort, in: settings)
+        store(jackTripMediaMode, \.jackTripMediaMode, in: settings)
+        store(jackTripDuration, \.jackTripDuration, in: settings)
+        store(jackTripOutputPath, \.jackTripOutputPath, in: settings)
     }
 
     private func applyUltraGridSettings(to settings: AppSettings) {
-        settings.ultraGridLocalHost = ultraGridLocalHost
-        settings.ultraGridPeerHost = ultraGridPeerHost
-        settings.ultraGridRole = ultraGridRole
-        settings.ultraGridAudioPort = ultraGridAudioPort
-        settings.ultraGridPeerAudioPort = ultraGridPeerAudioPort
-        settings.ultraGridVideoPort = ultraGridVideoPort
-        settings.ultraGridMediaMode = ultraGridMediaMode
-        settings.ultraGridDuration = ultraGridDuration
-        settings.ultraGridOutputPath = ultraGridOutputPath
+        store(ultraGridLocalHost, \.ultraGridLocalHost, in: settings)
+        store(ultraGridPeerHost, \.ultraGridPeerHost, in: settings)
+        store(ultraGridRole, \.ultraGridRole, in: settings)
+        store(ultraGridAudioPort, \.ultraGridAudioPort, in: settings)
+        store(ultraGridPeerAudioPort, \.ultraGridPeerAudioPort, in: settings)
+        store(ultraGridVideoPort, \.ultraGridVideoPort, in: settings)
+        store(ultraGridMediaMode, \.ultraGridMediaMode, in: settings)
+        store(ultraGridDuration, \.ultraGridDuration, in: settings)
+        store(ultraGridOutputPath, \.ultraGridOutputPath, in: settings)
+    }
+
+    /// Writes only a value the draft changed, so Save neither stores untouched defaults nor rewrites other keys.
+    private func store<Value: Equatable>(
+        _ value: Value,
+        _ keyPath: ReferenceWritableKeyPath<AppSettings, Value>,
+        in settings: AppSettings
+    ) {
+        if settings[keyPath: keyPath] != value {
+            settings[keyPath: keyPath] = value
+        }
     }
 
     func apply(to operatorSurface: inout NativeAppShellOperatorPrototypeState) {
@@ -177,8 +185,6 @@ extension AppSettingsDraft {
         fields.localHost = windowsLoLaLocalHost
         fields.windowsHost = windowsLoLaWindowsHost
         fields.role = ExternalConnectorSessionRole(rawValue: windowsLoLaRole) ?? .txRx
-        fields.controlTransport = ExternalConnectorControlTransport(rawValue: windowsLoLaControlTransport)
-            ?? fields.resolvedControlTransport
         fields.controlPort = uint16(windowsLoLaControlPort)
         fields.audioPort = uint16(windowsLoLaAudioPort)
         fields.videoPort = uint16(windowsLoLaVideoPort)
@@ -195,7 +201,6 @@ extension AppSettingsDraft {
         fields.sampleRateHertz = positive(windowsLoLaSampleRate)
         fields.framesPerPacket = positive(windowsLoLaFrames)
         fields.channelCount = positive(windowsLoLaChannelCount)
-        fields.compression = nonNegative(windowsLoLaCompression)
         fields.bayer = nonNegative(windowsLoLaBayer)
         fields.audioDeviceMode = LoLaAudioDeviceMode(rawValue: windowsLoLaAudioDeviceMode)
             ?? fields.resolvedAudioDeviceMode
@@ -241,12 +246,20 @@ extension AppSettingsDraft {
         settings.scpExecutable = executionSCPExecutable
     }
 
-    func apply(to previewState: AppPreviewReceiverState) {
-        previewState.audioPreviewEnabled = audioPreviewEnabled
-        previewState.videoPreviewEnabled = videoPreviewEnabled
-        previewState.showSafeFrame = showSafeFrame
-        previewState.monitorGain = monitorGain
-        previewState.videoScale = videoScale
+    /// Sets only what the draft changed: the preview window's own switches stay as the operator left them.
+    func apply(to previewState: AppPreviewReceiverState, changedSince previous: AppSettingsDraft? = nil) {
+        if previous?.audioPreviewEnabled != audioPreviewEnabled {
+            previewState.audioPreviewEnabled = audioPreviewEnabled
+        }
+        if previous?.videoPreviewEnabled != videoPreviewEnabled {
+            previewState.videoPreviewEnabled = videoPreviewEnabled
+        }
+        if previous?.showSafeFrame != showSafeFrame {
+            previewState.showSafeFrame = showSafeFrame
+        }
+        if previous?.videoScale != videoScale {
+            previewState.videoScale = videoScale
+        }
         previewState.reconcilePreviewPhase()
     }
 

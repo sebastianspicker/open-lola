@@ -57,16 +57,21 @@ public struct PeerSessionRunner: Sendable {
     var audioTransport: UdpMediaTransport?
     var videoTransport: UdpMediaTransport?
     var metricsTransport: UdpMediaTransport?
-    var audioRouter: DirectAudioMediaRouter?
+    /// Set once media has started; received PCM is refused without it.
+    var audioReceiveReady = false
     var audioTransmitPlans: [Int: PeerSessionAudioTransmitPlan] = [:]
     var controlStateMachine = SessionStateMachine()
     var remoteHelloPeer: PeerIdentity?
     var lastSentProposal: SessionProposal?
     var sessionIDNonceGenerator: @Sendable () throws -> [UInt8] = secureSessionIDNonce
     var peerMediaStarted = false
+    /// The fatal error the peer reported, when it ended the session because of one.
+    var peerReportedError: SessionErrorMessage?
     var remoteMetricsMessagesRejected = 0
     /// Process sampler whose newest reading fills the CPU and memory fields of published peer metrics.
     var resourceSampler: ProcessResourceSampler?
+    /// Media faults of this side, set by the media loop for the published peer metrics.
+    var localMediaFaults = PeerSessionLocalMediaFaults()
     var audioMetadataControlState = RmeMatrixMetadataControlState(
         minUpdateIntervalNanoseconds: 1_000_000_000
     )
@@ -107,9 +112,11 @@ extension PeerSessionRunner {
                 metricsTransport?.close()
             }
         }
-        audioTransport = try UdpMediaTransport.bindLoopback(bufferProfile: .minimumLatencyAudio)
-        videoTransport = try UdpMediaTransport.bindLoopback(bufferProfile: .realtimeVideo)
-        metricsTransport = try UdpMediaTransport.bindLoopback(bufferProfile: .realtimeAudio)
+        // Localhost checks test delivery, not timing: their sends wait, because macOS now and then
+        // refuses a loopback send that may not wait.
+        audioTransport = try UdpMediaTransport.bindLoopback(bufferProfile: .diagnostic)
+        videoTransport = try UdpMediaTransport.bindLoopback(bufferProfile: .diagnostic)
+        metricsTransport = try UdpMediaTransport.bindLoopback(bufferProfile: .diagnostic)
         let audio = try Self.requirePeerSessionTransport(audioTransport, "audio")
         let video = try Self.requirePeerSessionTransport(videoTransport, "video")
         let metrics = try Self.requirePeerSessionTransport(metricsTransport, "metrics")
@@ -296,10 +303,14 @@ extension PeerSessionRunner {
             startedTransports.append(videoTransport)
             try metricsTransport.connect(to: remote.metricsEndpoint)
             startedTransports.append(metricsTransport)
-            audioRouter = try DirectAudioMediaRouter(
+            // The peer sends media only after this side's media start, so what waits now is of an earlier session
+            // on these ports. It would pass for the peer's start and count all new packets as late.
+            try resetMediaReceiveContinuity(drainLimit: 16_384)
+            try validateDirectAudioMediaRouting(
                 configuration: configuration,
                 localAudioCapabilities: localCapabilities.audio
             )
+            audioReceiveReady = true
         } catch {
             for transport in startedTransports {
                 transport.close()

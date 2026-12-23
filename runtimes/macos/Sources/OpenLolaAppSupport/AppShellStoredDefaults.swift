@@ -41,9 +41,10 @@ enum AppShellStoredDefaults {
         settings.planPath = defaults.string(forKey: AppStorageKeys.planPath) ?? settings.planPath
         settings.supervisorReportPath = defaults.string(forKey: AppStorageKeys.supervisorReportPath)
             ?? settings.supervisorReportPath
-        settings.executionMode = DirectPeerTwoPeerRunExecutionMode(
+        // A stored SSH mode reads as local: the app has no way to launch it.
+        settings.executionMode = AppExecutionModeAvailability.normalized(DirectPeerTwoPeerRunExecutionMode(
             rawValue: defaults.string(forKey: AppStorageKeys.executionMode) ?? ""
-        ) ?? settings.executionMode
+        ) ?? settings.executionMode)
         // Preserve the legacy key for decoding compatibility, but never restore its unsafe bypass.
         settings.requirePreflight = true
         settings.macASSH = defaults.string(forKey: AppStorageKeys.executionMacASSH) ?? settings.macASSH
@@ -66,7 +67,6 @@ enum AppShellStoredDefaults {
             audioPreviewEnabled: previewDefaults.audioPreviewEnabled,
             videoPreviewEnabled: previewDefaults.videoPreviewEnabled,
             showSafeFrame: previewDefaults.showSafeFrame,
-            monitorGain: previewDefaults.monitorGain,
             videoScale: previewDefaults.videoScale
         )
     }
@@ -84,7 +84,6 @@ enum AppShellStoredDefaults {
                 defaults: defaults
             ),
             showSafeFrame: boolDefault(AppStorageKeys.showSafeFrame, fallback: true, defaults: defaults),
-            monitorGain: doubleDefault(AppStorageKeys.monitorGain, fallback: 0.65, defaults: defaults),
             videoScale: doubleDefault(AppStorageKeys.videoScale, fallback: 1.0, defaults: defaults)
         )
     }

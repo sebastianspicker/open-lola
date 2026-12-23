@@ -11,6 +11,35 @@ struct MadiReceivePendingDeadlineSlot: Sendable {
     var pending: MadiReceivePendingDeadline
 }
 
+/// Follows complete blocks that came too late or too far ahead. Single fragments never count, so stray data
+/// cannot move playout.
+struct MadiReceiveMissedBlockRun: Sendable {
+    /// Complete blocks in a row that show that the stream itself lies elsewhere.
+    static let blockCount = 8
+
+    private var openFrame: UInt64?
+    private var openFragments = 0
+    private var newestFrame: UInt64?
+    private var blocks = 0
+
+    mutating func streamIsLost(afterFragmentOf frame: UInt64, fragmentCount: Int, framesPerBlock: UInt64) -> Bool {
+        openFragments = frame == openFrame ? openFragments + 1 : 1
+        openFrame = frame
+        guard openFragments == fragmentCount else { return false }
+        let longestStep = UInt64(Self.blockCount) * framesPerBlock
+        let goesOn = newestFrame.map { frame > $0 && frame - $0 <= longestStep } ?? false
+        blocks = goesOn ? blocks + 1 : 1
+        newestFrame = frame
+        return blocks >= Self.blockCount
+    }
+}
+
+enum MadiReceivePendingEviction {
+    case due
+    case farthest
+    case nothing
+}
+
 struct MadiReceivePendingDeadlineSlots: Sendable {
     private var storage: [MadiReceivePendingDeadlineSlot?]
 
@@ -29,6 +58,18 @@ struct MadiReceivePendingDeadlineSlots: Sendable {
             return slot.pending
         }
         return nil
+    }
+
+    /// Frees one slot: one whose frame has passed, else the farthest one if it lies beyond `playoutFrame`.
+    mutating func evict(dueBefore nextDueFrame: UInt64, fartherThan playoutFrame: UInt64) -> MadiReceivePendingEviction {
+        if remove(where: { $0.playoutFrame < nextDueFrame }) != nil {
+            return .due
+        }
+        let farthest = storage.compactMap { $0?.pending.playoutFrame }.max() ?? 0
+        guard farthest > playoutFrame, remove(where: { $0.playoutFrame == farthest }) != nil else {
+            return .nothing
+        }
+        return .farthest
     }
 
     mutating func store(
@@ -53,6 +94,10 @@ struct MadiReceivePendingDeadlineSlots: Sendable {
         }
         storage[index] = MadiReceivePendingDeadlineSlot(key: key, pending: pending)
         return true
+    }
+
+    mutating func removeAll() {
+        for index in storage.indices { storage[index] = nil }
     }
 
     mutating func remove(for key: MadiReceiveDeadlineKey) -> MadiReceivePendingDeadline? {

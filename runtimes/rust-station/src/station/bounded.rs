@@ -8,9 +8,3 @@ pub(crate) fn push_bounded<T>(items: &mut Vec<T>, item: T) {
     }
     items.push(item);
 }
-
-pub(crate) fn push_unique_bounded<T: PartialEq>(items: &mut Vec<T>, item: T) {
-    if !items.contains(&item) {
-        push_bounded(items, item);
-    }
-}

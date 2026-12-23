@@ -111,12 +111,14 @@ fn transport_with_kernel_result(
         audio_port: AUDIO_PORT,
         video_port: VIDEO_PORT,
         vlan_tag: None,
+        receives: [true, true],
         pending_audio: VecDeque::with_capacity(1),
         pending_video: VecDeque::with_capacity(1),
         audio_queue_depth: 1,
         video_queue_depth: 1,
         stats: TransportStats::default(),
         send_faults: Default::default(),
+        receive_faults: Default::default(),
     }
 }
 

@@ -2,7 +2,7 @@
 
 use super::media::SessionMediaTransport;
 use super::SessionOptions;
-use crate::config::StationSettings;
+use crate::config::{check_npcap_packet_size, StationSettings};
 use crate::net::NpcapMediaTransport;
 use crate::station::SessionError;
 use std::net::{IpAddr, SocketAddr};
@@ -20,6 +20,8 @@ pub(super) fn open_npcap_media_transport(
     video_port: u16,
 ) -> Result<SessionMediaTransport, SessionError> {
     reject_loopback(options)?;
+    check_npcap_packet_size(settings.network.video_packet_size)
+        .map_err(|error| SessionError::Configuration(error.to_string()))?;
     let source_ip = settings.network.local_ip.parse().map_err(|_| {
         SessionError::Configuration("Npcap requires a concrete local IPv4 address".into())
     })?;
@@ -48,6 +50,10 @@ pub(super) fn open_npcap_media_transport(
         audio_port,
         video_port,
         settings.network.vlan_tag,
+        [
+            options.stream_rx_audio,
+            options.stream_rx_video && !options.audio_only,
+        ],
     )
     .map_err(SessionError::Transport)?;
     transport

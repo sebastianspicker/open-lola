@@ -37,17 +37,32 @@ struct AppValidationRow: Identifiable {
             AppValidationRow(
                 id: "supervisor-report",
                 title: "Supervisor report",
-                detail: executionController.lastValidationExitCode.map {
-                    $0 == 0 && executionController.hasValidatedRuntimeEvidence ? "validated" : "failed"
-                }
-                    ?? "not measured",
-                tone: executionController.lastValidationExitCode.map {
-                    $0 == 0 && executionController.hasValidatedRuntimeEvidence
-                        ? AppDesignSystem.stateLive
-                        : AppDesignSystem.stateError
-                } ?? .secondary
+                detail: supervisorRowDetail(executionController),
+                tone: supervisorRowTone(executionController)
             )
         ]
+    }
+
+    @MainActor
+    private static func supervisorRowDetail(_ executionController: AppExecutionController) -> String {
+        guard let exitCode = executionController.lastValidationExitCode else {
+            return "not measured"
+        }
+        if exitCode == 0, executionController.hasValidatedRuntimeEvidence {
+            return "validated"
+        }
+        return executionController.lastValidationResult == .partial ? "partial evidence" : "failed"
+    }
+
+    @MainActor
+    private static func supervisorRowTone(_ executionController: AppExecutionController) -> Color {
+        guard let exitCode = executionController.lastValidationExitCode,
+              executionController.lastValidationResult != .partial else {
+            return .secondary
+        }
+        return exitCode == 0 && executionController.hasValidatedRuntimeEvidence
+            ? AppDesignSystem.stateLive
+            : AppDesignSystem.stateError
     }
 
     private static func planValidationTitle(_ plan: AppOperatorPrototypePlan) -> String {
@@ -297,7 +312,9 @@ struct AppValidationPreflightModel: Equatable {
         }
         return AppValidationPreflightModel(
             verdict: .evidenceIncomplete,
-            detail: "Validation ran, but current evidence is missing, stale, or only PARTIAL.",
+            detail: executionController.lastValidationResult == .partial
+                ? "The report is valid, but its evidence is only PARTIAL."
+                : "Validation ran, but current evidence is missing, stale, or only PARTIAL.",
             blockers: [
                 AppValidationBlocker(
                     id: "evidence",

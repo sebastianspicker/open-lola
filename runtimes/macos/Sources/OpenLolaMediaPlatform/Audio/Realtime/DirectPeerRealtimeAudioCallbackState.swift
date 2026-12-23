@@ -57,12 +57,14 @@ final class DirectPeerRealtimeAudioCallbackState: @unchecked Sendable {
         self.captureRing = DirectPeerAudioPayloadRing(
             capacity: configuration.ringCapacityBlocks,
             payloadByteCount: configuration.payloadByteCount,
-            frameCount: configuration.framesPerBuffer
+            frameCount: configuration.framesPerBuffer,
+            callbackEnd: .producer
         )
         self.playoutRing = DirectPeerAudioPayloadRing(
-            capacity: configuration.ringCapacityBlocks,
+            capacity: configuration.playoutRingCapacityBlocks ?? configuration.ringCapacityBlocks,
             payloadByteCount: configuration.payloadByteCount,
-            frameCount: configuration.framesPerBuffer
+            frameCount: configuration.framesPerBuffer,
+            callbackEnd: .consumer
         )
         self.inputScratch = UnsafeMutableRawPointer.allocate(
             byteCount: configuration.payloadByteCount,

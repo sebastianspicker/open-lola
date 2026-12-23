@@ -42,7 +42,7 @@ enum NatDirectTraversalRunner {
     ) throws -> NatDirectTraversalResult {
         let deadline = try routeDeadlineNanoseconds(durationSeconds: configuration.durationSeconds)
         var state = NatKeepaliveExchangeState(
-            sequence: UInt64.random(in: 1...UInt64.max),
+            sequence: UInt64.random(in: 1...(UInt64.max / 2)),
             timeoutNanoseconds: natKeepaliveIntervalNanoseconds(
                 milliseconds: configuration.keepaliveIntervalMilliseconds
             )
@@ -89,14 +89,15 @@ enum NatDirectTraversalRunner {
             magic: NatProtocolMagic.keepalive,
             sessionID: configuration.sessionID,
             peerID: configuration.peerID,
-            sequence: state.sequence,
+            sequence: state.nextSequence,
             sentAtNanoseconds: now,
-            ackSequence: state.sawPeerKeepalive ? state.sequence : nil
+            ackSequence: state.lastPeerSequence
         )
-        try sendConnectedDatagram(try JSONEncoder().encode(message), socket: socket)
+        // Before the peer's hole is open a send can be refused; that attempt just stays unanswered.
+        let outcome = try sendProbeDatagram(try JSONEncoder().encode(message), socket: socket)
         state.recordKeepaliveSent(at: now)
         debug.record(
-            event: "nat-keepalive-sent",
+            event: outcome == .sent ? "nat-keepalive-sent" : "nat-keepalive-not-sent",
             fields: ["attempt": "\(state.attempts)", "sequence": "\(state.sequence)"]
         )
     }
@@ -120,6 +121,9 @@ enum NatDirectTraversalRunner {
         }
 
         state.sawPeerKeepalive = true
+        if message.sequence != 0 {
+            state.lastPeerSequence = message.sequence
+        }
         debug.record(
             event: "nat-keepalive-received",
             fields: ["peerID": message.peerID, "sequence": "\(message.sequence)"]
@@ -128,11 +132,12 @@ enum NatDirectTraversalRunner {
             magic: NatProtocolMagic.keepalive,
             sessionID: configuration.sessionID,
             peerID: configuration.peerID,
-            sequence: state.sequence,
+            // Zero: an acknowledgement is not an attempt, so nothing is timed against its answer.
+            sequence: 0,
             sentAtNanoseconds: now,
             ackSequence: message.sequence
         )
-        try sendConnectedDatagram(try JSONEncoder().encode(acknowledgement), socket: socket)
+        _ = try sendProbeDatagram(try JSONEncoder().encode(acknowledgement), socket: socket)
         state.recordAcknowledgedKeepalive(message, receivedAt: now)
     }
 

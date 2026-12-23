@@ -1,76 +1,37 @@
 use super::{PreviewSource, StationApp};
+use crate::config::StationSettings;
 use crate::station::session::VideoPreviewUpdate;
 use crate::ui::controller::{DeskSection, StationUIController};
 use crate::video::{generate_smpte_bars, SoftwareCamera};
 use eframe::egui::{self, ColorImage, TextureOptions};
+use std::path::PathBuf;
 
 impl StationApp {
-    pub(super) fn new() -> Self {
-        let mut controller = StationUIController::new(None);
+    pub(super) fn new(settings: StationSettings, settings_path: Option<PathBuf>) -> Self {
+        let mut controller = StationUIController::new(Some(settings));
         // Interactive use starts in the production client role. Loopback stays
         // available only through an explicit diagnostic selection.
         let _ = controller.set_peer_mode("remote");
-        let (
-            remote_ip,
-            local_ip,
-            tx_video,
-            tx_audio,
-            rx_video,
-            rx_audio,
-            process_priority,
-            record_path,
-            record_enabled,
-            tx_level,
-            camera_index,
-        ) = {
-            let state = controller.get_state();
-            (
-                state.remote_ip.clone(),
-                state.local_ip.clone(),
-                *state.stream_toggles.get("tx_video").unwrap_or(&true),
-                *state.stream_toggles.get("tx_audio").unwrap_or(&true),
-                *state.stream_toggles.get("rx_video").unwrap_or(&true),
-                *state.stream_toggles.get("rx_audio").unwrap_or(&true),
-                state.process_priority.clone(),
-                if state.record_path.is_empty() {
-                    "record_out".into()
-                } else {
-                    state.record_path.clone()
-                },
-                state.record_enabled,
-                state.tx_audio_level,
-                state.local_camera_index as i32,
-            )
-        };
+        controller.enable_live_preview();
+        if let Some(path) = &settings_path {
+            controller.mark_settings_file(path);
+        }
         let bw_mbps = controller.estimate_bandwidth();
         Self {
             controller,
-            remote_ip,
-            local_ip,
             chat_input: String::new(),
-            last_status: "idle".into(),
+            settings_path: settings_path
+                .map_or_else(String::new, |path| path.to_string_lossy().into_owned()),
             log: vec!["rusty-lola interactive station ready".into()],
             show_settings: false,
-            record_enabled,
             timeout: 5.0,
-            frames: 3,
-            continuous: true,
-            tx_level,
-            camera_index,
-            layout_mode: "tile_v".into(),
             bw_mbps,
-            tx_video,
-            tx_audio,
-            rx_video,
-            rx_audio,
             preview_tex: None,
             preview_is_live: false,
             preview_source: PreviewSource::Synthetic { test_signal: false },
             preview_generation: None,
             preview_w: 320,
             preview_h: 180,
-            process_priority,
-            record_path,
             section: DeskSection::Session,
             is_interrupted: || false,
         }
@@ -88,8 +49,10 @@ impl StationApp {
             let report = self.controller.poll_live();
             if let Some(status) = report.get("status").and_then(|value| value.as_str()) {
                 self.controller.state_mut().status = status.into();
-                self.last_status = status.into();
             }
+        }
+        for line in self.controller.take_notices() {
+            self.push_log(line);
         }
         if let Some(result) = self.controller.poll_reachability() {
             self.push_log(format!(
@@ -106,7 +69,7 @@ impl StationApp {
     /// capture, then a cached synthetic placeholder.
     pub(super) fn update_preview(&mut self, context: &egui::Context) {
         let test_signal = self.controller.get_state().test_signal_active;
-        if !test_signal && self.controller.live_running() && self.refresh_live_preview(context) {
+        if self.controller.live_running() && self.refresh_live_preview(context) {
             return;
         }
         self.preview_is_live = false;

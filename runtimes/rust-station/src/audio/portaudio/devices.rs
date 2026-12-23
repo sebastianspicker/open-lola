@@ -393,6 +393,14 @@ pub(super) fn select_device_locked(
     }
 }
 
+/// Initialises PortAudio again, so that the list holds the devices present now,
+/// and forgets an earlier failure. While a stream is open the old list stays.
+pub fn refresh_portaudio() -> Result<PortAudioLibrary, String> {
+    let _g = pa_lock();
+    refresh_pa_locked()?;
+    Ok(PortAudioLibrary)
+}
+
 /// Load/bind the process-wide PortAudio singleton (never unloads).
 /// Safe under concurrent callers; all work is under `pa_lock`.
 pub fn load_portaudio() -> Result<PortAudioLibrary, String> {

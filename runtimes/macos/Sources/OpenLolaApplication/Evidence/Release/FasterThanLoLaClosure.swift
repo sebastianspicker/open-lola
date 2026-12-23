@@ -139,6 +139,7 @@ public enum FasterThanLoLaClosureValidationError: Error, Equatable, Sendable,
     case negativeField(String)
     case nonFiniteField(String)
     case unorderedLatencyMetrics(String)
+    case missingComparisonValue(String)
     case passWithoutMeasuredRun
     case passWithoutRequiredEvidence(FasterThanLoLaEvidenceLane)
     case passWithoutMeasuredEvidence(FasterThanLoLaEvidenceLane)
@@ -147,6 +148,7 @@ public enum FasterThanLoLaClosureValidationError: Error, Equatable, Sendable,
     // swiftlint:disable:next identifier_name
     case passWithoutPacketCaptureOrArtifactEvidence(FasterThanLoLaEvidenceLane)
     case passWithoutMeasuredLolaBaseline
+    case passContradiction(PassContradiction)
     case passWithoutSameHardwareAndRoute
     case passWithoutOpenLolaFaster(LolaBaselineComparisonResult)
     case passWithoutLatencyWin(String)
@@ -372,12 +374,6 @@ public enum FasterThanLoLaClosureRunner {
 }
 
 private func unavailableFasterThanLoLaComparison() -> FasterThanLoLaBenchmarkComparison {
-    let latency = LolaBaselineLatencyMetrics(
-        p50Milliseconds: 1,
-        p95Milliseconds: 1,
-        p99Milliseconds: 1,
-        maxMilliseconds: 1
-    )
     let input = FasterThanLoLaBenchmarkComparison.Input(
         baselineIdentity: FasterThanLoLaBenchmarkComparison.BaselineIdentity(
             lolaBaselineReportID: "measured-lola-baseline-required",
@@ -399,14 +395,14 @@ private func unavailableFasterThanLoLaComparison() -> FasterThanLoLaBenchmarkCom
         measurements: FasterThanLoLaBenchmarkComparison.Measurements(
             lolaBaselineMeasured: false,
             sameHardwareAndRoute: false,
-            openLolaLatency: latency,
-            lolaLatency: latency
+            openLolaLatency: nil,
+            lolaLatency: nil
         ),
         quality: FasterThanLoLaBenchmarkComparison.Quality(
-            packetHealth: .init(lostPackets: 0, latePackets: 0, underruns: 0),
+            packetHealth: .init(lostPackets: nil, latePackets: nil, underruns: nil),
             assessment: .init(
-                maxAbsoluteDriftPpm: 0,
-                artifactsDetected: false,
+                maxAbsoluteDriftPpm: nil,
+                artifactsDetected: nil,
                 result: .unavailable
             )
         )

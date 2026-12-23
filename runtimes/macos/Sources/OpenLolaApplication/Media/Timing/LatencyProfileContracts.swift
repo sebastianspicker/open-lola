@@ -343,8 +343,8 @@ func latencyProfile(for audioMode: AudioMode) -> LatencyProfile? {
 }
 
 func isDirectRoute(_ route: RouteIdentity) -> Bool {
-    let searchable = [route.label, route.topology].joined(separator: " ").lowercased()
-    return searchable.contains("direct") || searchable.contains("loopback")
+    let words = PlaceholderDetection.words(in: [route.label, route.topology].joined(separator: " "))
+    return words.contains("direct") || words.contains("loopback")
 }
 
 func requireLatencyProfilePositive(_ value: Int, _ field: String) throws {

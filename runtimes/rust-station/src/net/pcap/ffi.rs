@@ -74,7 +74,7 @@ fn search_dirs() -> Vec<PathBuf> {
 fn candidate_paths() -> Vec<PathBuf> {
     crate::native_loader::candidate_paths(
         &search_dirs(),
-        &["wpcap.dll", "Packet.dll"],
+        &["wpcap.dll"],
         &[PathBuf::from(r"C:\Windows\System32\Npcap\wpcap.dll")],
     )
 }

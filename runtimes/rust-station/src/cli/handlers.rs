@@ -1,24 +1,24 @@
 //! Private typed handlers for the stable rusty-lola command surface.
 
 use super::{
-    station::load_station_settings, CliAudioBackend, CliPeerMode, CliVideoBackend, Commands,
+    station::load_station_settings, Cli, CliAudioBackend, CliPeerMode, CliVideoBackend, Commands,
     EmulationArgs,
 };
 use crate::audio::split_wav;
 use crate::config::{
-    default_settings, MediaTransportKind, VideoBackend, DEFAULT_AUDIO_PORT, DEFAULT_CONTROL_PORT,
-    DEFAULT_VIDEO_PORT,
+    default_settings, load_settings, MediaTransportKind, StationSettings, VideoBackend,
+    DEFAULT_AUDIO_PORT, DEFAULT_CONTROL_PORT, DEFAULT_VIDEO_PORT,
 };
 use crate::net::check_reachable;
-use crate::station::runtime::normalize_requested_stop;
 use crate::station::{
-    find_emulation_mode, list_emulation_modes, run_emulation, run_multi_sid, run_reject_session,
+    emulation_modes, find_emulation_mode, run_emulation, run_multi_sid, run_reject_session,
     run_session, save_session_profile, SessionOptions, SessionProfile, SessionRuntimeControl,
 };
 use crate::ui::{run_interactive_ui, StationUIController};
 use crate::video::{convert_path, BayerPattern, ConvertMode, JPEG_QUALITY_RANGE};
 use crate::IDENTITY;
 use crate::VERSION;
+use clap::CommandFactory;
 use std::path::PathBuf;
 
 use super::interrupt::{self, CancelWatcher};
@@ -33,8 +33,14 @@ pub(super) fn run_command(command: Option<Commands>) -> i32 {
             sid,
             port,
             timeout,
+            control_dialect,
         }) => super::diagnostics::print_result(super::diagnostics::status(
-            &peer, &local_ip, sid, port, timeout,
+            &peer,
+            local_ip.as_deref(),
+            sid,
+            port,
+            timeout,
+            control_dialect.as_deref(),
         )),
         Some(Commands::Selftest { duration }) => {
             super::diagnostics::print_result(super::diagnostics::selftest(duration))
@@ -80,9 +86,12 @@ fn default_command() -> i32 {
     println!(
         "default ports control={DEFAULT_CONTROL_PORT} audio={DEFAULT_AUDIO_PORT} video={DEFAULT_VIDEO_PORT}"
     );
-    println!(
-        "commands: identity | station | connect | listen | emulate | tester | convert | wavsplit | ui | check-remote | session-profile | multi-sid"
-    );
+    let commands: Vec<String> = Cli::command()
+        .get_subcommands()
+        .filter(|command| !command.is_hide_set())
+        .map(|command| command.get_name().to_string())
+        .collect();
+    println!("commands: {}", commands.join(" | "));
     0
 }
 
@@ -135,6 +144,7 @@ fn station_command(command: Commands) -> i32 {
             return 1;
         }
     };
+    let catalog_flags = catalog.is_some() || camera_mode_id.is_some();
     if let Some(notice) = notices::station_demo_notice(peer_mode) {
         eprintln!("{notice}");
     }
@@ -151,7 +161,7 @@ fn station_command(command: Commands) -> i32 {
     {
         eprintln!("{notice}");
     }
-    let mut result = if reject {
+    let result = if reject {
         run_reject_session(settings, timeout)
     } else {
         run_station_session(
@@ -169,29 +179,14 @@ fn station_command(command: Commands) -> i32 {
             precheck_reachable,
             reachable_timeout_ms,
             catalog,
+            catalog_flags,
         )
     };
-    let signal = interrupt::signal();
-    if signal.is_some() {
-        normalize_requested_stop(&mut result, true);
-    }
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&result.to_json()).unwrap()
-    );
-    if result.ok {
-        signal.map_or(0, interrupt::exit_code_for)
-    } else {
-        eprintln!(
-            "station failed: {}",
-            super::report::printable(&result.error)
-        );
-        1
-    }
+    super::report::finish_run("station", result, None)
 }
 
 fn apply_station_overrides(
-    settings: &mut crate::config::StationSettings,
+    settings: &mut StationSettings,
     camera_mode_id: Option<String>,
     camera_backend: Option<CliVideoBackend>,
     audio_backend: Option<CliAudioBackend>,
@@ -218,7 +213,7 @@ fn apply_station_overrides(
 
 #[allow(clippy::too_many_arguments)]
 fn run_station_session(
-    settings: crate::config::StationSettings,
+    settings: StationSettings,
     timeout: f64,
     frames: Option<u32>,
     no_extras: bool,
@@ -232,31 +227,41 @@ fn run_station_session(
     precheck_reachable: bool,
     reachable_timeout_ms: Option<u32>,
     catalog: Option<PathBuf>,
+    catalog_flags: bool,
 ) -> crate::station::SessionResult {
-    let mut options = SessionOptions::demo();
+    let mut options = SessionOptions::from_settings(&settings);
+    // The station demo keeps its small stream cap; LAN sessions use connect/listen.
+    let demo = SessionOptions::demo();
+    options.max_stream_width = demo.max_stream_width;
+    options.max_stream_height = demo.max_stream_height;
     options.stream_frames = frames.unwrap_or(3).max(1);
-    options.control_extras = !no_extras;
-    options.record = settings.recording.enabled;
-    options.record_dir = settings
-        .recording
-        .enabled
-        .then(|| PathBuf::from(&settings.recording.path));
+    // Only the diagnostic peer on this host is asked for extras.
+    options.control_extras = !no_extras && matches!(peer_mode, CliPeerMode::Loopback);
     options.preview_dir = preview;
     options.preview_all_frames = preview_all;
     options.peer_mode = peer_mode.as_str().into();
     options.duration_sec = duration;
     options.interleaved_av = interleaved;
-    options.camera_backend = settings.video.backend;
-    options.audio_backend = settings.audio.backend;
-    options.media_transport = Some(if use_pcap {
-        MediaTransportKind::Npcap
-    } else {
-        settings.network.media_transport
-    });
-    options.pcap_device = pcap_device;
-    options.precheck_reachable = precheck_reachable.then_some(true);
-    options.reachability_timeout_ms = reachable_timeout_ms;
-    options.catalog_path = catalog;
+    if use_pcap {
+        options.media_transport = Some(MediaTransportKind::Npcap);
+    } else if matches!(peer_mode, CliPeerMode::Loopback) {
+        // A saved Npcap choice is for the LAN; the raw plane cannot reach this host.
+        options.media_transport = Some(MediaTransportKind::Udp);
+    }
+    if pcap_device.is_some() {
+        options.pcap_device = pcap_device;
+    }
+    if precheck_reachable {
+        options.precheck_reachable = Some(true);
+    }
+    if reachable_timeout_ms.is_some() {
+        options.reachability_timeout_ms = reachable_timeout_ms;
+    }
+    // A catalog or mode named on the command line applies with any camera backend.
+    options.use_catalog_geometry |= catalog_flags;
+    if catalog.is_some() {
+        options.catalog_path = catalog;
+    }
     interrupt::install();
     let control = SessionRuntimeControl::default();
     options.runtime_control = Some(control.clone());
@@ -273,7 +278,7 @@ fn emulation_command(args: EmulationArgs) -> i32 {
         list_modes,
     } = args;
     if list_modes {
-        for mode in list_emulation_modes() {
+        for mode in emulation_modes() {
             println!(
                 "{} {}x{} {} — {}",
                 mode.mode_id, mode.width, mode.height, mode.pixel_format, mode.description
@@ -304,6 +309,7 @@ fn ui_command(command: Commands) -> i32 {
         timeout,
         frames,
         allow_multiple,
+        settings: settings_path,
         camera_backend,
         audio_backend,
     } = command
@@ -314,18 +320,28 @@ fn ui_command(command: Commands) -> i32 {
         eprintln!("--allow-multiple is not supported: the UI has no multi-instance mode");
         return 2;
     }
+    let settings = match ui_settings(settings_path.as_deref(), camera_backend, audio_backend) {
+        Ok(settings) => settings,
+        Err(error) => {
+            eprintln!("ui configuration error: {error}");
+            return 1;
+        }
+    };
     if headless || run_check || run_connect {
         return headless_ui_command(
+            settings,
             run_check,
             run_connect,
-            timeout,
-            frames,
-            camera_backend,
-            audio_backend,
+            timeout.unwrap_or(5.0),
+            frames.unwrap_or(3),
         );
     }
+    if timeout.is_some() || frames.is_some() {
+        eprintln!("--timeout and --frames need --headless, --run-check or --run-connect");
+        return 2;
+    }
     interrupt::install();
-    match run_interactive_ui(interrupt::interrupted) {
+    match run_interactive_ui(settings, settings_path, interrupt::interrupted) {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("{error}");
@@ -334,19 +350,23 @@ fn ui_command(command: Commands) -> i32 {
     }
 }
 
-fn headless_ui_command(
-    run_check: bool,
-    run_connect: bool,
-    timeout: f64,
-    frames: u32,
+/// The settings the UI starts with: the file or the defaults, then the backends
+/// named by flags.
+fn ui_settings(
+    path: Option<&std::path::Path>,
     camera_backend: Option<CliVideoBackend>,
     audio_backend: Option<CliAudioBackend>,
-) -> i32 {
-    let mut settings = default_settings();
+) -> Result<StationSettings, String> {
+    let mut settings = match path {
+        Some(path) if path.is_file() => load_settings(path).map_err(|error| error.to_string())?,
+        Some(path) => return Err(format!("settings file does not exist: {}", path.display())),
+        None => default_settings(),
+    };
     if let Some(backend) = camera_backend {
         settings.video.backend = backend.into();
     }
-    if settings.video.backend == VideoBackend::Diagnostic {
+    // A saved picture size is kept.
+    if path.is_none() && settings.video.backend == VideoBackend::Diagnostic {
         settings.video.width = 160;
         settings.video.height = 120;
         settings.video.camera_mode_id = "diagnostic-160x120".into();
@@ -354,6 +374,16 @@ fn headless_ui_command(
     if let Some(backend) = audio_backend {
         settings.audio.backend = backend.into();
     }
+    Ok(settings)
+}
+
+fn headless_ui_command(
+    settings: StationSettings,
+    run_check: bool,
+    run_connect: bool,
+    timeout: f64,
+    frames: u32,
+) -> i32 {
     let mut controller = StationUIController::new(Some(settings));
     let report = controller.run_headless(run_check, run_connect, timeout, frames);
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
@@ -374,6 +404,7 @@ fn convert_command(command: Commands) -> i32 {
         bayer,
         quality,
         jpeg_quality,
+        overwrite,
     } = command
     else {
         unreachable!("convert handler receives only the convert command");
@@ -392,7 +423,7 @@ fn convert_command(command: Commands) -> i32 {
         eprintln!("JPEG quality {quality} must be {JPEG_QUALITY_RANGE:?}");
         return 2;
     }
-    match convert_path(&input, &output, mode, pattern, quality) {
+    match convert_path(&input, &output, mode, pattern, quality, overwrite) {
         Ok(paths) => {
             for path in paths {
                 println!("{}", path.display());
@@ -412,6 +443,7 @@ fn wavsplit_command(command: Commands) -> i32 {
         src,
         out,
         out_dir,
+        overwrite,
     } = command
     else {
         unreachable!("wavsplit handler receives only the wavsplit command");
@@ -420,7 +452,7 @@ fn wavsplit_command(command: Commands) -> i32 {
         eprintln!("wavsplit requires --in or positional src");
         return 2;
     };
-    match split_wav(&source, out_dir.or(out).as_deref()) {
+    match split_wav(&source, out_dir.or(out).as_deref(), overwrite) {
         Ok(paths) => {
             for path in paths {
                 println!("{}", path.display());

@@ -179,26 +179,37 @@ extension IntegratedAvReport {
     }
 
     private func validatePassVideoTiming() throws {
-        if video.frameTiming.nonMonotonicTimestampCount > 0 {
-            throw IntegratedAvValidationError.passWithNonMonotonicVideoFrameTiming(
-                video.frameTiming.nonMonotonicTimestampCount
+        guard let nonMonotonic = video.frameTiming.nonMonotonicTimestampCount else {
+            throw IntegratedAvValidationError.passRequiresMeasuredField(
+                "video.frameTiming.nonMonotonicTimestampCount"
             )
         }
-        if video.frameTiming.duplicateFrameIdentityCount > 0 {
-            throw IntegratedAvValidationError.passWithDuplicateVideoFrameIdentities(
-                video.frameTiming.duplicateFrameIdentityCount
+        if nonMonotonic > 0 {
+            throw IntegratedAvValidationError.passWithNonMonotonicVideoFrameTiming(nonMonotonic)
+        }
+        guard let duplicates = video.frameTiming.duplicateFrameIdentityCount else {
+            throw IntegratedAvValidationError.passRequiresMeasuredField(
+                "video.frameTiming.duplicateFrameIdentityCount"
             )
         }
-        if video.renderSync.renderedFrameAge.maxMicroseconds > video.renderSync.staleFrameLimitMicroseconds {
+        if duplicates > 0 {
+            throw IntegratedAvValidationError.passWithDuplicateVideoFrameIdentities(duplicates)
+        }
+        guard video.captureFrameAge != nil, video.transportFrameAge != nil,
+              let renderedFrameAge = video.renderSync.renderedFrameAge else {
+            throw IntegratedAvValidationError.passWithoutMeasuredVideoFrameAge
+        }
+        if renderedFrameAge.maxMicroseconds > video.renderSync.staleFrameLimitMicroseconds {
             throw IntegratedAvValidationError.passWithStaleVideoRendered(
-                maxAgeMicroseconds: video.renderSync.renderedFrameAge.maxMicroseconds,
+                maxAgeMicroseconds: renderedFrameAge.maxMicroseconds,
                 limitMicroseconds: video.renderSync.staleFrameLimitMicroseconds
             )
         }
-        if video.renderSync.staleFramesRendered > 0 {
-            throw IntegratedAvValidationError.passWithRenderedStaleVideoFrames(
-                video.renderSync.staleFramesRendered
-            )
+        guard let staleFramesRendered = video.renderSync.staleFramesRendered else {
+            throw IntegratedAvValidationError.passRequiresMeasuredField("video.renderSync.staleFramesRendered")
+        }
+        if staleFramesRendered > 0 {
+            throw IntegratedAvValidationError.passWithRenderedStaleVideoFrames(staleFramesRendered)
         }
         if video.renderSync.audioHoldEvents > 0 {
             throw IntegratedAvValidationError.passWithAudioHoldForVideoEvents(
@@ -208,16 +219,20 @@ extension IntegratedAvReport {
     }
 
     private func validatePassAudioPerformance() throws {
-        if audio.integratedCallbackP99Microseconds > audio.baselineCallbackP99Microseconds {
+        let baselineP99 = try passCallbackTime(audio.baselineCallbackP99Microseconds, "baselineCallbackP99")
+        let integratedP99 = try passCallbackTime(audio.integratedCallbackP99Microseconds, "integratedCallbackP99")
+        let baselineMax = try passCallbackTime(audio.baselineCallbackMaxMicroseconds, "baselineCallbackMax")
+        let integratedMax = try passCallbackTime(audio.integratedCallbackMaxMicroseconds, "integratedCallbackMax")
+        if integratedP99 > baselineP99 {
             throw IntegratedAvValidationError.passIncreasesAudioP99(
-                baseline: audio.baselineCallbackP99Microseconds,
-                integrated: audio.integratedCallbackP99Microseconds
+                baseline: baselineP99,
+                integrated: integratedP99
             )
         }
-        if audio.integratedCallbackMaxMicroseconds > audio.baselineCallbackMaxMicroseconds {
+        if integratedMax > baselineMax {
             throw IntegratedAvValidationError.passIncreasesAudioMax(
-                baseline: audio.baselineCallbackMaxMicroseconds,
-                integrated: audio.integratedCallbackMaxMicroseconds
+                baseline: baselineMax,
+                integrated: integratedMax
             )
         }
         if audio.integratedPlayoutTargetFrames != audio.baselinePlayoutTargetFrames {
@@ -227,6 +242,13 @@ extension IntegratedAvReport {
             )
         }
         try validatePassAudioPacketHealth()
+    }
+
+    private func passCallbackTime(_ value: Double?, _ name: String) throws -> Double {
+        guard let value else {
+            throw IntegratedAvValidationError.passRequiresMeasuredField("audio.\(name)Microseconds")
+        }
+        return value
     }
 
     private func validatePassAudioPacketHealth() throws {

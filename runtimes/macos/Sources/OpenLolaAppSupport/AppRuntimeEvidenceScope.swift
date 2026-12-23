@@ -3,7 +3,9 @@ import Foundation
 import OpenLolaCore
 
 enum AppRuntimeEvidenceScope {
-    static let sessionTokenFileName = "session.token"
+    static let sessionTokenFileSuffix = ".session-token"
+    /// Written by earlier versions beside the report; still read, never written.
+    static let legacySessionTokenFileName = "session.token"
 
     enum TokenMatchResult: Equatable {
         case match
@@ -166,12 +168,19 @@ enum AppRuntimeEvidenceScope {
     }
 
     static func writeSessionToken(_ token: String, reportPath: String) throws {
-        let tokenURL = sessionTokenURL(reportPath: reportPath)
+        let path = sessionTokenFileURL(reportPath: reportPath).path
         try FileManager.default.createDirectory(
-            at: tokenURL.deletingLastPathComponent(),
+            at: URL(fileURLWithPath: path).deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        try Data(token.utf8).write(to: tokenURL, options: .atomic)
+        try AppSessionTokenFile.write(token, path: path)
+    }
+
+    /// The token a run of this app left for `reportPath`, or nil when the file holds anything else.
+    static func storedSessionToken(reportPath: String) -> String? {
+        let text = try? BoundedFileReader.string(at: sessionTokenURL(reportPath: reportPath), maxBytes: 1024)
+        let token = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return token.flatMap { UUID(uuidString: $0) == nil ? nil : $0 }
     }
 
     static func sessionTokenMatchResult(reportPath: String, currentSessionToken: String?) -> TokenMatchResult {
@@ -203,10 +212,20 @@ enum AppRuntimeEvidenceScope {
         }
     }
 
+    /// The token file named after the report: where a run writes.
+    static func sessionTokenFileURL(reportPath: String) -> URL {
+        URL(fileURLWithPath: reportPath + sessionTokenFileSuffix)
+    }
+
+    /// The token file to read: the one named after the report, else the one of an earlier version.
     static func sessionTokenURL(reportPath: String) -> URL {
-        URL(fileURLWithPath: reportPath)
+        let current = sessionTokenFileURL(reportPath: reportPath)
+        if FileManager.default.fileExists(atPath: current.path) {
+            return current
+        }
+        return URL(fileURLWithPath: reportPath)
             .deletingLastPathComponent()
-            .appendingPathComponent(sessionTokenFileName)
+            .appendingPathComponent(legacySessionTokenFileName)
     }
 
     private enum ReportFreshness {

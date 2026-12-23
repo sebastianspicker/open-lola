@@ -37,10 +37,10 @@ final class ExternalConnectorCoreAudioReceivePlayout: @unchecked Sendable {
                 input: Array(0..<configuration.channels),
                 output: Array(0..<configuration.channels)
             ),
-            // Network bursts need ring headroom and a jitter target, as DirectPeer's small profile gives.
-            buffering: .init(
-                ringCapacityBlocks: 8,
-                rxBufferPolicy: try .small(framesPerPacket: configuration.framesPerPacket, sampleRateHertz: outputRate)
+            buffering: try Self.buffering(
+                framesPerPacket: configuration.framesPerPacket,
+                sampleRateHertz: outputRate,
+                targetBlocks: configuration.connector == .jackTrip ? configuration.jackTrip.playoutTargetBlocks : nil
             )
         )
         _ = try DirectPeerRealtimeAudioGraph.preflight(
@@ -57,6 +57,25 @@ final class ExternalConnectorCoreAudioReceivePlayout: @unchecked Sendable {
             channels: configuration.channels,
             framesPerBlock: configuration.framesPerPacket
         )
+    }
+
+    /// Network bursts need a jitter target and ring headroom above it, as DirectPeer's small profile gives.
+    /// `targetBlocks` is what `--jacktrip-queue-depth` asks the playout to hold back.
+    static func buffering(
+        framesPerPacket: Int,
+        sampleRateHertz: Int,
+        targetBlocks: Int?
+    ) throws -> DirectPeerRealtimeAudioGraphConfiguration.Buffering {
+        let target = targetBlocks ?? 2
+        // The small profile stops at two blocks; above that the target is held fixed between equal bounds.
+        let policy: RxBufferPolicy = target <= 2
+            ? try .small(framesPerPacket: framesPerPacket, sampleRateHertz: sampleRateHertz, targetPackets: target)
+            : try .adaptive(
+                framesPerPacket: framesPerPacket, sampleRateHertz: sampleRateHertz,
+                minimumPackets: target, initialPackets: target, maximumPackets: target
+            )
+        // The playout cuts a queue that stays longer than twice the target, so the ring must hold that and more.
+        return .init(ringCapacityBlocks: max(target + 6, 2 * target + 4), rxBufferPolicy: policy)
     }
 
     func start() throws {

@@ -34,7 +34,7 @@ public struct NativeAppPacketMonitorRow: Equatable, Identifiable, Sendable {
         source = Self.endpoint(packet.sourceIP, packet.sourcePort)
         destination = Self.endpoint(packet.destinationIP, packet.destinationPort)
         payload = packet.payloadLength.map { "\($0) B" } ?? "n/a"
-        candidate = packet.mediaPayloadCandidate?.rawValue ?? packet.controlMessageName ?? "n/a"
+        candidate = Self.candidate(packet)
         accessibilityLabel = [
             "Packet \(packet.index)",
             "stream \(stream)",
@@ -44,7 +44,11 @@ public struct NativeAppPacketMonitorRow: Equatable, Identifiable, Sendable {
         ].joined(separator: ", ")
     }
 
-    private static func endpoint(_ host: String?, _ port: UInt16?) -> String {
+    fileprivate static func candidate(_ packet: LoLaCompatibilityCapturePacketReport) -> String {
+        packet.mediaPayloadCandidate?.rawValue ?? packet.controlMessageName ?? "n/a"
+    }
+
+    fileprivate static func endpoint(_ host: String?, _ port: UInt16?) -> String {
         guard let host, let port else {
             return "n/a"
         }
@@ -57,6 +61,12 @@ public enum NativeAppPacketMonitorRowsError: Error, Equatable, Sendable {
     case negativeLimit(Int)
 }
 
+/// The first matching rows, and how many packets match in the whole capture.
+public struct NativeAppPacketMonitorPage: Equatable, Sendable {
+    public let rows: [NativeAppPacketMonitorRow]
+    public let matchCount: Int
+}
+
 /// Defines the values accepted for native app packet monitor rows.
 public enum NativeAppPacketMonitorRows {
     public static func rows(
@@ -65,31 +75,62 @@ public enum NativeAppPacketMonitorRows {
         searchText: String = "",
         limit: Int
     ) throws -> [NativeAppPacketMonitorRow] {
+        try page(report: report, streamFilter: streamFilter, searchText: searchText, limit: limit).rows
+    }
+
+    /// Filters and searches every packet before cutting off at `limit`; a cancelled task stops early.
+    public static func page(
+        report: LoLaCompatibilityCaptureReport,
+        streamFilter: NativeAppPacketStreamFilter = .all,
+        searchText: String = "",
+        limit: Int
+    ) throws -> NativeAppPacketMonitorPage {
         guard limit >= 0 else {
             throw NativeAppPacketMonitorRowsError.negativeLimit(limit)
         }
-        var rows = report.packets.prefix(limit).map(NativeAppPacketMonitorRow.init(packet:))
+        let query = normalized(searchText.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard streamFilter != .all || !query.isEmpty else {
+            return NativeAppPacketMonitorPage(
+                rows: report.packets.prefix(limit).map(NativeAppPacketMonitorRow.init(packet:)),
+                matchCount: report.packets.count
+            )
+        }
 
+        var rows: [NativeAppPacketMonitorRow] = []
+        var matchCount = 0
+        for (offset, packet) in report.packets.enumerated() {
+            if offset % 1_024 == 0 {
+                try Task.checkCancellation()
+            }
+            guard matches(packet, streamFilter: streamFilter, query: query) else {
+                continue
+            }
+            matchCount += 1
+            if rows.count < limit {
+                rows.append(NativeAppPacketMonitorRow(packet: packet))
+            }
+        }
+        return NativeAppPacketMonitorPage(rows: rows, matchCount: matchCount)
+    }
+
+    private static func matches(
+        _ packet: LoLaCompatibilityCapturePacketReport,
+        streamFilter: NativeAppPacketStreamFilter,
+        query: String
+    ) -> Bool {
         switch streamFilter {
-        case .audio:
-            rows = rows.filter { $0.streamType == .audio }
-        case .video:
-            rows = rows.filter { $0.streamType == .video }
-        case .all:
+        case .audio where packet.stream != .audio, .video where packet.stream != .video:
+            return false
+        default:
             break
         }
-
-        let query = normalized(searchText.trimmingCharacters(in: .whitespacesAndNewlines))
-        guard !query.isEmpty else {
-            return Array(rows)
-        }
-
-        return rows.filter {
-            normalizedContains($0.stream, query) ||
-                normalizedContains($0.source, query) ||
-                normalizedContains($0.destination, query) ||
-                normalizedContains($0.candidate, query)
-        }
+        return query.isEmpty
+            || normalizedContains(packet.stream.rawValue, query)
+            || normalizedContains(NativeAppPacketMonitorRow.endpoint(packet.sourceIP, packet.sourcePort), query)
+            || normalizedContains(
+                NativeAppPacketMonitorRow.endpoint(packet.destinationIP, packet.destinationPort), query
+            )
+            || normalizedContains(NativeAppPacketMonitorRow.candidate(packet), query)
     }
 }
 

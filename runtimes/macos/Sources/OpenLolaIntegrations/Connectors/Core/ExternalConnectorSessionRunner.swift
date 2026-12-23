@@ -8,18 +8,25 @@ import Foundation
 
 /// Owns the execution lifecycle for external connector session.
 public enum ExternalConnectorSessionRunner {
+    /// Cancelling `cancellation` ends the session early; it then ends as it would at its deadline.
     public static func run(
-        configuration: ExternalConnectorSessionConfiguration
+        configuration: ExternalConnectorSessionConfiguration,
+        cancellation: LoLaSessionCancellation = LoLaSessionCancellation()
     ) throws -> ExternalConnectorSessionReport {
-        try run(configuration: configuration, processRunner: RealExternalConnectorProcessRunner())
+        try run(
+            configuration: configuration,
+            processRunner: RealExternalConnectorProcessRunner(),
+            cancellation: cancellation
+        )
     }
 
         static func run(
         configuration: ExternalConnectorSessionConfiguration,
         processRunner: any ExternalConnectorProcessRunning,
-        loLaControlReady: (@Sendable () -> Void)? = nil
+        loLaControlReady: (@Sendable () -> Void)? = nil,
+        cancellation: LoLaSessionCancellation = LoLaSessionCancellation()
     ) throws -> ExternalConnectorSessionReport {
-        let plan = try ExternalConnectorLaunchPlan.build(configuration: configuration)
+        var plan = try ExternalConnectorLaunchPlan.build(configuration: configuration)
         let capturedAt = ISO8601DateFormatter().string(from: Date())
         let diagnosticLoLaMedia = makeDiagnosticLoLaMediaSessionEvidence(configuration)
 
@@ -32,6 +39,20 @@ public enum ExternalConnectorSessionRunner {
             )
         }
 
+        var configuration = configuration
+        if plan.launchKind == .internalUltraGridMvtp || plan.launchKind == .internalJackTripAudio {
+            // Resolved before a device, a camera, a window or a child process is opened.
+            do {
+                configuration = try resolvingExternalConnectorPeer(configuration, cancellation: cancellation)
+                plan.peer = configuration.peer
+            } catch {
+                return makeUnresolvedPeerReport(
+                    configuration: configuration, capturedAt: capturedAt, plan: plan,
+                    error: error, stopReason: cancellation.reason
+                )
+            }
+        }
+
         switch plan.launchKind {
         case .internalLoLaControl, .internalLoLaControlUdp:
             return try runLoLaControlSession(
@@ -39,24 +60,27 @@ public enum ExternalConnectorSessionRunner {
                 capturedAt: capturedAt,
                 plan: plan,
                 diagnosticLoLaMedia: diagnosticLoLaMedia,
-                loLaControlReady: loLaControlReady
+                loLaControlReady: loLaControlReady,
+                cancellation: cancellation
             )
         case .internalUltraGridMvtp:
-            return runUltraGridMvtpSession(configuration: configuration, capturedAt: capturedAt, plan: plan)
+            return runUltraGridMvtpSession(
+                configuration: configuration,
+                capturedAt: capturedAt,
+                plan: plan,
+                cancellation: cancellation.makeChild()
+            )
         case .internalJackTripAudio:
             return runJackTripAudioSession(
                 configuration: configuration,
                 capturedAt: capturedAt,
                 plan: plan,
-                processRunner: processRunner
+                processRunner: processRunner,
+                cancellation: cancellation.makeChild()
             )
         case .externalProcess:
-            return runExternalProcessSession(
-                configuration: configuration,
-                capturedAt: capturedAt,
-                plan: plan,
-                processRunner: processRunner
-            )
+            // Only stored reports name this launch kind; no plan builder makes it.
+            throw ExternalConnectorSessionError.unsupportedRuntimeMode("external-process-launch")
         }
     }
 
@@ -102,12 +126,25 @@ private func runLoLaControlSession(
         capturedAt: String,
         plan: ExternalConnectorLaunchPlan,
         diagnosticLoLaMedia: LoLaCompatibilityMediaSessionReport?,
-        loLaControlReady: (@Sendable () -> Void)?
+        loLaControlReady: (@Sendable () -> Void)?,
+        cancellation: LoLaSessionCancellation
     ) throws -> ExternalConnectorSessionReport {
  var attempt = try runLoLaControlExchangeAttempt(
 configuration: configuration,
-onReceiveReady: loLaControlReady
+onReceiveReady: loLaControlReady,
+cancellation: cancellation
 )
+if attempt.isStopped {
+return stoppedLoLaControlSessionReport(
+context: LoLaControlSessionReportContext(
+configuration: configuration,
+capturedAt: capturedAt,
+plan: plan,
+attempt: attempt
+),
+diagnosticLoLaMedia: diagnosticLoLaMedia
+)
+}
 if let runtimeError = attempt.runtimeError {
 let context = LoLaControlSessionReportContext(
 configuration: configuration,
@@ -143,6 +180,8 @@ runtimeError: runtimeError
 // Read before finish(), which records its own "session ended" cancellation.
 let stopReason = attempt.terminalSession?.cancellation.reason
 let cleanupRuntimeError = attempt.terminalSession?.finish(exchange: &attempt.exchange)
+// The control port is free only once the responder has closed its socket; a next session binds it.
+_ = retryResponderMonitor.loopRunning.wait(timeout: .now() + 1)
 let retryResponder = startedRetryResponder.map(retryResponderMonitor.annotate)
 let runtimeError = lolaCombinedRuntimeError([
 mediaRuntimeError,
@@ -188,8 +227,9 @@ return { () -> ExternalConnectorSessionReport in
     verdict: .fail,
     notes: appendLoLaControlNetworkPreflightNote(
             "LoLa control \(configuration.controlTransport.rawValue.uppercased()) was attempted, "
-                + "and the partial sent/received control exchange was recorded before failure. "
-                + "Source-level A/V media envelope evidence is still attached for diagnostics.",
+                + "and the partial sent/received control exchange was recorded before failure."
+                + (diagnosticLoLaMedia == nil
+                    ? "" : " Source-level A/V media envelope evidence is still attached for diagnostics."),
             configuration: configuration
         )
   )
@@ -202,6 +242,29 @@ return { () -> ExternalConnectorSessionReport in
   return ExternalConnectorSessionReport(input)
 }()
 }
+/// The operator stopped the session before the peer and this side had agreed: no failure, and no media.
+private func stoppedLoLaControlSessionReport(
+    context: LoLaControlSessionReportContext,
+    diagnosticLoLaMedia: LoLaCompatibilityMediaSessionReport?
+) -> ExternalConnectorSessionReport {
+    let configuration = context.configuration
+    var input = ExternalConnectorSessionReportInput(
+        id: "external-connector-lola-\(configuration.role.rawValue)-control-stopped",
+        capturedAt: context.capturedAt,
+        connector: configuration.connector,
+        role: configuration.role,
+        dryRun: false,
+        plan: context.plan,
+        verdict: .partial,
+        notes: "The session was stopped before the LoLa control handshake completed; the partial exchange "
+            + "is recorded and no media was started."
+    )
+    input.lolaControl = context.attempt.exchange
+    input.lolaMedia = diagnosticLoLaMedia
+    input.outcome = .from(runtimeError: nil, stopReason: externalConnectorOperatorStopReason)
+    return ExternalConnectorSessionReport(input)
+}
+
 private func successfulLoLaControlSessionReport(
     context: LoLaControlSessionReportContext,
     retryResponder: LoLaControlRetryResponderReport?,
@@ -241,11 +304,15 @@ return { () -> ExternalConnectorSessionReport in
 private func runUltraGridMvtpSession(
         configuration: ExternalConnectorSessionConfiguration,
         capturedAt: String,
-        plan: ExternalConnectorLaunchPlan
+        plan: ExternalConnectorLaunchPlan,
+        cancellation: LoLaSessionCancellation
     ) -> ExternalConnectorSessionReport {
         let ultraGridMedia: UltraGridCompatibilityMediaReport
         do {
-            ultraGridMedia = try UltraGridCompatibilityRunner.run(configuration: configuration)
+            ultraGridMedia = try UltraGridCompatibilityRunner.run(
+                configuration: configuration,
+                cancellation: cancellation
+            )
         } catch {
             return { () -> ExternalConnectorSessionReport in
   var input = ExternalConnectorSessionReportInput(
@@ -264,6 +331,7 @@ private func runUltraGridMvtpSession(
   input.lolaControl = nil
   input.ultraGridMedia = nil
   input.runtimeError = String(describing: error)
+  input.outcome = .from(runtimeError: input.runtimeError, stopReason: nil)
   return ExternalConnectorSessionReport(input)
 }()
         }
@@ -285,6 +353,7 @@ private func runUltraGridMvtpSession(
   input.lolaControl = nil
   input.ultraGridMedia = ultraGridMedia
   input.runtimeError = ultraGridMedia.runtimeError
+  input.outcome = .from(runtimeError: input.runtimeError, stopReason: cancellation.reason)
   return ExternalConnectorSessionReport(input)
 }()
     }
@@ -297,10 +366,11 @@ private func runJackTripAudioSession(
         configuration: ExternalConnectorSessionConfiguration,
         capturedAt: String,
         plan: ExternalConnectorLaunchPlan,
-        processRunner: any ExternalConnectorProcessRunning
+        processRunner: any ExternalConnectorProcessRunning,
+        cancellation: LoLaSessionCancellation
     ) -> ExternalConnectorSessionReport {
         let jackTripMedia: JackTripCompatibilityMediaReport
-        if let identityError = jackTripAuxiliaryVideoIdentityError(plan) {
+        if let identityError = jackTripAuxiliaryVideoIdentityError(plan, cancellation: cancellation) {
             return failedJackTripAudioSessionReport(
                 configuration: configuration,
                 capturedAt: capturedAt,
@@ -312,16 +382,25 @@ private func runJackTripAudioSession(
         // Auxiliary (video) processes and native audio overlap in time; both are joined before reporting.
         let auxiliaryBox = ExternalAuxiliaryProcessResultBox()
         let auxiliaryGroup = DispatchGroup()
+        let auxiliaryCancellation = cancellation.makeChild()
         auxiliaryGroup.enter()
         DispatchQueue.global().async {
             auxiliaryBox.results = runExternalAuxiliaryProcessGroup(
                 plan: plan,
                 durationSeconds: configuration.durationSeconds,
-                processRunner: processRunner
+                processRunner: processRunner,
+                cancellation: auxiliaryCancellation
             )
             auxiliaryGroup.leave()
         }
-        let nativeResult = Result { try JackTripCompatibilityRunner.run(configuration: configuration) }
+        // A stop, or the peer's stop packet, ends the video together with the audio.
+        let nativeResult = Result {
+            try JackTripCompatibilityRunner.run(configuration: configuration, cancellation: cancellation)
+        }
+        // Without audio the session is over; the picture must not run on until its planned end.
+        if case .failure = nativeResult {
+            auxiliaryCancellation.cancel(reason: "the audio of the session failed")
+        }
         auxiliaryGroup.wait()
         let auxiliaryProcesses = auxiliaryBox.results
         do {
@@ -349,7 +428,8 @@ let context = JackTripSessionReportContext(
 configuration: configuration,
 capturedAt: capturedAt,
 plan: plan,
-auxiliaryProcesses: auxiliaryProcesses
+auxiliaryProcesses: auxiliaryProcesses,
+stopReason: cancellation.reason
 )
 return successfulJackTripAudioSessionReport(
 context: context,
@@ -359,9 +439,16 @@ runtimeError: runtimeError
 }
 
 // A Python `uv` earlier on PATH must fail the run before the audio session starts, not after it.
-private func jackTripAuxiliaryVideoIdentityError(_ plan: ExternalConnectorLaunchPlan) -> String? {
+private func jackTripAuxiliaryVideoIdentityError(
+    _ plan: ExternalConnectorLaunchPlan,
+    cancellation: LoLaSessionCancellation
+) -> String? {
     for auxiliary in plan.auxiliaryProcesses {
-        let probe = runExternalConnectorExecutableProbe(executable: auxiliary.executable, arguments: ["-h"])
+        let probe = runExternalConnectorExecutableProbe(
+            executable: auxiliary.executable, arguments: ["-h"], cancellation: cancellation
+        )
+        // A probe that the stop cut short says nothing about the executable; nothing is launched any more.
+        guard !cancellation.isCancelled else { return nil }
         let identity = detectedExternalConnectorExecutableIdentity(probe)
         if identity != .ultraGrid {
             let detected = probe.terminatedAfterDuration
@@ -397,6 +484,7 @@ private func failedJackTripAudioSessionReport(
   input.lolaControl = nil
   input.jackTripMedia = nil
   input.runtimeError = runtimeError
+  input.outcome = .from(runtimeError: runtimeError, stopReason: nil)
   return ExternalConnectorSessionReport(input)
 }()
 }
@@ -406,6 +494,7 @@ let configuration: ExternalConnectorSessionConfiguration
 let capturedAt: String
 let plan: ExternalConnectorLaunchPlan
 let auxiliaryProcesses: [ExternalConnectorProcessResult]
+let stopReason: String?
 }
 
 private func successfulJackTripAudioSessionReport(
@@ -431,6 +520,7 @@ return { () -> ExternalConnectorSessionReport in
   input.lolaControl = nil
   input.jackTripMedia = jackTripMedia
   input.runtimeError = runtimeError.isEmpty ? nil : runtimeError
+  input.outcome = .from(runtimeError: input.runtimeError, stopReason: context.stopReason)
   return ExternalConnectorSessionReport(input)
 }()
 }

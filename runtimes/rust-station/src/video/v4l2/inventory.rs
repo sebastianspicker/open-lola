@@ -80,7 +80,7 @@ pub(super) fn inventory() -> V4l2Result<Vec<V4l2DeviceInfo>> {
             paths.push(entry.path());
         }
     }
-    paths.sort();
+    super::sort_video_nodes(&mut paths);
     let mut devices = Vec::new();
     let mut budget = EnumerationBudget::new();
     for path in paths {

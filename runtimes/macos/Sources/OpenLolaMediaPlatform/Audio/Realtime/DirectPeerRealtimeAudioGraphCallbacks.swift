@@ -74,7 +74,7 @@ func throwDirectPeerAudioStatusIfNeeded(_ status: OSStatus, _ operation: String)
     }
 }
 
-func nanosecondsFromHostTime(_ hostTime: UInt64, numerator: UInt64, denominator: UInt64) -> UInt64? {
+package func nanosecondsFromHostTime(_ hostTime: UInt64, numerator: UInt64, denominator: UInt64) -> UInt64? {
     precondition(denominator > 0, "mach timebase denominator must be positive")
     let product = hostTime.multipliedFullWidth(by: numerator)
     if product.high == 0 { return product.low / denominator }

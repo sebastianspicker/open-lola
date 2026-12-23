@@ -52,18 +52,21 @@ cargo run -p rusty-lola -- listen --local-ip 192.0.2.20 \
   --video-device /dev/video0 --pixel-format YUYV \
   --width 640 --height 480 --fps 30 --bpp 24 --bayer 0 \
   --continuous --duration 10
-cargo run -p rusty-lola -- status 192.0.2.20 --local-ip 192.0.2.10
+cargo run -p rusty-lola -- status 192.0.2.20
 cargo run -p rusty-lola -- connect 192.0.2.20 --local-ip 192.0.2.10 \
   --bind-ip 192.0.2.10 --continuous --duration 10
 ```
 
-The listener's settings file must already exist and set the peer address
-(`network.remote_ip`). Values apply in this order: defaults, settings file,
-JSON/`.ssn` profile, command flags. The Linux default geometry may not suit
+The listener's settings file must already exist and, without `--remote-ip`, set
+the peer address (`network.remote_ip`). Values apply in this order: defaults,
+settings file, JSON/`.ssn` profile, command flags. The Linux default geometry may not suit
 your camera, so check the inventory and select a mode it supports exactly. A
 native format failure does not fall back to diagnostic media.
 
-`status` only shows that the peer acknowledged a status request. Connecting,
+`status` picks its local address from the route to the peer (`--local-ip`
+overrides it), takes `--control-dialect` like `connect`, and repeats the request
+every 500 ms until `--timeout`. It only shows that the peer acknowledged a status
+request. Connecting,
 sending, receiving, local preview, and a valid report each need checking
 separately. `selftest` exchanges audio and video over localhost UDP on
 OS-assigned ports; it does not exercise hardware or a reference peer.
@@ -76,8 +79,8 @@ Python took its flags before the command. Rust operator flags go after
 | Former command or option | Rust replacement or retirement |
 |---|---|
 | `python -m linux_connector.lola_connector.cli` | `rusty-lola`; no importable Python runtime remains. |
-| `status <remote_ip>` | `status <peer>`; `--local-ip`, `--sid`, `--timeout` kept. Rust defaults to SID 1 and a 1-second timeout; Python used 0 and 2 seconds. |
-| `connect <remote_ip>`, `listen` | Same command names; set the listener's peer through `network.remote_ip` in its settings file. |
+| `status <remote_ip>` | `status <peer>`; `--local-ip` (default: from the route to the peer), `--sid`, `--timeout` kept. Rust defaults to SID 1 and a 1-second timeout; Python used 0 and 2 seconds. |
+| `connect <remote_ip>`, `listen` | Same command names; name the listener's peer with `listen --remote-ip` or `network.remote_ip` in its settings file. |
 | `selftest --duration` | Same command; limited to 0.01–60 seconds. |
 | `selftest --port-offset` | Retired; ephemeral ports keep concurrent tests apart. |
 | `--local-ip`, `connect --sid` | Same flags, after the Rust subcommand; `--bind-ip` sets the socket binding separately. |
@@ -91,10 +94,10 @@ Python took its flags before the command. Rust operator flags go after
 | `--video-capture-cmd`, `--video-display-cmd` | Retired; use `--camera-backend v4l2`, `--video-device`, `--pixel-format`, and the station's own preview. Headless runs do not start a display process. |
 | `--max-frame-bytes` | Retired; the protocol has a fixed 16 MiB reassembly limit and a bounded fragment count. |
 | `--audio-interval-scale` | Retired; native PCM periods and the audio scheduler set the timing. |
-| `--test-media` | Use `--audio-backend diagnostic --camera-backend diagnostic`; `--test-signal-mode send/receive/both` selects the station's test signal. |
+| `--test-media` | Use `--audio-backend diagnostic --camera-backend diagnostic`; `--test-signal-mode send` or `both` replaces the outgoing media with the station's test signal; `receive` changes nothing. |
 | `--tone-frequency`, `--tone-amplitude` | Retired; the station's test signal is a fixed 689/750 Hz sequence at −12 dBFS. |
 | `--wait-for-remote-test-signal` | Retired; use receive-only streams in a bounded session and read the RX counters. |
-| `--request-remote-audio-signal` | The default control extras send the test-signal request; `--no-extras` turns extras off. The native UI keeps its stream and test-signal controls. |
+| `--request-remote-audio-signal` | `--extras` sends the test-signal request; it is off by default. The native UI keeps its stream and test-signal controls. |
 | `lola_packet_decoder.py <capture>` | `rusty-lola decode-pcap <capture>`: reads bounded PCAP/PCAPNG files and prints JSON summaries of fragments, preludes, endpoints and completeness, without Scapy. |
 
 Nothing replaces the retired media subprocess options: there is no shell

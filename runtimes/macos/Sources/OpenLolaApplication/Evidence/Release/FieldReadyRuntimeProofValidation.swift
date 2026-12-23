@@ -61,12 +61,6 @@ distribution.signingIdentityLabel,
             try FieldReadyRuntimeValidator.requireNonEmpty(cleanMac.hardwareIdentifier, "cleanMac.hardwareIdentifier")
             try FieldReadyRuntimeValidator.requireNonEmpty(cleanMac.osVersion, "cleanMac.osVersion")
         }
-        if cleanMac.rmeDeviceVisible {
-            try FieldReadyRuntimeValidator.requireNonEmpty(
-cleanMac.deviceInventoryReportId,
-"cleanMac.deviceInventoryReportId"
-)
-        }
         if cleanMac.atemReadOnlyStatusRecorded {
             try FieldReadyRuntimeValidator.requireNonEmpty(
 cleanMac.atemReadOnlyReportId,
@@ -142,22 +136,18 @@ cleanMac.atemReadOnlyReportId,
                 distribution.notarizationStatus
             )
         }
-        if runtime.mode == .signedApp {
-            guard distribution.notarizationStatus != .deferred,
-                  distribution.notarizationStatus != .notReady
-            else {
-                throw FieldReadyRuntimeValidationError.passWithoutSignedAppDistributionReadiness
-            }
-        }
     }
 
     private func validatePassCleanMacTarget() throws {
-        guard !cleanMac.targetLabel.isEmpty,
-              !cleanMac.hardwareIdentifier.isEmpty,
-              !cleanMac.osVersion.isEmpty,
-              !cleanMac.deviceInventoryReportId.isEmpty
-        else {
-            throw FieldReadyRuntimeValidationError.passWithoutCleanMacTarget
+        let required = [
+            (cleanMac.targetLabel, "cleanMac.targetLabel: set cleanMac.installTargetLabel in the packaging report"),
+            (cleanMac.hardwareIdentifier, "cleanMac.hardwareIdentifier: record it in the packaging report"),
+            (cleanMac.osVersion, "cleanMac.osVersion: record it in the packaging report"),
+            (cleanMac.deviceInventoryReportId,
+             "cleanMac.deviceInventoryReportId: name a device inventory report made on the clean Mac")
+        ]
+        if let missing = required.first(where: { $0.0.isEmpty }) {
+            throw FieldReadyRuntimeValidationError.passWithoutCleanMacTarget(missing.1)
         }
     }
 

@@ -3,7 +3,7 @@ import OpenLolaSessionDomain
 import OpenLolaEvidenceModels
 import OpenLolaTransport
 import OpenLolaMediaPlatform
-// Supplies the Core Audio helper calls used to configure and observe a loopback run.
+// Builds loopback run reports and parses the loopback command options.
 import CoreAudio
 import Darwin
 import Foundation
@@ -12,6 +12,7 @@ struct AudioLoopbackIOProcResult {
     let callback: EndpointCallbackMetrics
     let handoff: RealtimeAudioHandoffMetrics
     let cleanup: AudioLoopbackRunCleanupResult
+    let deviceMode: AudioLoopbackDeviceMode
 }
 
 struct AudioLoopbackRunReportDraft {
@@ -41,7 +42,8 @@ func makeRunReport(
         runtime: .init(
             callback: draft.ioProcResult?.callback,
             handoff: draft.ioProcResult?.handoff,
-            cleanup: draft.ioProcResult?.cleanup
+            cleanup: draft.ioProcResult?.cleanup,
+            deviceMode: draft.ioProcResult?.deviceMode
         ),
         outcome: .init(verdict: .partial, notes: draft.notes)
     )
@@ -64,7 +66,7 @@ func audioLoopbackCompletionNotes(
 }
 
 func audioLoopbackStatus(from error: Error) -> OSStatus? {
-    if let error = error as? AudioLoopbackRunError,
+    if let error = error as? CoreAudioPropertyAccessError,
        case .coreAudioStatus(let status, _) = error {
         return status
     }
@@ -131,7 +133,7 @@ func parseBool(_ value: String, argument: String) throws -> Bool {
 
 func parseAudioLoopbackSampleFormat(_ value: String?) throws -> UdpPcmSampleFormat {
     guard let value else {
-        return .int16LittleEndian
+        return .float32LittleEndian
     }
     switch value.lowercased() {
     case "int16", "int16-le", "int16littleendian":
@@ -174,7 +176,14 @@ func parseAudioLoopbackChannelMap(
             actual: channelMap.count
         )
     }
+    try requireUniqueAudioLoopbackChannels(channelMap, argument: argument, value: value)
     return channelMap
+}
+
+func requireUniqueAudioLoopbackChannels(_ channelMap: [Int], argument: String, value: String) throws {
+    guard Set(channelMap).count == channelMap.count else {
+        throw AudioLoopbackRunConfigurationError.invalidChannelMap(argument: argument, value: value)
+    }
 }
 
 func parseLatencyProfile(_ value: String?, framesPerBuffer: Int) throws -> LatencyProfile {
@@ -197,23 +206,6 @@ func parseRxBufferProfile(_ value: String?) throws -> RxBufferProfile? {
     return profile
 }
 
-func supportsSampleRate(_ device: CoreAudioDeviceInventory, _ sampleRateHertz: Int) -> Bool {
-    guard !device.availableSampleRateRanges.isEmpty else {
-        return false
-    }
-    return device.availableSampleRateRanges.contains { range in
-        Double(sampleRateHertz) >= range.minimum && Double(sampleRateHertz) <= range.maximum
-    }
-}
-
-func supportsFrameSize(_ device: CoreAudioDeviceInventory, _ framesPerBuffer: Int) -> Bool {
-    guard let range = device.bufferFrameSizeRange else {
-        return false
-    }
-    return Double(framesPerBuffer) >= range.minimum
-        && Double(framesPerBuffer) <= range.maximum
-}
-
 func channelMapFits(_ channelMap: [Int], available: Int) -> Bool {
     !channelMap.isEmpty && channelMap.allSatisfy { channel in
         channel >= 0 && channel < available
@@ -222,66 +214,6 @@ func channelMapFits(_ channelMap: [Int], available: Int) -> Bool {
 
 func isAudioLoopbackRmeMadiDevice(_ device: CoreAudioDeviceInventory) -> Bool {
     isCoreAudioRmeMadiDevice(device)
-}
-
-func percentile(_ sortedValues: [Double], _ percentile: Double) -> Double {
-    guard !sortedValues.isEmpty else {
-        return 0
-    }
-    let clamped = min(max(percentile, 0), 1)
-    let index = Int((Double(sortedValues.count - 1) * clamped).rounded())
-    return sortedValues[index]
-}
-
-// Core Audio HAL property access decision, checked 2026-05-22:
-// this package targets macOS 14, while AudioHardwareObject property helpers are
-// macOS 15+. Keep the public AudioObjectGet/SetPropertyData C HAL calls behind
-// typed local helpers until the deployment target can move to macOS 15+.
-// Scalar reads use the shared `doubleProperty` / `uint32Property` from OpenLolaMediaPlatform.
-func setDoubleProperty(
-    _ objectID: AudioObjectID,
-    _ selector: AudioObjectPropertySelector,
-    _ scope: AudioObjectPropertyScope,
-    _ value: Double
-) throws {
-    var address = AudioObjectPropertyAddress(
-        mSelector: selector,
-        mScope: scope,
-        mElement: kAudioObjectPropertyElementMain
-    )
-    var mutableValue = value
-    let status = AudioObjectSetPropertyData(
-        objectID,
-        &address,
-        0,
-        nil,
-        UInt32(MemoryLayout<Double>.size),
-        &mutableValue
-    )
-    try throwLoopbackIfNeeded(status, "set Core Audio double property")
-}
-
-func setUInt32Property(
-    _ objectID: AudioObjectID,
-    _ selector: AudioObjectPropertySelector,
-    _ scope: AudioObjectPropertyScope,
-    _ value: UInt32
-) throws {
-    var address = AudioObjectPropertyAddress(
-        mSelector: selector,
-        mScope: scope,
-        mElement: kAudioObjectPropertyElementMain
-    )
-    var mutableValue = value
-    let status = AudioObjectSetPropertyData(
-        objectID,
-        &address,
-        0,
-        nil,
-        UInt32(MemoryLayout<UInt32>.size),
-        &mutableValue
-    )
-    try throwLoopbackIfNeeded(status, "set Core Audio UInt32 property")
 }
 
 func throwLoopbackIfNeeded(_ status: OSStatus, _ operation: String) throws {

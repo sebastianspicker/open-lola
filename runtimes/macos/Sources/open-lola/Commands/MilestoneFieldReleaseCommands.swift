@@ -70,13 +70,31 @@ private func runRecordingSessionCommand(_ args: [String]) throws {
         configuration: configuration,
         integratedBaseline: baseline
     )
+    // The take is on disk by now, so say where before anything about the report can fail.
+    print("artifact-root: \(report.manifest.rootDirectory)")
+    printRecordingTake(report, configuration: configuration)
     try writeValidatedReport(report, to: configuration.reportPath)
     print("recording session report written: \(configuration.reportPath)")
-    print("artifact-root: \(report.manifest.rootDirectory)")
     print("artifacts: \(report.manifest.entries.count)")
     print("dropped-chunks: \(report.writerPressure.droppedChunkCount)")
     print("gap-markers: \(report.writerPressure.gapMarkerCount)")
     printVerdict(report.verdict)
+}
+
+/// Says where the take is, how long it is and everything that ended or shortened it.
+private func printRecordingTake(_ report: RecordingSessionArtifactReport, configuration: RecordingSessionRunConfiguration) {
+    if report.manifest.rootDirectory != configuration.outputDirectory {
+        print("note: the take is in the folder above; \(configuration.outputDirectory) was left as it is")
+    }
+    print("duration-seconds: \(report.durationSeconds) (requested \(configuration.durationSeconds))")
+    print("audio: \(report.audioArtifact.state.rawValue)")
+    for blocker in report.audioArtifact.blockers {
+        print("audio-note: \(blocker)")
+    }
+    print("video: \(report.videoArtifact.state.rawValue)")
+    for blocker in report.videoArtifact.blockers {
+        print("video-note: \(blocker)")
+    }
 }
 
 private func runPackagingFieldCommand(_ args: [String]) throws {
@@ -119,6 +137,7 @@ private func runFieldRuntimeProofCommand(_ args: [String]) throws {
     print("field-ready runtime proof written: \(configuration.outputPath)")
     print("integrated-report: \(inputs.integratedReport.id)")
     print("packaging-report: \(packagingReport.id)")
+    print("not-checked: CLI authority and a clean-Mac device inventory report; no command supplies them yet")
     printVerdict(report.verdict)
 }
 
@@ -155,6 +174,7 @@ private func runFieldReadinessCommand(_ args: [String]) throws {
     print("integrated-report: \(result.integratedReportId)")
     print("app-report: \(result.appReportPath)")
     print("recording-report: \(result.recordingReportPath)")
+    print("recording-output: \(result.recordingOutputDirectory)")
     print("packaging-report: \(result.packagingReportPath)")
     print("field-runtime-proof: \(result.proofReportPath)")
     printVerdict(result.verdict)
@@ -178,6 +198,7 @@ private func runReleaseHardeningCommand(_ args: [String]) throws {
     print("release hardening report written: \(configuration.outputPath)")
     print("claims: \(report.claims.count)")
     print("remaining-partial-gates: \(report.remainingPartialGates.count)")
+    print("not-checked: docs verifier, public docs audit, shellcheck, Swift build and tests, release smoke")
     printVerdict(report.verdict)
 }
 

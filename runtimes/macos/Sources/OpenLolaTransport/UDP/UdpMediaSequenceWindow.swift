@@ -1,91 +1,209 @@
-// Detects duplicate media sequence numbers in a fixed 256-entry bitmap window so the receive path never allocates.
+// Counts loss, late, duplicate and reordered datagrams per fragment in a fixed window of sequence numbers.
+import OpenLolaSessionDomain
 
-/// Remembers which of the 256 sequence numbers ending at the highest one seen have arrived.
-/// Bit `sequence % 256` stands for `sequence` while it lies inside the window; numbers older than the window
-/// cannot be classified and count as new (the transport still counts them as late).
-package struct UdpMediaRecentSequences {
-    static let capacity: UInt64 = 256
-    private var word0: UInt64 = 0
-    private var word1: UInt64 = 0
-    private var word2: UInt64 = 0
-    private var word3: UInt64 = 0
-    private var highest: UInt64 = 0
-    private var hasHighest = false
+/// Where a datagram sits inside its sequence. Payloads without fragments are fragment 0 of 1.
+struct UdpMediaFragmentPosition: Equatable {
+    var index: Int
+    var count: Int
 
-    package init() {}
+    static let whole = UdpMediaFragmentPosition(index: 0, count: 1)
 
-    /// Records `sequenceNumber`; returns false when it was already seen inside the window (a duplicate).
-    package mutating func insert(_ sequenceNumber: UInt64) -> Bool {
-        guard hasHighest else {
-            hasHighest = true
-            highest = sequenceNumber
-            setBit(sequenceNumber)
-            return true
-        }
-        let forward = sequenceNumber &- highest
-        if forward != 0, forward <= UInt64.max / 2 {
-            advance(to: sequenceNumber, by: forward)
-            return true
-        }
-        let backward = highest &- sequenceNumber
-        guard backward < Self.capacity else {
-            return true
-        }
-        guard !bit(sequenceNumber) else {
-            return false
-        }
-        setBit(sequenceNumber)
-        return true
+    init(index: Int, count: Int) {
+        self.index = index
+        self.count = count
     }
 
-    // Clears the slots that leave the window as the highest sequence number moves forward.
-    private mutating func advance(to sequenceNumber: UInt64, by forward: UInt64) {
-        if forward >= Self.capacity {
-            word0 = 0
-            word1 = 0
-            word2 = 0
-            word3 = 0
-        } else {
-            var cleared = highest
-            for _ in 0..<forward {
-                cleared &+= 1
-                clearBit(cleared)
+    /// Index and count come from the network, so a count the payload itself cannot hold is ignored.
+    init(_ payload: UdpMediaDecodedPayload) {
+        switch payload {
+        case .audioPcmV2(let audio):
+            // Every fragment carries at least one channel.
+            self.init(
+                index: Int(audio.header.fragmentIndex),
+                count: Int(audio.header.fragmentCount),
+                limit: Int(audio.header.totalChannelCount)
+            )
+        case .videoFragment(let video):
+            // Every fragment carries at least one byte.
+            self.init(index: video.fragmentIndex, count: video.fragmentCount, limit: video.framePayloadByteCount)
+        default:
+            self = .whole
+        }
+    }
+
+    private init(index: Int, count: Int, limit: Int) {
+        self = index >= 0 && index < count && count <= limit
+            ? UdpMediaFragmentPosition(index: index, count: count)
+            : .whole
+    }
+}
+
+/// What one datagram, or the closing of open sequences, adds to the counters.
+struct UdpMediaReceiveCounts: Equatable {
+    var lost = 0
+    var late = 0
+    var reordered = 0
+    var duplicate = 0
+    /// True for the first datagram that arrives of its sequence; jitter is measured on these only.
+    var isFirstOfSequence = false
+}
+
+/// Receive state of one stream: the last `windowLength` sequence numbers and which fragment indices of each
+/// have arrived. A sequence is open until it is complete; its missing fragments count as lost when it leaves
+/// the window or the run ends. A sequence that was skipped entirely is counted lost at once.
+final class UdpMediaStreamReceiveWindow {
+    static let windowLength: UInt64 = 64
+    /// Indices above this are counted by number only, without duplicate detection.
+    static let maximumTrackedFragments = 16_384
+
+    private struct Slot {
+        var sequence: UInt64 = 0
+        var fragmentCount = 1
+        var received = 0
+        var highestIndex = 0
+        var isOccupied = false
+        /// Already counted as lost, or older than the first datagram of the stream; anything arriving is late.
+        var isClosed = false
+    }
+
+    private var slots = [Slot](repeating: Slot(), count: Int(windowLength))
+    private var bits = [UInt64](repeating: 0, count: Int(windowLength))
+    private var wordsPerSlot = 1
+    private var newest: UInt64?
+    private var lastFragmentCount = 1
+
+    func record(sequence: UInt64, fragment: UdpMediaFragmentPosition) -> UdpMediaReceiveCounts {
+        reserveBits(for: fragment.count)
+        var counts = UdpMediaReceiveCounts()
+        guard let newest else {
+            self.newest = sequence
+            lastFragmentCount = fragment.count
+            open(sequence, fragmentCount: fragment.count, closed: false)
+            store(fragment.index, sequence: sequence, into: &counts)
+            return counts
+        }
+        let forward = sequence &- newest
+        if forward != 0, forward <= UInt64.max / 2 {
+            advance(from: newest, to: sequence, fragmentCount: fragment.count, into: &counts)
+            store(fragment.index, sequence: sequence, into: &counts)
+            return counts
+        }
+        recordBehind(sequence, newest: newest, fragment: fragment, into: &counts)
+        return counts
+    }
+
+    /// Ends a run: missing fragments of open sequences are lost. The newest sequence may still be arriving.
+    func closeOpenSequences() -> Int {
+        var lost = 0
+        for index in slots.indices where slots[index].isOccupied && slots[index].sequence != newest {
+            lost = saturatingOpenLolaCounterSum(lost, missingFragments(slots[index]))
+            slots[index].isClosed = true
+        }
+        return lost
+    }
+
+    private func advance(
+        from previous: UInt64,
+        to sequence: UInt64,
+        fragmentCount: Int,
+        into counts: inout UdpMediaReceiveCounts
+    ) {
+        let skipped = sequence &- previous &- 1
+        if skipped > 0 {
+            let product = Int(min(skipped, UInt64(Int.max))).multipliedReportingOverflow(by: lastFragmentCount)
+            counts.lost = saturatingOpenLolaCounterSum(counts.lost, product.overflow ? Int.max : product.partialValue)
+            var missing = sequence &- min(skipped, Self.windowLength - 1)
+            while missing != sequence {
+                let left = open(missing, fragmentCount: lastFragmentCount, closed: true)
+                counts.lost = saturatingOpenLolaCounterSum(counts.lost, left)
+                missing &+= 1
             }
         }
-        highest = sequenceNumber
-        setBit(sequenceNumber)
+        newest = sequence
+        lastFragmentCount = fragmentCount
+        let left = open(sequence, fragmentCount: fragmentCount, closed: false)
+        counts.lost = saturatingOpenLolaCounterSum(counts.lost, left)
     }
 
-    private func bit(_ sequenceNumber: UInt64) -> Bool {
-        let slot = sequenceNumber % Self.capacity
-        return word(slot / 64) & (1 << (slot % 64)) != 0
-    }
-
-    private mutating func setBit(_ sequenceNumber: UInt64) {
-        let slot = sequenceNumber % Self.capacity
-        update(slot / 64) { $0 | (1 << (slot % 64)) }
-    }
-
-    private mutating func clearBit(_ sequenceNumber: UInt64) {
-        let slot = sequenceNumber % Self.capacity
-        update(slot / 64) { $0 & ~(1 << (slot % 64)) }
-    }
-
-    private func word(_ index: UInt64) -> UInt64 {
-        switch index {
-        case 0: word0
-        case 1: word1
-        case 2: word2
-        default: word3
+    private func recordBehind(
+        _ sequence: UInt64,
+        newest: UInt64,
+        fragment: UdpMediaFragmentPosition,
+        into counts: inout UdpMediaReceiveCounts
+    ) {
+        guard newest &- sequence < Self.windowLength else {
+            // Outside the window a duplicate cannot be told from a first arrival.
+            counts.late = 1
+            counts.reordered = 1
+            return
         }
+        let slot = slots[slotIndex(sequence)]
+        if !slot.isOccupied || slot.sequence != sequence {
+            open(sequence, fragmentCount: fragment.count, closed: true)
+        }
+        store(fragment.index, sequence: sequence, into: &counts)
     }
 
-    private mutating func update(_ index: UInt64, _ transform: (UInt64) -> UInt64) {
-        switch index {
-        case 0: word0 = transform(word0)
-        case 1: word1 = transform(word1)
-        case 2: word2 = transform(word2)
-        default: word3 = transform(word3)
+    private func store(_ fragmentIndex: Int, sequence: UInt64, into counts: inout UdpMediaReceiveCounts) {
+        let index = slotIndex(sequence)
+        let isTracked = fragmentIndex < wordsPerSlot * 64
+        let word = index * wordsPerSlot + (isTracked ? fragmentIndex / 64 : 0)
+        let mask: UInt64 = 1 << (fragmentIndex % 64)
+        if isTracked, bits[word] & mask != 0 {
+            counts.duplicate = 1
+            // A repeated single datagram is also behind the sequence its stream expects next.
+            counts.late = slots[index].fragmentCount == 1 ? 1 : 0
+            return
         }
+        if isTracked {
+            bits[word] |= mask
+        }
+        counts.isFirstOfSequence = slots[index].received == 0
+        slots[index].received += 1
+        if slots[index].isClosed {
+            counts.late = 1
+            counts.reordered = 1
+        } else if sequence != newest || fragmentIndex < slots[index].highestIndex {
+            counts.reordered = 1
+        }
+        slots[index].highestIndex = max(slots[index].highestIndex, fragmentIndex)
+    }
+
+    /// Returns the fragments still missing from the sequence that leaves the window to make room.
+    @discardableResult
+    private func open(_ sequence: UInt64, fragmentCount: Int, closed: Bool) -> Int {
+        let index = slotIndex(sequence)
+        let left = slots[index].isOccupied ? missingFragments(slots[index]) : 0
+        slots[index] = Slot(sequence: sequence, fragmentCount: fragmentCount, isOccupied: true, isClosed: closed)
+        var word = index * wordsPerSlot
+        while word < (index + 1) * wordsPerSlot {
+            bits[word] = 0
+            word += 1
+        }
+        return left
+    }
+
+    private func missingFragments(_ slot: Slot) -> Int {
+        slot.isClosed ? 0 : max(0, slot.fragmentCount - slot.received)
+    }
+
+    private func slotIndex(_ sequence: UInt64) -> Int {
+        Int(sequence % Self.windowLength)
+    }
+
+    // Grows the bitmap only when a stream shows more fragments per sequence than before.
+    private func reserveBits(for fragmentCount: Int) {
+        let needed = (min(fragmentCount, Self.maximumTrackedFragments) + 63) / 64
+        guard needed > wordsPerSlot else {
+            return
+        }
+        var grown = [UInt64](repeating: 0, count: needed * Int(Self.windowLength))
+        for slot in slots.indices {
+            for word in 0..<wordsPerSlot {
+                grown[slot * needed + word] = bits[slot * wordsPerSlot + word]
+            }
+        }
+        bits = grown
+        wordsPerSlot = needed
     }
 }

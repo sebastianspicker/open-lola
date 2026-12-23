@@ -99,6 +99,7 @@ public enum PerformanceAuditValidationError: Error, Equatable, Sendable,
     case unorderedPacketAge(String)
     case passWithoutMeasuredRun
     case passWithoutPhysicalRig
+    case passWithoutMeasuredVideoFrameAge
     case passWithoutRequiredHotPath(PerformanceHotPathSurface)
     case passWithRealtimeViolation(surface: PerformanceHotPathSurface, field: String)
     case passWithDynamicConfiguration(PerformanceHotPathSurface)
@@ -114,6 +115,7 @@ public enum PerformanceAuditValidationError: Error, Equatable, Sendable,
     case passWithoutAccelerationOption(PerformanceAccelerationOption)
     case passWithoutRawBaseline(PerformanceAccelerationOption)
     case passWithoutSettingsTier(PerformanceSettingsTier)
+    case passWithoutSessionProfile(SessionLatencyProfile)
     case passWithoutProfilePhysicalEvidence(PerformanceSettingsTier)
     case passWithCounterWarning(String)
     case passWithAppleSiliconPolicyViolation(String)
@@ -256,13 +258,13 @@ public struct PerformanceAuditCounters: Codable, Equatable, Sendable {
  public var callbackDuration: PerformanceCounterSummary
  public var packetizationDuration: PerformanceCounterSummary
     public var depacketizationDuration: PerformanceCounterSummary
-    public var videoFrameAge: UdpPcmPacketAgeMetrics
+    public var videoFrameAge: UdpPcmPacketAgeMetrics?
     public var ringOccupancyBlocks: Int
     public var ringDropCount: Int
     public var queueDepthPackets: Int
     public var videoQueueDepthFrames: Int
     public var audioDropCount: Int
-    public var allocationWarningCount: Int
+    public var allocationWarningCount: Int?
     public var memoryBandwidthMegabytesPerSecond: Double
 
 }
@@ -312,13 +314,13 @@ public struct PerformanceProfileReportReference: Codable, Equatable, Sendable {
 public struct VideoTransportPerformanceCounters: Codable, Equatable, Sendable {
     public var packetizationDuration: PerformanceCounterSummary
     public var reassemblyDuration: PerformanceCounterSummary
-    public var frameAge: UdpPcmPacketAgeMetrics
+    public var frameAge: UdpPcmPacketAgeMetrics?
     public var queueDepthFrames: Int
 
     public init(
         packetizationDuration: PerformanceCounterSummary,
         reassemblyDuration: PerformanceCounterSummary,
-        frameAge: UdpPcmPacketAgeMetrics,
+        frameAge: UdpPcmPacketAgeMetrics?,
         queueDepthFrames: Int
     ) {
         self.packetizationDuration = packetizationDuration

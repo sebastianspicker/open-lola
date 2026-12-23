@@ -5,8 +5,8 @@ use crate::net::{
     TransportError, Udp,
 };
 use crate::protocol::{
-    build_control_datagram, build_osc15_control_datagram, unescape_txt_field,
-    MediaSettings as ProtocolMediaSettings, MESG_CHAT, MESG_REJECT,
+    build_control_datagram, build_osc15_control_datagram, MediaSettings as ProtocolMediaSettings,
+    MESG_CHAT, MESG_REJECT,
 };
 use crate::station::bounded::push_bounded;
 use crate::station::sync::lock_unpoison;
@@ -186,31 +186,32 @@ pub(super) fn send_control_datagram_or_drop(
     encoded: &[u8],
     peer: SocketAddr,
 ) -> Result<bool, SessionError> {
+    Ok(send_control_datagram_or_fault(socket, encoded, peer)?.is_none())
+}
+
+/// Like `send_control_datagram_or_drop`; `Some` is the fault that dropped it.
+pub(super) fn send_control_datagram_or_fault(
+    socket: &Udp,
+    encoded: &[u8],
+    peer: SocketAddr,
+) -> Result<Option<SessionError>, SessionError> {
     match socket
         .send_to(encoded, peer)
         .map_err(TransportError::from_io)
     {
-        Ok(sent) if sent == encoded.len() => Ok(true),
+        Ok(sent) if sent == encoded.len() => Ok(None),
         Ok(_) => Err(SessionError::Transport(
             "partial control datagram send".into(),
         )),
-        Err(TransportError::WouldBlock | TransportError::Transient(_)) => Ok(false),
+        Err(error @ (TransportError::WouldBlock | TransportError::Transient(_))) => {
+            Ok(Some(SessionError::Transport(error.to_string())))
+        }
         Err(error) => Err(SessionError::Transport(error.to_string())),
     }
 }
 
 pub(super) fn protocol_media_settings(settings: &StationSettings) -> ProtocolMediaSettings {
-    ProtocolMediaSettings {
-        sample_rate: settings.audio.sample_rate,
-        bits_per_sample: u32::from(settings.audio.bits_per_sample),
-        channels: u32::from(settings.audio.channels),
-        fps: settings.video.fps,
-        bits_per_pixel: settings.video.bpp,
-        width: settings.video.width,
-        height: settings.video.height,
-        compression: u32::from(settings.video.compression),
-        bayer: settings.video.bayer,
-    }
+    settings.protocol_media()
 }
 
 pub(super) fn verify_quickconn_ack_audio(
@@ -362,6 +363,8 @@ pub(super) fn recv_control_until<T>(
                         | std::io::ErrorKind::TimedOut
                         | std::io::ErrorKind::Interrupted
                 ) => {}
+            // Windows reports a datagram larger than the buffer as an error.
+            Err(error) if cfg!(windows) && error.raw_os_error() == Some(10040) => {}
             Err(error) => return Err(SessionError::Transport(error.to_string())),
         }
     }
@@ -469,7 +472,10 @@ pub(super) fn apply_stream_control(
         "/MESG_SWITCH_OFF_BB" => result.bounce_back = Some(false),
         "/MESG_CHAT" => {
             if let Some(text) = message.fields.get("TXT") {
-                push_bounded(&mut result.chat_messages, unescape_txt_field(text));
+                push_bounded(&mut result.chat_messages, text.clone());
+                if let Some(control) = runtime_control {
+                    control.push_received_chat(text);
+                }
             }
         }
         "/MESG_SEND_AUDIO_SIGNAL" => result.audio_signal_active = Some(true),
@@ -562,10 +568,16 @@ mod chat_tests {
 
     #[test]
     fn incoming_chat_text_is_unescaped() {
-        let message = crate::protocol::Mesg {
-            name: "/MESG_CHAT".into(),
-            fields: [("TXT".to_string(), "hi%3A there%3B 100%25".to_string())].into(),
-        };
+        let datagram = build_control_datagram(
+            MESG_CHAT,
+            "127.0.0.1",
+            "127.0.0.1",
+            1,
+            None,
+            "hi: there; 100%",
+        )
+        .unwrap();
+        let message = crate::protocol::decode_mesg(datagram).unwrap();
         let mut result = SessionResult::default();
         assert!(!apply_stream_control(&message, &mut result, None));
         assert_eq!(result.chat_messages, vec!["hi: there; 100%".to_string()]);

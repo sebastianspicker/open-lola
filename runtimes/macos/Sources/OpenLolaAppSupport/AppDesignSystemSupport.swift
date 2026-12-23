@@ -112,7 +112,6 @@ struct DesignPanel<Content: View>: View {
     let title: String
     let systemImage: String
     var elevated: Bool = false
-    var minHeight: CGFloat? = nil
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -124,7 +123,7 @@ struct DesignPanel<Content: View>: View {
         }
         .font(.appBody)
         .padding(AppSpacing.m)
-        .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(
             elevated ? AppDesignSystem.elevatedBackground : AppDesignSystem.panelBackground,
             in: RoundedRectangle(cornerRadius: AppDesignSystem.panelCornerRadius, style: .continuous)

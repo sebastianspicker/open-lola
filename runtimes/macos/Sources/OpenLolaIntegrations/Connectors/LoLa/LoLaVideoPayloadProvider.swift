@@ -48,6 +48,11 @@ public enum LoLaVideoPayloadProvider {
                 )
             }
             _ = try rawFrameByteCount(configuration)
+            guard configuration.lolaVideoPayload == .generated || configuration.videoBitsPerPixel == 8 else {
+                throw ExternalConnectorSessionError.unsupportedRuntimeMode(
+                    "lola-raw8-camera-requires-video-bpp-8"
+                )
+            }
         case .avFoundationMjpeg:
             guard configuration.videoCompression == 1 else {
                 throw ExternalConnectorSessionError.unsupportedRuntimeMode(
@@ -108,10 +113,8 @@ public enum LoLaVideoPayloadProvider {
                 frameCount: frameCount
             )
         case .avFoundationJpegXS:
-            payloads = try LoLaAVFoundationJpegXSPayloadProvider.capturePayloads(
-                configuration: configuration,
-                frameCount: frameCount
-            )
+            // validateConfiguration has refused it above.
+            throw LoLaVideoPayloadError.captureUnavailable
         }
         try payloads.forEach { try validatePayload($0, configuration: configuration) }
         return payloads
@@ -134,14 +137,16 @@ public enum LoLaVideoPayloadProvider {
             bitsPerPixel: configuration.videoBitsPerPixel,
             maxByteCount: LoLaCompatibilityMediaCodec.maxSerializedMediaByteCount
         )
-        var payload = Data(count: fullFrameBytes)
-        payload.withUnsafeMutableBytes { rawBuffer in
-            guard let bytes = rawBuffer.bindMemory(to: UInt8.self).baseAddress else {
-                return
-            }
-            for offset in 0..<fullFrameBytes {
-                bytes[offset] = UInt8((offset + sequenceNumber) & 0xff)
-            }
+        return rampPayload(byteCount: fullFrameBytes, start: sequenceNumber)
+    }
+
+    /// Bytes that count up from `start` and wrap at 256. Copied period by period: one by one, a build
+    /// without optimisation needs longer for a picture than the picture is shown.
+    static func rampPayload(byteCount: Int, start: Int) -> Data {
+        let period = Data((0..<256).map { UInt8(truncatingIfNeeded: $0 &+ start) })
+        var payload = Data(capacity: byteCount)
+        while payload.count < byteCount {
+            payload.append(period.prefix(byteCount - payload.count))
         }
         return payload
     }
@@ -264,7 +269,6 @@ private func drawDiagnosticFrameTicksMono8(
 private enum LoLaAVFoundationPayloadFormat {
     case raw8
     case mjpeg
-    case jpegXS
 }
 
 private func captureLoLaAVFoundationProviderPayloads(
@@ -308,12 +312,6 @@ private func makeLoLaAVFoundationPayloadCollector(
             expectedHeight: configuration.videoHeight,
             targetFrameCount: frameCount
         )
-    case .jpegXS:
-        LoLaAVFoundationJpegXSCollector(
-            expectedWidth: configuration.videoWidth,
-            expectedHeight: configuration.videoHeight,
-            targetFrameCount: frameCount
-        )
     }
 }
 #endif
@@ -342,20 +340,6 @@ public enum LoLaAVFoundationMjpegPayloadProvider {
             configuration: configuration,
             frameCount: frameCount,
             format: .mjpeg
-        )
-    }
-}
-
-/// Captures AVFoundation frames and emits LoLa JPEG XS payloads through the configured encoder.
-public enum LoLaAVFoundationJpegXSPayloadProvider {
-    public static func capturePayloads(
-        configuration: ExternalConnectorSessionConfiguration,
-        frameCount: Int
-    ) throws -> [Data] {
-        try captureLoLaAVFoundationProviderPayloads(
-            configuration: configuration,
-            frameCount: frameCount,
-            format: .jpegXS
         )
     }
 }

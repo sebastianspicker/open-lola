@@ -70,6 +70,7 @@ public enum E2EBenchmarkValidationError: Error, Equatable, Sendable,
     case passWithLeakedCallbacks(Int)
     case passWithoutMethodologyReference(String)
     case passRequiresMeasuredField(String)
+    case passContradiction(PassContradiction)
 }
 
 /// Captures hardware and endpoint identity required to validate, interpret, and reproduce an end-to-end benchmark result.
@@ -113,11 +114,13 @@ public struct E2EBenchmarkAudioMetrics: Codable, Equatable, Sendable {
     public var oneWayLatencyMicroseconds: Double
     public var roundTripLatencyMicroseconds: Double
     public var jitter: UdpPcmPacketAgeMetrics
-    public var underruns: Int
+    /// Nil when the latency report did not count underruns.
+    public var underruns: Int?
     public var overruns: Int
     public var configuredChannelCount: Int
     public var hiddenBufferGrowthDetected: Bool?
-    public var audioP99DeltaFromBaselineMicroseconds: Double
+    /// Nil when the integrated A/V report has no callback times.
+    public var audioP99DeltaFromBaselineMicroseconds: Double?
 }
 
 /// Stores video capture, encode, render, and drop metrics; provenance belongs to the enclosing run.
@@ -126,7 +129,7 @@ public struct E2EBenchmarkVideoMetrics: Codable, Equatable, Sendable {
     public var width: Int
     public var height: Int
     public var frameRate: Double
-    public var captureLatency: UdpPcmPacketAgeMetrics
+    public var captureLatency: UdpPcmPacketAgeMetrics?
     public var encodePacketizationLatency: PerformanceCounterSummary
     public var receiveRenderLatency: UdpPcmPacketAgeMetrics?
     public var droppedFrames: Int
@@ -152,7 +155,7 @@ public struct E2EBenchmarkResourceMetrics: Codable, Equatable, Sendable {
     public var cpuP99Percent: Double
     public var gpuP99Percent: Double?
     public var residentMemoryMegabytes: Double
-    public var hotPathAllocationWarnings: Int
+    public var hotPathAllocationWarnings: Int?
 }
 
 /// Records one profile's evidence provenance, media metrics, resources, verdict, and notes.
@@ -230,6 +233,18 @@ public struct E2EBenchmarkThresholds: Codable, Equatable, Sendable {
     public var audioP99DeltaFromBaselineToleranceMicroseconds: Double
     public var audioUnderrunMaxCount: Int
     public var droppedFrameMaxCount: Int
+}
+
+extension E2EBenchmarkThresholds {
+    /// The limits the runner writes; a PASS report may set stricter ones, never looser.
+    static let budget = E2EBenchmarkThresholds(
+        methodologyDocument: "docs/benchmark-methodology.md",
+        packetLossMaxPercent: 0,
+        cpuP99MaxPercent: 80,
+        audioP99DeltaFromBaselineToleranceMicroseconds: 50,
+        audioUnderrunMaxCount: 0,
+        droppedFrameMaxCount: 0
+    )
 }
 
 /// Captures report contents required to validate, interpret, and reproduce an end-to-end benchmark result.

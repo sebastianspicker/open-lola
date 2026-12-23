@@ -21,7 +21,8 @@ extension DirectPeerRealtimeAudioCallbackState {
         let sourceChannels = Int(sourceBuffer.mNumberChannels)
         guard sourceChannels > 0 else { return .invalidSourceChannelCount }
         if inputChannelMapIsIdentity, sourceChannels == configuration.channelCount {
-            guard Int(sourceBuffer.mDataByteSize) >= configuration.payloadByteCount else {
+            // Any other size means another sample format or block length than the payload has.
+            guard Int(sourceBuffer.mDataByteSize) == configuration.payloadByteCount else {
                 return .inputBufferTooSmall
             }
             memcpy(inputScratch, source, configuration.payloadByteCount)

@@ -171,16 +171,14 @@ extension HardwareValidationReport {
     }
 
     private func validatePassHardwareIdentity() throws {
-        let rmeTokens = hardwareIdentityTokens(hardware.rmeInterfaceModel)
-        guard rmeTokens.contains("rme"),
-              rmeTokens.contains("madi") || rmeTokens.contains("madiface") else {
+        guard PlaceholderDetection.namesRmeMadi(hardware.rmeInterfaceModel) else {
             throw HardwareValidationValidationError.passWithoutRmeMadiIdentity
         }
 
-        let videoTokens = hardwareIdentityTokens(
-            [hardware.blackmagicModel, hardware.atemModel].joined(separator: " ")
+        let videoTokens = PlaceholderDetection.words(
+            in: [hardware.blackmagicModel, hardware.atemModel].joined(separator: " ")
         )
-        let atemTokens = hardwareIdentityTokens(hardware.atemModel)
+        let atemTokens = PlaceholderDetection.words(in: hardware.atemModel)
         let hasBlackmagicTarget = ["blackmagic", "decklink", "ultrastudio"].contains { videoTokens.contains($0) }
         guard hasBlackmagicTarget, atemTokens.contains("atem") else {
             throw HardwareValidationValidationError.passWithoutBlackmagicAtemIdentity
@@ -241,13 +239,6 @@ extension HardwareValidationReport {
             ("hardware.firmwareSnapshotArtifact", hardware.firmwareSnapshotArtifact)
         )
     }
-}
-
-private func hardwareIdentityTokens(_ value: String) -> Set<String> {
-    Set(value
-        .lowercased()
-        .split { !$0.isLetter && !$0.isNumber }
-        .map(String.init))
 }
 
 private func requiredHardwareValidationRoutes() -> [UdpPcmRouteKind] {

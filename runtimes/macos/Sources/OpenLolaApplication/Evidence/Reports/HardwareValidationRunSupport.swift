@@ -28,7 +28,7 @@ func hardwareValidationReport(
             lightingGate: inputs.lightingGate
     )
     let fieldRun = hardwareValidationFieldRunEvidence(
-            configuration: configuration,
+            field: HardwareValidationFieldRun(configuration: configuration, report: inputs.fieldRunReport),
             routes: routes,
             integratedProfile: inputs.integratedProfile,
             inputArtifactNames: inputArtifactNames
@@ -43,10 +43,12 @@ func hardwareValidationReport(
         verdict: hardwareValidationVerdict(
             evidence: evidence,
             integratedProfile: inputs.integratedProfile,
-            durationSeconds: configuration.durationSeconds
+            durationSeconds: fieldRun.durationSeconds
         ),
         notes: "M13 aggregate hardware-validation report. PASS still depends " +
-            "on every subordinate report carrying measured physical evidence."
+            "on every subordinate report carrying measured physical evidence. Routes are not measured: " +
+            "they are described by the reference-rig report, there is no UDP route report, and " +
+            "hardware-validation-run cannot take one."
     )
     return HardwareValidationReport(
         HardwareValidationReport.Input(
@@ -57,24 +59,62 @@ func hardwareValidationReport(
     )
 }
 
+/// What a field run counts for. Only a validated, measured report of a physical two-peer rig counts.
+struct HardwareValidationFieldRun {
+    var reportId: String
+    var durationSeconds: Double
+    var verdict: MeasurementVerdict
+    var physical: Bool
+    var reportWasRead: Bool
+    var note: String
+
+    init(configuration: HardwareValidationRunConfiguration, report: E2EBenchmarkReport?) {
+        guard let report else {
+            reportId = configuration.fieldRunReportId
+            durationSeconds = 0
+            verdict = .partial
+            physical = false
+            reportWasRead = false
+            note = "No field-run report was read for this plain ID, so the field run stays open. "
+                + "Pass the path of the measured end-to-end benchmark report of the run to --field-run-report."
+            return
+        }
+        let qualifies = report.runMode == .measured && report.evidenceKind == .physicalTwoPeerRig
+        let longEnough = report.durationSeconds >= HardwareValidationReport.minimumPassDurationSeconds
+        reportId = report.id
+        durationSeconds = qualifies ? report.durationSeconds : 0
+        if report.verdict == .fail {
+            verdict = .fail
+        } else {
+            verdict = qualifies && longEnough && report.verdict == .pass ? .pass : .partial
+        }
+        physical = qualifies
+        reportWasRead = true
+        note = qualifies
+            ? "Field-run report \(report.id): \(report.durationSeconds) s, verdict \(report.verdict.rawValue)."
+            : "Field-run report \(report.id) is synthetic or not from a physical two-peer rig, "
+                + "so it cannot make the field run pass."
+    }
+}
+
 func hardwareValidationFieldRunEvidence(
-    configuration: HardwareValidationRunConfiguration,
+    field: HardwareValidationFieldRun,
     routes: [HardwareValidationRouteEvidence],
     integratedProfile: IntegratedProfileReport,
     inputArtifactNames: [String]
 ) -> HardwareValidationFieldRunEvidence {
     HardwareValidationFieldRunEvidence(
-        reportId: configuration.fieldRunReportId,
-        durationSeconds: configuration.durationSeconds,
+        reportId: field.reportId,
+        durationSeconds: field.durationSeconds,
         routeLabels: routes.map(\.label),
-        fieldEvidenceSeparated: true,
+        fieldEvidenceSeparated: field.physical,
         fastestProfileWithinAcceptedLatency: integratedProfile.verdict == .pass,
         syntheticEvidenceUsedForPass: false,
-        machineReadableVerdict: true,
+        machineReadableVerdict: field.reportWasRead,
         operatorNotes: "Aggregate generated from \(inputArtifactNames[0]), " +
 "\(inputArtifactNames[1]), \(inputArtifactNames[2]), " +
 "\(inputArtifactNames[3]), \(inputArtifactNames[4]), " +
-"and \(inputArtifactNames[5])."
+"and \(inputArtifactNames[5]). \(field.note)"
     )
 }
 
@@ -145,9 +185,10 @@ report: ReferenceRigReport
         dscpClassification: profile.dscp.classification,
         venueConstraints: profile.vlanState
     )
+    // A route is measured only by a UDP route report; the rig report describes it.
     let outcome = HardwareValidationRouteEvidence.Outcome(
-        measured: report.verdict == .pass,
-        verdict: report.verdict
+        measured: false,
+        verdict: report.verdict == .fail ? .fail : .partial
     )
     return HardwareValidationRouteEvidence(
         HardwareValidationRouteEvidence.Input(
@@ -202,8 +243,7 @@ struct HardwareValidationEvidenceContext {
     var atemControl: AtemReadOnlyControlReport
     var lightingGate: LightingFixtureGateReport
     var integratedProfile: IntegratedProfileReport
-    var fieldRun: String
-    var durationSeconds: Double
+    var fieldRun: HardwareValidationFieldRun
 }
 
 func evidenceRows(_ context: HardwareValidationEvidenceContext) -> [HardwareValidationEvidence] {
@@ -244,13 +284,14 @@ func evidenceRows(_ context: HardwareValidationEvidenceContext) -> [HardwareVali
             context.integratedProfile.verdict,
             context.integratedProfile.runMode == .measured && context.integratedProfile.verdict == .pass
         ),
-        evidence(
-            .fieldRun,
-            context.fieldRun,
-            context.durationSeconds >= HardwareValidationReport.minimumPassDurationSeconds ? .pass : .partial,
-            context.durationSeconds >= HardwareValidationReport.minimumPassDurationSeconds
-        )
+        fieldRunEvidenceRow(context.fieldRun)
     ]
+}
+
+private func fieldRunEvidenceRow(_ field: HardwareValidationFieldRun) -> HardwareValidationEvidence {
+    var row = evidence(.fieldRun, field.reportId, field.verdict, field.physical)
+    row.notes = field.note
+    return row
 }
 
 func evidence(

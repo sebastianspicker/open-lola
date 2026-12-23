@@ -4,30 +4,43 @@ import OpenLolaEvidenceModels
 import OpenLolaTransport
 import OpenLolaMediaPlatform
 // Implements AudioLoopbackIOProc audio-path behavior, isolating device and sample handling from higher-level routing.
-import COpenLolaAtomics
 import CoreAudio
 import Darwin
 import Foundation
 
+/// One logical channel: which device buffers it is read from and written to, and how.
+private struct AudioLoopbackRoute {
+    var inputBuffer: Int
+    var inputChannels: Int
+    var outputBuffer: Int
+    var outputChannels: Int
+    var plan: DirectPeerAudioChannelCopyPlan
+}
+
+/// State of the one IOProc. Everything the callback reads is built before the device starts.
 final class AudioLoopbackIOProcState {
     private static let maximumRecordedCallbackIntervals = 100_000
     private static let microsecondsPerSecond = 1_000_000.0
+    private static let bytesPerSample = MemoryLayout<Float>.size
 
     private let intervalStorage: UnsafeMutablePointer<Double>
     private let intervals: UnsafeMutableBufferPointer<Double>
+    private var routes = UnsafeMutableBufferPointer<AudioLoopbackRoute>(start: nil, count: 0)
+    private var inputBufferCount = 0
+    private var outputBufferCount = 0
+    private let inputChannelMap: [Int]
+    private let outputChannelMap: [Int]
     private let timebaseNumerator: UInt64
     private let timebaseDenominator: UInt64
     private let expectedIntervalMicroseconds: Double
     private var lastHostTimeNanoseconds: UInt64 = 0
     private var intervalCount = 0
     private var missedDeadlines = 0
-    private var underruns = 0
-    private var overruns = 0
+    private var callbackCount = 0
+    private var failedCopies = 0
     private var droppedIntervalSamples = 0
     private var hostTimeConversionFailures = 0
     private var stopped = false
-    private var nextFrame = OpenLolaAtomicUInt64()
-    private var handoff: RealtimeAudioPacketHandoff
     private let framesPerBuffer: Int
 
     init(configuration: AudioLoopbackRunConfiguration) throws {
@@ -39,6 +52,8 @@ final class AudioLoopbackIOProcState {
             Double(configuration.framesPerBuffer) / Double(configuration.sampleRateHertz)
         ) * Self.microsecondsPerSecond
         self.framesPerBuffer = configuration.framesPerBuffer
+        self.inputChannelMap = configuration.inputChannelMap
+        self.outputChannelMap = configuration.outputChannelMap
         let expectedCallbackProduct = configuration.durationSeconds.multipliedReportingOverflow(
             by: configuration.sampleRateHertz
         )
@@ -55,40 +70,138 @@ final class AudioLoopbackIOProcState {
         }
         self.intervalStorage = rawIntervals.assumingMemoryBound(to: Double.self)
         self.intervals = UnsafeMutableBufferPointer(start: intervalStorage, count: intervalCapacity)
-        self.handoff = try RealtimeAudioPacketHandoff(
-            configuration: try audioLoopbackRealtimeConfiguration(for: configuration)
-        )
-        open_lola_atomic_u64_init(&nextFrame, 0)
     }
 
     deinit {
         free(UnsafeMutableRawPointer(intervalStorage))
+        routes.deallocate()
     }
 
-    func record(hostTime: UInt64, input: UnsafePointer<AudioBufferList>) {
-        guard let hostTimeNanoseconds = audioLoopbackHostTimeNanoseconds(
-            hostTime: hostTime,
-            timebaseNumerator: timebaseNumerator,
-            timebaseDenominator: timebaseDenominator
-        ) else {
-            hostTimeConversionFailures += 1
-            return
+    /// Computes the copy plan for the buffers the device really has. Call once, before the IOProc exists.
+    func prepare(inputChannelsPerBuffer: [Int], outputChannelsPerBuffer: [Int]) throws {
+        let planned = try zip(inputChannelMap, outputChannelMap).map { inputChannel, outputChannel in
+            try route(
+                from: Self.location(of: inputChannel, in: inputChannelsPerBuffer, direction: "input"),
+                to: Self.location(of: outputChannel, in: outputChannelsPerBuffer, direction: "output")
+            )
         }
-        let startFrame = open_lola_atomic_u64_fetch_add(&nextFrame, UInt64(framesPerBuffer))
-        let captureResult = handoff.captureAudioBufferListCallback(
-            startFrame: startFrame,
-            hostTimeNanoseconds: hostTimeNanoseconds,
-            input: input
-        )
-        if captureResult == .droppedFull {
-            overruns += 1
-        }
-        let renderResult = handoff.renderCallback()
-        if case .silence = renderResult {
-            underruns += 1
-        }
+        routes.deallocate()
+        routes = .allocate(capacity: planned.count)
+        _ = routes.initialize(from: planned)
+        inputBufferCount = inputChannelsPerBuffer.count
+        outputBufferCount = outputChannelsPerBuffer.count
+    }
 
-        recordInterval(hostTimeNanoseconds: hostTimeNanoseconds)
+    private static func location(
+        of channel: Int,
+        in channelsPerBuffer: [Int],
+        direction: String
+    ) throws -> (buffer: Int, channel: Int, channels: Int) {
+        var first = 0
+        for (buffer, channels) in channelsPerBuffer.enumerated() where channels > 0 {
+            if channel >= first, channel < first + channels {
+                return (buffer, channel - first, channels)
+            }
+            first += channels
+        }
+        throw AudioLoopbackRunError.channelNotOnDevice("\(direction) channel \(channel) of \(first)")
+    }
+
+    private func route(
+        from input: (buffer: Int, channel: Int, channels: Int),
+        to output: (buffer: Int, channel: Int, channels: Int)
+    ) throws -> AudioLoopbackRoute {
+        let request = DirectPeerAudioChannelCopyPlanRequest(
+            source: .init(
+                channel: input.channel,
+                channelCount: input.channels,
+                byteCount: framesPerBuffer * input.channels * Self.bytesPerSample
+            ),
+            destination: .init(
+                channel: output.channel,
+                channelCount: output.channels,
+                byteCount: framesPerBuffer * output.channels * Self.bytesPerSample
+            ),
+            bytesPerSample: Self.bytesPerSample,
+            frameCount: framesPerBuffer
+        )
+        guard case .valid(let plan) = audioChannelCopyPlan(request: request) else {
+            throw AudioLoopbackRunError.channelNotOnDevice("no copy plan for \(framesPerBuffer) frames")
+        }
+        return AudioLoopbackRoute(
+            inputBuffer: input.buffer,
+            inputChannels: input.channels,
+            outputBuffer: output.buffer,
+            outputChannels: output.channels,
+            plan: plan
+        )
+    }
+
+    /// The whole callback: time it, then copy the mapped channels. Unmapped outputs stay silent.
+    func process(
+        hostTime: UInt64,
+        input: UnsafePointer<AudioBufferList>,
+        output: UnsafeMutablePointer<AudioBufferList>
+    ) -> Bool {
+        if let hostTimeNanoseconds = nanosecondsFromHostTime(
+            hostTime,
+            numerator: timebaseNumerator,
+            denominator: timebaseDenominator
+        ) {
+            recordInterval(hostTimeNanoseconds: hostTimeNanoseconds)
+        } else {
+            hostTimeConversionFailures += 1
+        }
+        callbackCount += 1
+        let copied = copyMappedChannels(
+            input: UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input)),
+            output: UnsafeMutableAudioBufferListPointer(output)
+        )
+        if !copied {
+            failedCopies += 1
+        }
+        return copied
+    }
+
+    private func copyMappedChannels(
+        input: UnsafeMutableAudioBufferListPointer,
+        output: UnsafeMutableAudioBufferListPointer
+    ) -> Bool {
+        for index in 0..<output.count {
+            if let data = output[index].mData {
+                memset(data, 0, Int(output[index].mDataByteSize))
+            }
+        }
+        guard !routes.isEmpty, input.count == inputBufferCount, output.count == outputBufferCount else {
+            return false
+        }
+        // Every buffer is checked before the first byte is copied, so a failed callback is silent as a whole.
+        for index in 0..<routes.count {
+            guard matches(input[routes[index].inputBuffer], channels: routes[index].inputChannels),
+                  matches(output[routes[index].outputBuffer], channels: routes[index].outputChannels) else {
+                return false
+            }
+        }
+        for index in 0..<routes.count {
+            guard let source = input[routes[index].inputBuffer].mData,
+                  let destination = output[routes[index].outputBuffer].mData else {
+                return false
+            }
+            copyAudioChannelBytes(
+                source: UnsafeRawPointer(source),
+                destination: destination,
+                plan: routes[index].plan,
+                bytesPerSample: Self.bytesPerSample,
+                frameCount: framesPerBuffer
+            )
+        }
+        return true
+    }
+
+    private func matches(_ buffer: AudioBuffer, channels: Int) -> Bool {
+        buffer.mData != nil
+            && Int(buffer.mNumberChannels) == channels
+            && Int(buffer.mDataByteSize) == framesPerBuffer * channels * Self.bytesPerSample
     }
 
     private func recordInterval(hostTimeNanoseconds: UInt64) {
@@ -115,54 +228,54 @@ final class AudioLoopbackIOProcState {
         }
     }
 
+    /// An underrun is a callback that could only play silence; an overrun is a gap, in which input was lost.
     func callbackMetrics() -> EndpointCallbackMetrics {
         precondition(stopped, "AudioLoopbackIOProcState metrics must be read after AudioDeviceStop")
         var values = Array(intervals.prefix(intervalCount))
         values.sort()
-        return EndpointCallbackMetrics(latency: .init(p50Microseconds: percentile(values, 0.50), p95Microseconds: percentile(values, 0.95), p99Microseconds: percentile(values, 0.99), maxMicroseconds: values.last ?? 0), events: .init(missedDeadlines: missedDeadlines, underruns: underruns, overruns: overruns), sampling: .init(recordedIntervalSamples: intervalCount, droppedIntervalSamples: droppedIntervalSamples, hostTimeConversionFailures: hostTimeConversionFailures))
+        return EndpointCallbackMetrics(
+            latency: .init(
+                p50Microseconds: percentile(values, 0.50, rank: .roundedIndex),
+                p95Microseconds: percentile(values, 0.95, rank: .roundedIndex),
+                p99Microseconds: percentile(values, 0.99, rank: .roundedIndex),
+                maxMicroseconds: values.last ?? 0
+            ),
+            events: .init(missedDeadlines: missedDeadlines, underruns: failedCopies, overruns: missedDeadlines),
+            sampling: .init(
+                recordedIntervalSamples: intervalCount,
+                droppedIntervalSamples: droppedIntervalSamples,
+                hostTimeConversionFailures: hostTimeConversionFailures
+            )
+        )
     }
 
+    /// There is no network or ring in this run: blocks are callbacks, and every error is a failed copy.
     func handoffMetrics() -> RealtimeAudioHandoffMetrics {
         precondition(stopped, "AudioLoopbackIOProcState handoff metrics must be read after AudioDeviceStop")
-        var metrics = handoff.metrics
-        metrics.shutdownCompleted = true
-        return metrics
+        let copied = callbackCount - failedCopies
+        let direct = inputChannelMap == outputChannelMap
+        return RealtimeAudioHandoffMetrics(
+            counters: .init(
+                inputBlocks: copied, outputBlocks: callbackCount, networkSendBlocks: 0, networkReceiveBlocks: 0,
+                droppedInputBlocks: failedCopies, droppedNetworkBlocks: 0,
+                outputUnderrunBlocks: failedCopies, callbackOverrunBlocks: 0
+            ),
+            buffering: .init(
+                latePackets: 0, maximumBufferedBlocks: 0, ringCapacityBlocks: 0, fullCaptureRingBlocks: 0,
+                invalidInputBlocks: failedCopies, directInputBlocks: direct ? copied : 0,
+                remappedInputBlocks: direct ? 0 : copied, packetFragmentCount: 0
+            ),
+            observability: .init(
+                allocationWarnings: nil, maximumCaptureRingOccupancyBlocks: 0, maximumPlayoutQueueDepthBlocks: 0,
+                packetizationDuration: .empty, depacketizationDuration: .empty
+            ),
+            completion: .init(hiddenPlayoutGrowthDetected: false, shutdownCompleted: true)
+        )
     }
 
     func markStopped() {
         stopped = true
     }
-}
-
-func audioLoopbackHostTimeNanoseconds(
-    hostTime: UInt64,
-    timebaseNumerator: UInt64,
-    timebaseDenominator: UInt64
-) -> UInt64? {
-    guard timebaseDenominator > 0 else {
-        return nil
-    }
-    let (scaledHostTime, overflow) = hostTime.multipliedReportingOverflow(
-        by: timebaseNumerator
-    )
-    guard !overflow else {
-        return nil
-    }
-    return scaledHostTime / timebaseDenominator
-}
-
-func audioLoopbackRealtimeConfiguration(
-    for configuration: AudioLoopbackRunConfiguration
-) throws -> RealtimeAudioEngineConfiguration {
-    RealtimeAudioEngineConfiguration(
-            devices: .init(inputDeviceUID: configuration.inputUID, outputDeviceUID: configuration.outputUID),
-            format: .init(sampleRateHertz: configuration.sampleRateHertz, framesPerBuffer: configuration.framesPerBuffer, channelCount: configuration.channelCount, packetFormat: configuration.sampleFormat),
-            channelMaps: .init(input: configuration.inputChannelMap, output: configuration.outputChannelMap),
-            buffering: .init(playoutTargetFrames: configuration.framesPerBuffer, preallocatedBlockCount: configuration.preallocatedBlockCount, rxBufferPolicy: try configuration.rxBufferProfile.policy(
-    framesPerPacket: configuration.framesPerBuffer,
-    sampleRateHertz: configuration.sampleRateHertz
-    ))
-        )
 }
 
 // swiftlint:disable:next function_parameter_count
@@ -175,55 +288,13 @@ func audioLoopbackIOProc(
     _: UnsafePointer<AudioTimeStamp>,
     _ inClientData: UnsafeMutableRawPointer?
 ) -> OSStatus {
-    if let inClientData {
-        let state = Unmanaged<AudioLoopbackIOProcState>
-            .fromOpaque(inClientData)
-            .takeUnretainedValue()
-        state.record(hostTime: inNow.pointee.mHostTime, input: inInputData)
+    guard let inClientData else {
+        return noErr
     }
-    return copyInputToOutput(input: inInputData, output: outOutputData)
+    let state = Unmanaged<AudioLoopbackIOProcState>
+        .fromOpaque(inClientData)
+        .takeUnretainedValue()
+    return state.process(hostTime: inNow.pointee.mHostTime, input: inInputData, output: outOutputData)
         ? noErr
         : kAudioHardwareBadPropertySizeError
-}
-
-private func copyInputToOutput(
-    input: UnsafePointer<AudioBufferList>,
-    output: UnsafeMutablePointer<AudioBufferList>
-) -> Bool {
-    let inputBuffers = UnsafeMutableAudioBufferListPointer(
-        UnsafeMutablePointer(mutating: input)
-    )
-    let outputBuffers = UnsafeMutableAudioBufferListPointer(output)
-    guard inputBuffers.count == outputBuffers.count else {
-        zeroOutputBuffers(outputBuffers)
-        return false
-    }
-
-    for index in 0..<outputBuffers.count {
-        guard let inputData = inputBuffers[index].mData,
-              let outputData = outputBuffers[index].mData else {
-            if let outputData = outputBuffers[index].mData {
-                memset(outputData, 0, Int(outputBuffers[index].mDataByteSize))
-            }
-            continue
-        }
-        guard inputBuffers[index].mDataByteSize == outputBuffers[index].mDataByteSize else {
-            memset(outputData, 0, Int(outputBuffers[index].mDataByteSize))
-            return false
-        }
-        memcpy(
-            outputData,
-            inputData,
-            Int(outputBuffers[index].mDataByteSize)
-        )
-    }
-    return true
-}
-
-private func zeroOutputBuffers(_ outputBuffers: UnsafeMutableAudioBufferListPointer) {
-    for index in 0..<outputBuffers.count {
-        if let outputData = outputBuffers[index].mData {
-            memset(outputData, 0, Int(outputBuffers[index].mDataByteSize))
-        }
-    }
 }

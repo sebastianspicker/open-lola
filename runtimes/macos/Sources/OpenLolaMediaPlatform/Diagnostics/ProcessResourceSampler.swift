@@ -7,6 +7,7 @@ import Darwin
 #endif
 import Dispatch
 import Foundation
+import OpenLolaEvidenceModels
 
 /// One resource reading: CPU share over the preceding interval and resident memory at the sample time.
 public struct ProcessResourceSample: Equatable, Sendable {
@@ -171,20 +172,14 @@ public final class ProcessResourceSampler: @unchecked Sendable {
         }
         let sorted = cpuRing.prefix(ringCount).sorted()
         return ProcessResourceSummary(
-            cpuP50Percent: processResourcePercentile(sorted, 0.50),
-            cpuP99Percent: processResourcePercentile(sorted, 0.99),
+            cpuP50Percent: percentile(sorted, 0.50, rank: .nearestRank),
+            cpuP99Percent: percentile(sorted, 0.99, rank: .nearestRank),
             cpuMaxPercent: cpuMax,
             residentMemoryPeakBytes: memoryPeak,
             sampleCount: totalSamples,
             durationSeconds: Double(previousWallNanoseconds - startWallNanoseconds) / 1_000_000_000
         )
     }
-}
-
-// Nearest-rank percentile over an ascending, non-empty array.
-func processResourcePercentile(_ sorted: [Double], _ fraction: Double) -> Double {
-    let rank = Int((fraction * Double(sorted.count)).rounded(.up))
-    return sorted[min(max(rank, 1), sorted.count) - 1]
 }
 
 /// Total user plus system CPU time this process has used, in seconds.

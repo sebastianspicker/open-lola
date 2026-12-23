@@ -134,9 +134,14 @@ extension AppExecutionController {
     /// Runs the preflight process; Stop terminates it, and the supervisor launches only from its passing result.
     func runConnectionPreflight(arguments: [String], request: AppLaunchRequest, execute: Bool) throws {
         archiveCurrentEvidenceForNextRun()
+        replacedEarlierRun = true
         lastCommand = arguments
         startedAt = ISO8601DateFormatter().string(from: Date())
+        runCommand = nil
+        runStartedAt = nil
         lastExitCode = nil
+        lastRunEnding = nil
+        sessionTokenMayBeRestored = false
         lastRunWasDryRun = false
         resetValidationResult()
         lastError = nil
@@ -145,6 +150,8 @@ extension AppExecutionController {
         lastLatencyMetrics = nil
         lastCaptureReport = nil
         stopWasRequested = false
+        runStartDate = nil
+        elapsedSeconds = 0
         try prepareLogFiles()
         try AppConnectionPreflightChain.removeStaleReport(atPath: settings.connectionPreflightReportPath)
         let freshness = AppConnectionPreflightFreshness(
@@ -174,8 +181,9 @@ extension AppExecutionController {
         process = nil
         lastExitCode = Int(finished.terminationStatus)
         guard !stopWasRequested else {
-            status = "Stop requested."
+            status = "Run stopped."
             phase = .stopRequested
+            lastRunEnding = .stopped
             return
         }
         let decision = AppConnectionPreflightChain.decide(
@@ -193,6 +201,7 @@ extension AppExecutionController {
         case .blocked(let message):
             status = "Connection preflight did not pass."
             phase = .failedToStart
+            lastRunEnding = .failed
             finishReport()
             recordError(message)
         }
@@ -209,6 +218,7 @@ extension AppExecutionController {
         } catch {
             status = "Run failed to start."
             phase = .failedToStart
+            lastRunEnding = .failed
             finishReport()
             recordError(AppRunFailureMessage.describe(error))
         }

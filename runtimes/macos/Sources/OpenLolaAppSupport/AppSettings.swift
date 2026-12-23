@@ -12,6 +12,7 @@ final class AppSettings {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults; let app = AppShellStoredDefaults.self; let def = defaults
+        let unreadable = app.dropUnreadableStoredValues(defaults: def)
         let fldLoad = app.directPeerCommandFieldsLoad(defaults: def); let fld = fldLoad.fields; let ses = app.sessionMode(defaults: def).rawValue
         let ctl = app.controlMode(defaults: def).rawValue; let winLoad = app.windowsLoLaPeerFieldsLoad(defaults: def)
         let win = winLoad.fields
@@ -38,20 +39,19 @@ final class AppSettings {
         rxBufferProfile = fld.rxBufferProfile.rawValue; preview = fld.preview.rawValue
         (audioPreviewEnabled, videoPreviewEnabled, showSafeFrame) =
             (prv.audioPreviewEnabled, prv.videoPreviewEnabled, prv.showSafeFrame)
-        (monitorGain, videoScale) = (prv.monitorGain, prv.videoScale)
+        videoScale = prv.videoScale
         (operatorPlanArtifactPath, operatorSupervisorReportPath) = Self.opPaths(defaults)
         (operatorMacASSH, operatorMacBSSH) = Self.opHosts(defaults)
         (windowsLoLaLocalHost, windowsLoLaWindowsHost, windowsLoLaRole) =
             (win.localHost, win.windowsHost, win.role.rawValue)
-        windowsLoLaControlTransport = win.resolvedControlTransport.rawValue
         (windowsLoLaControlPort, windowsLoLaAudioPort, windowsLoLaVideoPort) =
             (Int(win.controlPort), Int(win.audioPort), Int(win.videoPort))
         (windowsLoLaMediaMode, windowsLoLaPayloadMode, windowsLoLaVideoWidth, windowsLoLaVideoHeight) =
             (win.mediaMode.rawValue, win.payloadMode.rawValue, win.videoWidth, win.videoHeight)
         (windowsLoLaVideoFrameRate, windowsLoLaVideoBitsPerPixel, windowsLoLaDuration, windowsLoLaOutputPath) =
             (win.videoFrameRate, win.videoBitsPerPixel, win.durationSeconds, win.outputPath)
-        (windowsLoLaSampleRate, windowsLoLaFrames, windowsLoLaChannelCount, windowsLoLaCompression) =
-            (win.sampleRateHertz, win.framesPerPacket, win.channelCount, win.compression)
+        (windowsLoLaSampleRate, windowsLoLaFrames, windowsLoLaChannelCount) =
+            (win.sampleRateHertz, win.framesPerPacket, win.channelCount)
         windowsLoLaBayer = win.bayer; (jackTripLocalHost, jackTripPeerHost, jackTripRole, jackTripAudioPort) =
             (jac.localHost, jac.peerHost, jac.role.rawValue, Int(jac.audioPort))
         windowsLoLaAudioDeviceMode = win.resolvedAudioDeviceMode.rawValue
@@ -62,7 +62,7 @@ final class AppSettings {
         ultraGridAudioPort = Int(ult.audioPort); ultraGridPeerAudioPort = Int(ult.peerAudioPort)
         ultraGridVideoPort = Int(ult.videoPort); ultraGridMediaMode = ult.mediaMode.rawValue
         ultraGridDuration = ult.durationSeconds; ultraGridOutputPathStorage = ult.outputPath
-        storedSettingsNotices = fldLoad.notices + winLoad.notices + jacLoad.notices + ultLoad.notices
+        storedSettingsNotices = unreadable + fldLoad.notices + winLoad.notices + jacLoad.notices + ultLoad.notices
     }
 
     var sessionMode: String { didSet { defaults.set(sessionMode, forKey: AppStorageKeys.sessionMode) } }
@@ -124,7 +124,6 @@ final class AppSettings {
         didSet { defaults.set(videoPreviewEnabled, forKey: AppStorageKeys.videoPreviewEnabled) }
     }
     var showSafeFrame: Bool { didSet { defaults.set(showSafeFrame, forKey: AppStorageKeys.showSafeFrame) } }
-    var monitorGain: Double { didSet { defaults.set(monitorGain, forKey: AppStorageKeys.monitorGain) } }
     var videoScale: Double { didSet { defaults.set(videoScale, forKey: AppStorageKeys.videoScale) } }
     var operatorPlanArtifactPath: String {
         didSet { defaults.set(operatorPlanArtifactPath, forKey: AppStorageKeys.operatorPlanArtifactPath) }
@@ -141,9 +140,6 @@ final class AppSettings {
         didSet { defaults.set(windowsLoLaWindowsHost, forKey: AppStorageKeys.windowsLoLaWindowsHost) }
     }
     var windowsLoLaRole: String { didSet { defaults.set(windowsLoLaRole, forKey: AppStorageKeys.windowsLoLaRole) } }
-    var windowsLoLaControlTransport: String {
-        didSet { defaults.set(windowsLoLaControlTransport, forKey: AppStorageKeys.windowsLoLaControlTransport) }
-    }
     var windowsLoLaControlPort: Int {
         didSet { defaults.set(windowsLoLaControlPort, forKey: AppStorageKeys.windowsLoLaControlPort) }
     }
@@ -185,9 +181,6 @@ final class AppSettings {
     }
     var windowsLoLaChannelCount: Int {
         didSet { defaults.set(windowsLoLaChannelCount, forKey: AppStorageKeys.windowsLoLaChannelCount) }
-    }
-    var windowsLoLaCompression: Int {
-        didSet { defaults.set(windowsLoLaCompression, forKey: AppStorageKeys.windowsLoLaCompression) }
     }
     var windowsLoLaBayer: Int {
         didSet { defaults.set(windowsLoLaBayer, forKey: AppStorageKeys.windowsLoLaBayer) }
@@ -276,6 +269,5 @@ struct AppPreviewDefaults {
     var audioPreviewEnabled: Bool
     var videoPreviewEnabled: Bool
     var showSafeFrame: Bool
-    var monitorGain: Double
     var videoScale: Double
 }

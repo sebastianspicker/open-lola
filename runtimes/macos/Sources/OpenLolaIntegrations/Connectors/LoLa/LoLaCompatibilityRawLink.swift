@@ -63,6 +63,12 @@ public extension LoLaRawLinkTransmitter {
     }
 }
 
+/// The time was over with fewer frames than expected; it carries those that did arrive.
+struct LoLaRawLinkReceiveTimeout: Error {
+    var frames: [Data]
+    var skipped: Int
+}
+
 /// Requires conformers to receive, transmit, transmitGenerated operations for LoLa raw link receiver.
 public protocol LoLaRawLinkReceiver {
     func receive(maxFrames: Int) throws -> [Data]
@@ -208,12 +214,16 @@ public struct LoLaRawLinkTransmitRunConfiguration: Equatable, Sendable {
     }
 
     public static func parse(_ arguments: [String]) throws -> LoLaRawLinkTransmitRunConfiguration {
-        let values = try parseLoLaRawLinkArguments(arguments)
+        let values = try parseLoLaRawLinkTransmitArguments(arguments)
         return LoLaRawLinkTransmitRunConfiguration(
             link: try loLaRawLinkTransmitLink(values),
             execution: try loLaRawLinkTransmitExecution(values),
             media: try loLaRawLinkTransmitMedia(values)
         )
+    }
+
+    public static func ignoredOptionNotices(_ arguments: [String]) -> [String] {
+        loLaIgnoredOptionNotices(arguments, ignored: loLaRawLinkTransmitIgnoredOptions, command: "lola-raw-link-tx-run")
     }
 }
 
@@ -253,6 +263,7 @@ public struct LoLaRawLinkReceiveRunConfiguration: Equatable, Sendable {
     public var maxFrames: Int
     public var mediaMode: ExternalConnectorMediaMode
     public var timeoutSeconds: Int
+    public var channels: Int
 
     public init(
         interfaceName: String,
@@ -262,7 +273,8 @@ public struct LoLaRawLinkReceiveRunConfiguration: Equatable, Sendable {
         dryRun: Bool = true,
         maxFrames: Int = 3,
         mediaMode: ExternalConnectorMediaMode = .audioVideo,
-        timeoutSeconds: Int = 1
+        timeoutSeconds: Int = 1,
+        channels: Int = 2
     ) {
         self.interfaceName = interfaceName
         self.localIP = localIP
@@ -272,20 +284,27 @@ public struct LoLaRawLinkReceiveRunConfiguration: Equatable, Sendable {
         self.maxFrames = maxFrames
         self.mediaMode = mediaMode
         self.timeoutSeconds = timeoutSeconds
+        self.channels = channels
     }
 
     public static func parse(_ arguments: [String]) throws -> LoLaRawLinkReceiveRunConfiguration {
-        let values = try parseLoLaRawLinkArguments(arguments)
+        let values = try parseLoLaRawLinkReceiveArguments(arguments)
+        let maxFramesName = values["--max-frames"] == nil ? "--frames" : "--max-frames"
         return try LoLaRawLinkReceiveRunConfiguration(
             interfaceName: requiredExternalConnectorValue("--interface", values),
             localIP: requiredExternalConnectorValue("--local-ip", values),
             peerIP: values["--peer"] ?? "0.0.0.0",
             outputPath: requiredExternalConnectorValue("--output", values),
             dryRun: optionalExternalConnectorBoolean("--dry-run", values) ?? true,
-            maxFrames: optionalExternalConnectorPositiveInteger("--frames", values) ?? 3,
+            maxFrames: optionalExternalConnectorPositiveInteger(maxFramesName, values) ?? 3,
             mediaMode: values["--media"].map(parseExternalConnectorMediaMode) ?? .audioVideo,
-            timeoutSeconds: optionalExternalConnectorPositiveInteger("--timeout-seconds", values) ?? 1
+            timeoutSeconds: optionalExternalConnectorPositiveInteger("--timeout-seconds", values) ?? 1,
+            channels: optionalExternalConnectorPositiveInteger("--channels", values) ?? 2
         )
+    }
+
+    public static func ignoredOptionNotices(_ arguments: [String]) -> [String] {
+        loLaIgnoredOptionNotices(arguments, ignored: loLaRawLinkReceiveIgnoredOptions, command: "lola-raw-link-rx-run")
     }
 }
 
@@ -294,13 +313,18 @@ public enum LoLaRawLinkTransmitRunner {
     public static func run(
         configuration: LoLaRawLinkTransmitRunConfiguration
     ) throws -> LoLaCompatibilityMediaSessionReport {
-        let transmitter: LoLaRawLinkTransmitter = configuration.dryRun
+        return try run(configuration: configuration, transmitter: defaultTransmitter(configuration))
+    }
+
+    static func defaultTransmitter(
+        _ configuration: LoLaRawLinkTransmitRunConfiguration
+    ) -> LoLaRawLinkTransmitter {
+        configuration.dryRun
             ? LoLaMemoryRawLinkTransmitter()
             : LoLaBpfRawLinkTransmitter(
                 interfaceName: configuration.interfaceName,
                 sequenceIntervalNanoseconds: loLaRawLinkSequenceIntervalNanoseconds(configuration)
             )
-        return try run(configuration: configuration, transmitter: transmitter)
     }
 
     public static func run(
@@ -388,20 +412,27 @@ public enum LoLaRawLinkReceiveRunner {
         if configuration.dryRun {
             receiver = LoLaMemoryRawLinkReceiver(frames: try syntheticReceiveFrames(configuration))
         } else {
-            receiver = LoLaBpfRawLinkReceiver(
+            var live = LoLaBpfRawLinkReceiver(
                 interfaceName: configuration.interfaceName,
                 timeoutSeconds: configuration.timeoutSeconds,
                 peerIP: configuration.peerIP
             )
+            live.mediaPorts = mediaPorts(configuration)
+            receiver = live
         }
         return try run(configuration: configuration, receiver: receiver)
     }
 
-    public static func run(
-        configuration: LoLaRawLinkReceiveRunConfiguration,
-        receiver: LoLaRawLinkReceiver
-    ) throws -> LoLaCompatibilityMediaSessionReport {
-        let session = ExternalConnectorSessionConfiguration(.init(
+    /// The ports on which `run` expects the media.
+    static func mediaPorts(_ configuration: LoLaRawLinkReceiveRunConfiguration) -> Set<UInt16> {
+        let session = mediaSession(configuration)
+        return [session.audioPort, session.videoPort]
+    }
+
+    private static func mediaSession(
+        _ configuration: LoLaRawLinkReceiveRunConfiguration
+    ) -> ExternalConnectorSessionConfiguration {
+        ExternalConnectorSessionConfiguration(.init(
   connector: .lola,
   role: .rx,
   peer: configuration.peerIP,
@@ -410,19 +441,30 @@ public enum LoLaRawLinkReceiveRunner {
   input.localHost = configuration.localIP
   input.dryRun = configuration.dryRun
   input.mediaMode = configuration.mediaMode
+  input.channels = configuration.channels
 })
+    }
+
+    public static func run(
+        configuration: LoLaRawLinkReceiveRunConfiguration,
+        receiver: LoLaRawLinkReceiver
+    ) throws -> LoLaCompatibilityMediaSessionReport {
+        let session = mediaSession(configuration)
         let frames: [Data]
         let receiverSkipped: Int
         do {
             (frames, receiverSkipped) = try receiver.receiveCountingSkipped(maxFrames: configuration.maxFrames)
         } catch ExternalConnectorSessionError.receiveTimedOut {
             return timeoutReport(configuration)
+        } catch let partial as LoLaRawLinkReceiveTimeout {
+            return try partialTimeoutReport(configuration, session: session, partial: partial)
         }
         var report = try LoLaCompatibilityMediaSession.receiveReport(
             configuration: session,
             encodedFrames: frames,
             peer: configuration.peerIP,
-            alreadySkippedCount: receiverSkipped
+            alreadySkippedCount: receiverSkipped,
+            countingMalformed: true
         )
         report.id = "lola-raw-link-rx-\(configuration.interfaceName)"
         report.realLinkTransmitted = !configuration.dryRun && !frames.isEmpty
@@ -431,6 +473,30 @@ public enum LoLaRawLinkReceiveRunner {
             + "\(configuration.dryRun ? "memory source" : "macOS BPF") on \(configuration.interfaceName) "
             + "with timeout \(configuration.timeoutSeconds)s. "
             + "PASS still requires a measured peer capture and decoded LoLa media payload grammar."
+            + (report.receivedMedia.map { " " + $0.note } ?? "")
+        return report
+    }
+
+    private static func partialTimeoutReport(
+        _ configuration: LoLaRawLinkReceiveRunConfiguration,
+        session: ExternalConnectorSessionConfiguration,
+        partial: LoLaRawLinkReceiveTimeout
+    ) throws -> LoLaCompatibilityMediaSessionReport {
+        var report = try LoLaCompatibilityMediaSession.receiveReport(
+            configuration: session,
+            encodedFrames: partial.frames,
+            peer: configuration.peerIP,
+            alreadySkippedCount: partial.skipped,
+            countingMalformed: true
+        )
+        report.id = "lola-raw-link-rx-timeout-\(configuration.interfaceName)"
+        report.realLinkTransmitted = !configuration.dryRun
+        report.verdict = .fail
+        report.runtimeError = String(describing: ExternalConnectorSessionError.receiveTimedOut)
+        report.expectedDatagramCount = configuration.maxFrames
+        report.notes = "LoLa raw-link RX received \(partial.frames.count) of \(configuration.maxFrames) "
+            + "frame(s) before timeout \(configuration.timeoutSeconds)s from peer \(configuration.peerIP) "
+            + "on \(configuration.interfaceName)." + (report.receivedMedia.map { " " + $0.note } ?? "")
         return report
     }
 
@@ -466,6 +532,7 @@ public enum LoLaRawLinkReceiveRunner {
 ) { input in
   input.localHost = configuration.peerIP == "0.0.0.0" ? "192.0.2.20" : configuration.peerIP
   input.mediaMode = configuration.mediaMode
+  input.channels = configuration.channels
 })
         return try LoLaCompatibilityMediaSession.buildTransmitFrames(
             configuration: session,

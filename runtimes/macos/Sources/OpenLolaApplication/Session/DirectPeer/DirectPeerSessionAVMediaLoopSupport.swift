@@ -88,23 +88,73 @@ func finishDirectPeerAVMediaLoop(
         ),
         into: &state.metrics
     )
-    accumulateDirectPeerAVAudioGraphRuntimeCounters(resources.audioGraph, into: &state.metrics)
 }
 
-private func accumulateDirectPeerAVAudioGraphRuntimeCounters(
+/// Device drop counts as they stood at the first pass of the media loop. The realtime callbacks own the
+/// counters, so they are subtracted here and never reset.
+struct DirectPeerAVCaptureCounterBaseline {
+    var droppedInputBlocks = 0
+    var callbackOverrunBlocks = 0
+
+    init() {}
+
+    /// `discardBacklog` drops blocks that piled up before the loop started, so a latest-payload sender
+    /// does not count them as its own drops.
+    init(audioGraph: DirectPeerRealtimeAudioGraph, discardBacklog: Bool) {
+        if discardBacklog {
+            _ = audioGraph.dropCapturedPayloadsKeepingNewest()
+        }
+        let counters = audioGraph.runtimeCounters()
+        droppedInputBlocks = counters.droppedInputBlocks
+        callbackOverrunBlocks = counters.callbackOverrunBlocks
+    }
+}
+
+/// Reads the device counters when the send/receive loop ends; later blocks have no peer to serve.
+/// Underruns count only from `underrunBaselineBlocks`, and not at all if nothing was ever queued.
+func accumulateDirectPeerAVAudioGraphRuntimeCounters(
     _ audioGraph: DirectPeerRealtimeAudioGraph,
+    captureBaseline: DirectPeerAVCaptureCounterBaseline,
+    underrunBaselineBlocks: Int?,
     into metrics: inout DirectPeerSessionAVRuntimeMetrics
 ) {
     let audioCounters = audioGraph.runtimeCounters()
     metrics.audioPayloadsCaptured = audioCounters.capturedInputBlocks
-    metrics.audioPayloadsDroppedBeforeSend += audioCounters.droppedInputBlocks
+    metrics.audioPayloadsDroppedBeforeSend += audioCounters.droppedInputBlocks - captureBaseline.droppedInputBlocks
     metrics.audioPayloadsDroppedBeforePlayout += audioCounters.droppedOutputBlocks
-    metrics.audioPlayoutUnderruns = audioCounters.outputUnderrunBlocks
+    metrics.audioPlayoutUnderruns = directPeerPlayoutUnderruns(audioCounters, baselineBlocks: underrunBaselineBlocks)
     metrics.audioCallbackMaxMicroseconds = audioCounters.callbackMaxMicroseconds
     metrics.audioCallbackDeadlineMisses = audioCounters.callbackDeadlineMisses
-    metrics.audioCallbackOverruns = audioCounters.callbackOverrunBlocks
+    metrics.audioCallbackOverruns = audioCounters.callbackOverrunBlocks - captureBaseline.callbackOverrunBlocks
     metrics.audioHostTimeConversionFailures = audioCounters.hostTimeConversionFailures
-    metrics.audioRXBuffer = audioGraph.rxBufferRuntimeSnapshot()
+    var rxBuffer = audioGraph.rxBufferRuntimeSnapshot()
+    rxBuffer?.underruns = metrics.audioPlayoutUnderruns
+    rxBuffer?.overruns = audioCounters.droppedOutputBlocks
+    metrics.audioRXBuffer = rxBuffer
+}
+
+private func directPeerPlayoutUnderruns(
+    _ counters: DirectPeerRealtimeAudioGraphRuntimeCounters,
+    baselineBlocks: Int?
+) -> Int {
+    baselineBlocks.map { max(0, counters.outputUnderrunBlocks - $0) } ?? 0
+}
+
+/// Faults of this side as they stand now, for the metrics message to the other peer. They are counted like the
+/// values in this peer's own report.
+func directPeerAVLocalMediaFaults(
+    _ audioGraph: DirectPeerRealtimeAudioGraph,
+    captureBaseline: DirectPeerAVCaptureCounterBaseline,
+    underrunBaselineBlocks: Int?,
+    metrics: DirectPeerSessionAVRuntimeMetrics
+) -> PeerSessionLocalMediaFaults {
+    let counters = audioGraph.runtimeCounters()
+    return PeerSessionLocalMediaFaults(
+        underruns: directPeerPlayoutUnderruns(counters, baselineBlocks: underrunBaselineBlocks),
+        overruns: max(0, counters.callbackOverrunBlocks - captureBaseline.callbackOverrunBlocks),
+        videoFramesDropped: metrics.videoFramesDroppedBeforeSend + metrics.videoFramesDroppedDuringReassembly
+            + metrics.videoFramesDroppedOutsideAudioWindow + metrics.videoFramesDroppedForSync
+    )
 }
 
 func accumulateAudioRXDrainMetrics(
@@ -116,6 +166,7 @@ func accumulateAudioRXDrainMetrics(
     metrics.audioPayloadsDroppedByPlayoutQueue += audioRX.droppedByPlayoutQueue
     metrics.audioPlayoutReanchors += audioRX.playoutReanchors
     metrics.audioUnexpectedPayloadTypes += audioRX.unexpectedPayloadTypes
+    metrics.rtpDiscontinuities? += audioRX.rtpDiscontinuities
 }
 
 func directPeerVideoReassembler(
@@ -271,7 +322,11 @@ func audioGraphConfiguration(
             sampleFormat: configuration.sampleFormat
         ),
         channelMaps: .init(input: configuration.inputChannels, output: configuration.outputChannels),
-        buffering: .init(ringCapacityBlocks: policy.ringCapacityBlocks, rxBufferPolicy: policy.rxBufferPolicy)
+        buffering: .init(
+            ringCapacityBlocks: policy.ringCapacityBlocks,
+            rxBufferPolicy: policy.rxBufferPolicy,
+            playoutRingCapacityBlocks: policy.rxBufferProfile.directP2PAVPlayoutRingCapacityBlocks
+        )
     )
 }
 

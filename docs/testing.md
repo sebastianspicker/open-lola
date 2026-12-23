@@ -111,7 +111,8 @@ git diff --check
 ## CI coverage
 
 The main workflow runs automatically for Dependabot-authored pull requests
-and is available through manual dispatch. It checks repository quality,
+and is available through manual dispatch. It checks repository quality
+(including ShellCheck, the documentation contract and source comments),
 Python 3.11 to 3.13 tooling,
 macOS Swift, Ubuntu 24.04 Rust, and Windows Rust release builds and tests. The
 Python matrix runs the repository verifier tests. Release readiness is manual

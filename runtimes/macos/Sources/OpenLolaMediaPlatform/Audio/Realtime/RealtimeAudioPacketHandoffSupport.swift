@@ -69,7 +69,7 @@ struct RealtimeAudioPacketHandoffInitialState {
             fullCaptureRingBlocks: 0, invalidInputBlocks: 0, directInputBlocks: 0, remappedInputBlocks: 0, packetFragmentCount: 0
         ),
         observability: .init(
-            allocationWarnings: 0, maximumCaptureRingOccupancyBlocks: 0, maximumPlayoutQueueDepthBlocks: 0,
+            allocationWarnings: nil, maximumCaptureRingOccupancyBlocks: 0, maximumPlayoutQueueDepthBlocks: 0,
             packetizationDuration: .empty, depacketizationDuration: .empty
         ),
         completion: .init(

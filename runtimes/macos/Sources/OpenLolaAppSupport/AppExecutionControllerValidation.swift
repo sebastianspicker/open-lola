@@ -11,11 +11,15 @@ extension AppExecutionController {
         }
         resetValidationResult()
         lastCommand = []
+        stopWasRequested = false
         guard requireValidationReadiness(operatorSurface: operatorSurface) else {
             return
         }
         do {
             let arguments = try prepareValidationContext(operatorSurface: operatorSurface)
+            if sessionToken == nil, let path = currentRuntimeEvidenceReportPath() {
+                sessionToken = restorableSessionToken(reportPath: path)
+            }
             runOneShot(arguments: arguments) { [weak self] exitCode in
                 self?.finishValidation(exitCode: exitCode)
             }
@@ -84,26 +88,95 @@ extension AppExecutionController {
             throw NativeAppShellSurfaceValidationError.invalidCommandField("sessionMode")
         }
     }
+    /// Three outcomes: passed, completed with partial evidence, and failed. A stopped validation is none of them.
     func finishValidation(exitCode: Int) {
-        lastValidationExitCode = exitCode
-        lastValidationFinishedAt = ISO8601DateFormatter().string(from: Date())
-        finishReport(validationExitCode: exitCode)
-        guard exitCode == 0 else {
-            lastValidationResult = .failed
-            status = "Validation failed."
-            phase = .validationFailed
+        if stopWasRequested {
+            stopWasRequested = false
+            finishReport(stopRequested: lastRunEnding == .stopped)
+            status = "Validation stopped."
+            phase = .stopRequested
             return
         }
+        lastValidationExitCode = exitCode
+        lastValidationFinishedAt = ISO8601DateFormatter().string(from: Date())
+        finishReport(stopRequested: lastRunEnding == .stopped, validationExitCode: exitCode)
+        guard exitCode == 0 else {
+            failValidation(
+                status: "Validation failed.",
+                message: AppRunFailureMessage.make(
+                    subject: "Validation failed",
+                    exitCode: Int32(exitCode),
+                    stderrTail: AppRunFailureMessage.stderrTail(atPath: validationStderrPath),
+                    stderrPath: validationStderrPath
+                )
+            )
+            return
+        }
+        guard hasValidatedRuntimeEvidence || currentRunReportOutcome() == .succeeded else {
+            failValidation(status: "Validation evidence incomplete.", message: validationEvidenceErrorMessage())
+            return
+        }
+        switch lastRunEnding {
+        case .failed:
+            lastValidationResult = .partial
+            status = "Report valid. The run failed."
+            phase = .runFailed
+            recordError("The run this report belongs to failed.\nFull log: \(stderrPath)")
+        case .stopped:
+            lastValidationResult = .partial
+            status = "Report valid. The run was stopped before it completed."
+            phase = .stopRequested
+        case .completed, nil:
+            finishValidRunValidation()
+        }
+    }
+
+    private func finishValidRunValidation() {
         if hasValidatedRuntimeEvidence {
             lastValidationResult = .passed
             status = "Validation passed."
             phase = .validationPassed
-        } else {
-            lastValidationResult = .failed
-            status = "Validation evidence incomplete."
-            phase = .validationFailed
-            recordError(validationEvidenceErrorMessage())
+            return
         }
+        lastValidationResult = .partial
+        phase = .validationPartial
+        if currentReportIsDryRun {
+            status = "Report valid. Dry run: nothing was executed."
+        } else {
+            let lead = lastRunEnding == .completed ? "Completed." : "Report valid."
+            status = "\(lead) Partial evidence: \(partialEvidenceReason)"
+        }
+    }
+
+    private func failValidation(status failure: String, message: String) {
+        lastValidationResult = .failed
+        status = failure
+        phase = .validationFailed
+        recordError(message)
+    }
+
+    private var currentReportIsDryRun: Bool {
+        if case .directMacPeer = executionKind {
+            guard let path = currentRuntimeEvidenceReportPath(),
+                  let report = try? DirectPeerTwoPeerLocalRunReport.readValidated(fromPath: path) else {
+                return false
+            }
+            return !report.executed
+        }
+        return lastExternalConnectorReport?.dryRun == true
+    }
+
+    /// The reason the current report gives for not being a PASS.
+    private var partialEvidenceReason: String {
+        if case .directMacPeer = executionKind {
+            if let reason = lastLatencyMetrics?.evidenceStatusMessage {
+                return reason
+            }
+            let path = currentRuntimeEvidenceReportPath() ?? ""
+            return (try? DirectPeerTwoPeerLocalRunReport.readValidated(fromPath: path))?.notes
+                ?? "no measured peer evidence"
+        }
+        return lastExternalConnectorReport?.runtimeEvidenceStatusMessage ?? "no measured endpoint evidence"
     }
     func validationEvidenceErrorMessage() -> String {
         switch executionKind {

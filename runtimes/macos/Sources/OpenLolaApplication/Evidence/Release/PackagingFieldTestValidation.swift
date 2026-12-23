@@ -276,6 +276,19 @@ surface.appSandboxDecision,
               cleanMac.packageHashVerified == true else {
             throw PackagingFieldTestValidationError.passWithoutCleanMacHashVerification
         }
+        try validatePassInstalledArtifactIsShipped()
+    }
+
+    private func validatePassInstalledArtifactIsShipped() throws {
+        let installed = cleanMac.installedArtifactSHA256 ?? ""
+        let shipped = try passDistributionArtifacts().compactMap(\.sha256)
+        guard shipped.contains(where: { $0.lowercased() == installed.lowercased() }) else {
+            throw PackagingFieldTestValidationError.passContradiction(PassContradiction(
+                field: "cleanMac.installedArtifactSHA256",
+                found: installed,
+                needed: "the sha256 of a disk image or zip artifact: \(shipped.joined(separator: ", "))"
+            ))
+        }
     }
 
     private func validatePassFieldReport() throws {

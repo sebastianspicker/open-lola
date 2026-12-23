@@ -3,11 +3,11 @@ import OpenLolaSessionDomain
 import OpenLolaEvidenceModels
 import OpenLolaTransport
 import OpenLolaMediaPlatform
-// Accepts a pinned peer's /MESG_REJECT as the terminal answer to an outgoing QUICKCONN.
+// Accepts a pinned peer's /MESG_REJECT or /MESG_DISCONNECT as the end of the handshake.
 import Foundation
 
-/// Sender and session fields a `/MESG_REJECT` must carry before the initiator
-/// stops re-sending QUICKCONN and surfaces the peer's reason.
+/// Sender and session fields a `/MESG_REJECT` or `/MESG_DISCONNECT` must carry
+/// before the handshake stops and surfaces the peer's reason.
 struct LoLaPeerRejectExpectation {
     var expectedFields: [String: String]
     var expectedSenderHost: String
@@ -29,8 +29,8 @@ func lolaQuickConnectPeerRejectExpectation(
     )
 }
 
-/// Records a validated peer REJECT in `state` and returns it as a terminal
-/// failure carrying the unescaped TXT; returns nil for every other datagram.
+/// Records a validated peer REJECT or DISCONNECT in `state` and returns it as a
+/// terminal failure; returns nil for every other datagram.
 func lolaTerminalPeerReject(
     _ candidate: LoLaParsedControlMessage,
     received: LoLaReceivedControlMessage,
@@ -39,14 +39,15 @@ func lolaTerminalPeerReject(
     parsedMessageName: String?,
     fields: [String: String]
 ) -> LoLaParsedControlMessage? {
-    guard let expectation, candidate.parsed.name == "/MESG_REJECT" else {
+    let name = candidate.parsed.name
+    guard let expectation, name == "/MESG_REJECT" || name == "/MESG_DISCONNECT" else {
         return nil
     }
     let mismatch = validateLoLaOutgoingAck(
         candidate,
         received: received,
         state: state,
-        expectedName: "/MESG_REJECT",
+        expectedName: name,
         expectedFields: expectation.expectedFields,
         expectedSenderHost: expectation.expectedSenderHost,
         expectedSenderPort: expectation.expectedSenderPort
@@ -68,9 +69,9 @@ func lolaTerminalPeerReject(
         failure: state.failure(
             parsedMessageName: parsed.parsed.name,
             fields: parsed.parsed.fields,
-            runtimeError: ExternalConnectorSessionError.peerRejected(
-                reason: parsed.parsed.fields["TXT"] ?? ""
-            )
+            runtimeError: name == "/MESG_REJECT"
+                ? ExternalConnectorSessionError.peerRejected(reason: parsed.parsed.fields["TXT"] ?? "")
+                : ExternalConnectorSessionError.peerDisconnected(name)
         )
     )
 }

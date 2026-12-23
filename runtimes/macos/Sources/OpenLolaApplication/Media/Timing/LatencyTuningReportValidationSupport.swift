@@ -55,7 +55,7 @@ func validateLatencyTuningLoss(_ loss: LatencyBenchmarkLossMetrics) throws {
 }
 
 func validateLatencyTuningFaults(_ faults: LatencyBenchmarkFaultMetrics) throws {
-    try LatencyTuningValidator.requireNonNegative(faults.underruns, "faults.underruns")
+    try LatencyTuningValidator.requireNonNegative(faults.underruns ?? 0, "faults.underruns")
     try LatencyTuningValidator.requireNonNegative(faults.overruns, "faults.overruns")
     try LatencyTuningValidator.requireNonNegative(faults.missedDeadlines, "faults.missedDeadlines")
     try LatencyTuningValidator.requireNonNegative(faults.droppedFrames, "faults.droppedFrames")

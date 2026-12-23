@@ -41,12 +41,14 @@ public enum AVFoundationVideoCaptureRunner {
         nowNanoseconds: UInt64,
         processCpu: VideoProcessCpuMetrics?,
         processMemory: VideoProcessMemoryMetrics? = nil,
-        productionCaptureEvidence: ProductionVideoCaptureEvidence? = nil
+        productionCaptureEvidence: ProductionVideoCaptureEvidence? = nil,
+        framesUseHostClock: Bool = false
     ) throws -> VideoCaptureReport {
+        let frameAge = framesUseHostClock ? videoCaptureFrameAge(snapshot: snapshot) : nil
         return VideoCaptureReport(
             identity: videoCaptureReportIdentity(snapshot: snapshot, capturedAt: capturedAt),
             capture: videoCaptureReportCapture(snapshot: snapshot, configuration: configuration),
-            frameMetrics: videoCaptureReportFrameMetrics(snapshot: snapshot, nowNanoseconds: nowNanoseconds),
+            frameMetrics: videoCaptureReportFrameMetrics(snapshot: snapshot, frameAge: frameAge),
             runtimeEvidence: videoCaptureReportRuntimeEvidence(
                 snapshot: snapshot,
                 configuration: configuration,
@@ -54,7 +56,7 @@ public enum AVFoundationVideoCaptureRunner {
                 processMemory: processMemory,
                 productionCaptureEvidence: productionCaptureEvidence
             ),
-            outcome: videoCaptureReportOutcome(configuration: configuration)
+            outcome: videoCaptureReportOutcome(configuration: configuration, frameAgeMeasured: frameAge != nil)
         )
     }
 
@@ -84,20 +86,29 @@ public enum AVFoundationVideoCaptureRunner {
 
     private static func videoCaptureReportFrameMetrics(
         snapshot: AVFoundationCameraSourceSnapshot,
-        nowNanoseconds: UInt64
+        frameAge: UdpPcmPacketAgeMetrics?
     ) -> VideoCaptureReport.FrameMetrics {
-        let ages = snapshot.retainedFrameTimestampsNanoseconds.map { timestamp in
-            Double(nowNanoseconds >= timestamp ? nowNanoseconds - timestamp : 0) / 1_000
-        }
         let intervals = videoCaptureIntervalsMicroseconds(
             from: snapshot.capturedFrameTimestampsNanoseconds
         )
         return .init(
             framesCaptured: snapshot.framesCaptured,
             framesRetained: snapshot.framesRetained,
-            frameAge: videoCapturePacketAge(from: ages),
+            frameAge: frameAge,
             frameInterval: videoCapturePacketAge(from: intervals)
         )
+    }
+
+    /// How long after its presentation time each frame arrived. A frame stamped on arrival measured nothing.
+    private static func videoCaptureFrameAge(
+        snapshot: AVFoundationCameraSourceSnapshot
+    ) -> UdpPcmPacketAgeMetrics? {
+        let ages = zip(
+            snapshot.callbackArrivalTimestampsNanoseconds, snapshot.capturedFrameTimestampsNanoseconds
+        ).compactMap { arrival, presentation in
+            arrival > presentation ? Double(arrival - presentation) / 1_000 : nil
+        }
+        return ages.isEmpty ? nil : videoCapturePacketAge(from: ages)
     }
 
     private static func videoCaptureReportRuntimeEvidence(
@@ -117,11 +128,15 @@ public enum AVFoundationVideoCaptureRunner {
     }
 
     private static func videoCaptureReportOutcome(
-        configuration: VideoCaptureRunConfiguration
+        configuration: VideoCaptureRunConfiguration,
+        frameAgeMeasured: Bool
     ) -> VideoCaptureReport.Outcome {
-        .init(
+        let notes = videoCaptureRunNotes(configuration: configuration)
+        return .init(
             verdict: configuration.requestedVerdict,
-            notes: videoCaptureRunNotes(configuration: configuration)
+            notes: frameAgeMeasured
+                ? notes
+                : notes + " Frame age was not measured: the frame timestamps were not on the host clock."
         )
     }
 
@@ -140,7 +155,8 @@ public enum AVFoundationVideoCaptureRunner {
             nowNanoseconds: result.nowNanoseconds,
             processCpu: videoCaptureProcessCpuDelta(from: result.startCpu, to: result.endCpu),
             processMemory: currentVideoCaptureProcessMemory(),
-            productionCaptureEvidence: productionEvidence(for: context, configuration: configuration)
+            productionCaptureEvidence: productionEvidence(for: context, configuration: configuration),
+            framesUseHostClock: result.framesUseHostClock
         )
         #else
         throw VideoCaptureProbeError.captureUnavailable
@@ -166,13 +182,12 @@ public enum AVFoundationVideoCaptureRunner {
             for: selected.activeFormat,
             requestedFrameRate: configuration.requestedFrameRate
         )
-        let collector = AVFoundationSampleBufferCollector(
-            stream: AVFoundationSampleBufferStreamConfiguration(queueDepth: configuration.queueDepth, streamID: configuration.streamID, frameRate: videoFrameRate(from: configuration.requestedFrameRate))
-        )
+        let collector = videoCaptureRunCollector(configuration: configuration)
         let captureSession = try makeAVFoundationCaptureSession(
             device: selected,
             collector: collector,
-            requestedFrameRate: configuration.requestedFrameRate
+            requestedFrameRate: configuration.requestedFrameRate,
+            outputsBGRA: configuration.requestedVerdict == .pass
         )
         return AVFoundationVideoCaptureRunContext(
             selectedDescription: avFoundationDeviceDescription(for: selected),
@@ -203,6 +218,10 @@ public enum AVFoundationVideoCaptureRunner {
         let startCpu = currentVideoCaptureProcessCpu()
         context.captureSession.startRunning()
         waitForAVFoundationCaptureDuration(seconds: durationSeconds)
+        // Presentation times are on the session's clock; they compare with arrival times only if that is the host clock.
+        let framesUseHostClock = context.captureSession.session.synchronizationClock.map {
+            !CMSyncMightDrift($0, CMClockGetHostTimeClock())
+        } ?? false
         context.captureSession.stopRunning()
         let now = DispatchTime.now().uptimeNanoseconds
         let snapshot = context.collector.snapshot(source: context.source, format: context.format)
@@ -212,6 +231,7 @@ public enum AVFoundationVideoCaptureRunner {
         return AVFoundationVideoCaptureRunResult(
             snapshot: snapshot,
             nowNanoseconds: now,
+            framesUseHostClock: framesUseHostClock,
             startCpu: startCpu,
             endCpu: currentVideoCaptureProcessCpu()
         )
@@ -239,10 +259,27 @@ private struct AVFoundationVideoCaptureRunContext {
 private struct AVFoundationVideoCaptureRunResult {
     var snapshot: AVFoundationCameraSourceSnapshot
     var nowNanoseconds: UInt64
+    var framesUseHostClock: Bool
     var startCpu: VideoProcessCpuMetrics?
     var endCpu: VideoProcessCpuMetrics?
 }
 #endif
+
+/// PASS needs proof that raw frames can be read from the camera; no frame bytes are kept.
+func videoCaptureRunCollector(
+    configuration: VideoCaptureRunConfiguration
+) -> AVFoundationSampleBufferCollector {
+    AVFoundationSampleBufferCollector(
+        stream: AVFoundationSampleBufferStreamConfiguration(
+            queueDepth: configuration.queueDepth, streamID: configuration.streamID,
+            frameRate: videoFrameRate(from: configuration.requestedFrameRate)
+        ),
+        rawCapture: AVFoundationSampleBufferRawCaptureConfiguration(
+            captureRawFrames: configuration.requestedVerdict == .pass,
+            retainRawFrameArtifact: false
+        )
+    )
+}
 
 final class VideoCaptureSessionWorkQueue: @unchecked Sendable {
     private let queue: DispatchQueue
@@ -298,7 +335,8 @@ func videoCaptureFormat(
 func makeAVFoundationCaptureSession(
     device: AVCaptureDevice,
     collector: AVFoundationSampleBufferCollector,
-    requestedFrameRate: Double
+    requestedFrameRate: Double,
+    outputsBGRA: Bool = false
 ) throws -> AVFoundationCaptureSessionHandle {
     let restorePoint = try configureAVFoundationDevice(device, requestedFrameRate: requestedFrameRate)
     var restoreOnFailure: AVFoundationVideoDeviceRestorePoint? = restorePoint
@@ -317,6 +355,10 @@ func makeAVFoundationCaptureSession(
 
     let output = AVCaptureVideoDataOutput()
     output.alwaysDiscardsLateVideoFrames = true
+    if outputsBGRA {
+        // Raw frames can only be read from packed pixels, and cameras default to planar ones.
+        output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+    }
     output.setSampleBufferDelegate(
         collector,
         queue: collector.captureQueue

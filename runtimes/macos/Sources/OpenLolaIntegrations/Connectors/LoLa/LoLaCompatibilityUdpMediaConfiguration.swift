@@ -178,6 +178,10 @@ public struct LoLaUdpMediaTransmitRunConfiguration: Equatable, Sendable {
             media: try loLaMediaFormat(from: values)
         )
     }
+
+    public static func ignoredOptionNotices(_ arguments: [String]) -> [String] {
+        loLaIgnoredOptionNotices(arguments, ignored: loLaUdpMediaTransmitIgnoredOptions, command: "lola-udp-media-tx-run")
+    }
 }
 
 extension LoLaUdpMediaTransmitRunConfiguration: LoLaMediaFieldSource {}
@@ -205,6 +209,7 @@ public struct LoLaUdpMediaReceiveRunConfiguration: Equatable, Sendable {
     public var mediaMode: ExternalConnectorMediaMode
     public var audioPort: UInt16, videoPort: UInt16
     public var videoWidth: Int, videoHeight: Int, videoBitsPerPixel: Int
+    public var channels: Int, sampleRateHertz: Int, framesPerPacket: Int
     public var timeoutSeconds: Int
 
     public struct Execution: Equatable, Sendable {
@@ -224,8 +229,12 @@ public struct LoLaUdpMediaReceiveRunConfiguration: Equatable, Sendable {
         execution: Execution = .init(),
         ports: LoLaUdpMediaPorts = .init(),
         mediaMode: ExternalConnectorMediaMode = .audioVideo,
-        video: LoLaMediaVideoFormat = .init()
+        video: LoLaMediaVideoFormat = .init(),
+        audio: LoLaMediaAudioFormat = .init()
     ) {
+        channels = audio.channels
+        sampleRateHertz = audio.sampleRateHertz
+        framesPerPacket = audio.framesPerPacket
         localHost = endpoint.localHost
         peer = endpoint.peer
         outputPath = endpoint.outputPath
@@ -242,6 +251,7 @@ public struct LoLaUdpMediaReceiveRunConfiguration: Equatable, Sendable {
 
     public static func parse(_ arguments: [String]) throws -> LoLaUdpMediaReceiveRunConfiguration {
         let values = try parseLoLaUdpMediaArguments(arguments)
+        let format = try loLaMediaFormat(from: values)
         return try LoLaUdpMediaReceiveRunConfiguration(
             endpoint: .init(
                 localHost: requiredExternalConnectorValue("--local-host", values),
@@ -262,7 +272,17 @@ public struct LoLaUdpMediaReceiveRunConfiguration: Equatable, Sendable {
                 width: optionalExternalConnectorPositiveInteger("--video-width", values) ?? 1920,
                 height: optionalExternalConnectorPositiveInteger("--video-height", values) ?? 1080,
                 bitsPerPixel: optionalExternalConnectorPositiveInteger("--video-bpp", values) ?? 24
-            )
+            ),
+            audio: format.audio
+        )
+    }
+
+    public static func ignoredOptionNotices(_ arguments: [String]) -> [String] {
+        let live = (try? parseLoLaUdpMediaArguments(arguments))?["--dry-run"] == "false"
+        return loLaIgnoredOptionNotices(
+            arguments,
+            ignored: loLaUdpMediaReceiveIgnoredOptions + (live ? loLaUdpMediaLiveReceiveIgnoredOptions : []),
+            command: "lola-udp-media-rx-run"
         )
     }
 }

@@ -10,10 +10,11 @@ it, and what to send us when something goes wrong.
   automated tests pass, but nobody has run these exact steps on two physical
   Macs, a Windows ASIO setup, or a Linux camera and sound card. Expect rough
   edges, and tell us about every step that does not work as written.
-- **Results say PARTIAL, not PASS.** Every session report ends with the verdict
-  PARTIAL, even when audio and video flowed correctly. PASS needs measured
-  reference evidence, which the alpha does not collect yet. A PARTIAL result
-  with a written report is a completed run; read its numbers and notes.
+- **Results say PARTIAL, not PASS.** A session report says PARTIAL even when
+  audio and video flowed correctly, and FAIL when something went wrong. PASS
+  needs measured reference evidence, which the alpha does not collect yet. A
+  PARTIAL result with a written report is a completed run; read its numbers and
+  notes.
 
 ## macOS app and command line
 
@@ -32,14 +33,15 @@ it, and what to send us when something goes wrong.
   everything starts and stops. Workaround: for a session between two Macs, use
   the command-line recipe in "Running a session" (in the docs folder), which
   runs one command on each Mac.
-- **A two-Mac run supervised from one Mac needs a direct local network.** Before
-  starting, the app checks that the other Mac is on the same subnet and answers
-  pings without loss. If it is behind a router or a VPN, the app does not start
-  and lists the reasons. Workaround: use the one-command-per-Mac recipe.
-- **SSH runs need a run folder without spaces.** The default folder under
-  Application Support has a space, so SSH mode refuses it before anything starts.
-  Workaround: choose a plan path in a folder that exists on both Macs, for example
-  `/Users/Shared/OpenLoLa/MacToMac`.
+- **A two-Mac run supervised from one Mac needs a direct local network.** The app
+  does not offer it; the `direct-p2p-two-peer-local-run` command does. Its
+  preflight checks that the other Mac is on the same subnet and answers pings
+  without loss. If it is behind a router or a VPN, the run does not start and
+  lists the reasons. Workaround: use the one-command-per-Mac recipe.
+- **SSH runs need a run folder without spaces.** The supervisor command refuses a
+  folder with a space, such as one under Application Support, before anything
+  starts. Workaround: choose a plan path in a folder that exists on both Macs, for
+  example `/Users/Shared/OpenLoLa/MacToMac`.
 - **Stop may not restore audio settings if a peer is slow.** Stop asks both
   peers, including peers started over SSH, to end their media, restore their
   audio device settings, and write a report marked "stopped by signal" (verdict

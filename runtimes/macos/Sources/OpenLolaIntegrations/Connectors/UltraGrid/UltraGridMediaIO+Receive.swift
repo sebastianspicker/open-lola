@@ -58,10 +58,8 @@ struct UltraGridBoundReceiveExchange {
 
     private func receiveResult(outcome: UltraGridConcurrentReceiveOutcome) -> UltraGridCompatibilityReceiveResult {
         UltraGridCompatibilityReceiveResult(
-            datagrams: outcome.ledger.evidence,
-            receivedDatagramCount: outcome.ledger.receivedDatagramCount,
-            rejectedDatagramCount: outcome.ledger.rejectedDatagramCount,
-            incrementalSummary: outcome.ledger.observationSummary()
+            ledger: outcome.ledger,
+            stopped: request.cancellation?.isCancelled ?? false
         )
     }
 }
@@ -74,7 +72,8 @@ struct UltraGridFullDuplexReceiveLoop {
     let receiver: UltraGridSocketMediaReceiver
 
     func run() throws -> UltraGridConcurrentReceiveOutcome {
-        var ledger = makeLedger()
+        let cipher = request.encryptionConfiguration.map(UltraGridMediaCipher.init)
+        var ledger = makeLedger(cipher)
         var buffers = UltraGridReceiveBuffers()
         while true {
             let status = try checkedStatus()
@@ -84,7 +83,8 @@ struct UltraGridFullDuplexReceiveLoop {
                     receiver: receiver,
                     request: request,
                     audioSocket: audioSocket,
-                    videoSocket: videoSocket
+                    videoSocket: videoSocket,
+                    cipher: cipher
                 ),
                 ledger: &ledger, buffers: &buffers, packetLimit: ultraGridSocketPerStreamDrainPacketLimit
             )
@@ -94,15 +94,8 @@ struct UltraGridFullDuplexReceiveLoop {
         }
     }
 
-    private func makeLedger() -> UltraGridSocketReceiveEvidenceLedger {
-        UltraGridSocketReceiveEvidenceLedger(
-            evidenceLimit: ultraGridSocketConcurrentReceiveEvidenceLimit,
-            observer: UltraGridIncrementalReceiveObserver(
-                encryptionConfiguration: request.encryptionConfiguration,
-                previewAdapter: request.previewAdapter,
-                audioPlayout: request.audioPlayout
-            )
-        )
+    private func makeLedger(_ cipher: UltraGridMediaCipher?) -> UltraGridSocketReceiveEvidenceLedger {
+        ultraGridReceiveLedger(request, cipher: cipher, evidenceLimit: ultraGridSocketConcurrentReceiveEvidenceLimit)
     }
 
     private func checkedStatus() throws -> UltraGridConcurrentReceiveState.Snapshot {
@@ -116,7 +109,10 @@ struct UltraGridFullDuplexReceiveLoop {
         status: UltraGridConcurrentReceiveState.Snapshot,
         ledger: UltraGridSocketReceiveEvidenceLedger
     ) -> UltraGridConcurrentReceiveOutcome? {
-        if DispatchTime.now().uptimeNanoseconds >= status.deadlineNanoseconds { return outcome(status: status, ledger: ledger) }
+        if DispatchTime.now().uptimeNanoseconds >= status.deadlineNanoseconds
+            || request.cancellation?.isCancelled == true {
+            return outcome(status: status, ledger: ledger)
+        }
         if request.runUntilDeadline { return nil }
         let expected = ultraGridExpectedFullDuplexReceiveCount(
             requestedDatagrams: request.expectedDatagrams, transmitResult: status.transmitResult
@@ -140,7 +136,7 @@ struct UltraGridFullDuplexReceiveLoop {
         var descriptors = [audioSocket, videoSocket]
         if !status.finished, let completion = state.readinessDescriptor { descriptors.append(completion) }
         _ = try waitForReadableSockets(
-            sockets: descriptors, timeoutMicroseconds: max(1, (status.deadlineNanoseconds - now) / 1_000)
+            sockets: descriptors, timeoutMicroseconds: ultraGridWaitMicroseconds(status.deadlineNanoseconds - now)
         )
     }
 }
@@ -152,41 +148,38 @@ struct UltraGridStandaloneReceiveLoop {
     let receiver: UltraGridSocketMediaReceiver
 
     func run() throws -> UltraGridCompatibilityReceiveResult {
-        var ledger = makeLedger()
+        let cipher = request.encryptionConfiguration.map(UltraGridMediaCipher.init)
+        var ledger = makeLedger(cipher)
         let deadline = request.deadlineNanoseconds ?? ultraGridReceiveDeadlineNanoseconds(
             nowNanoseconds: DispatchTime.now().uptimeNanoseconds, timeoutSeconds: request.timeoutSeconds
         )
         var buffers = UltraGridReceiveBuffers()
         while (request.runUntilDeadline || ledger.receivedDatagramCount < request.expectedDatagrams),
-              DispatchTime.now().uptimeNanoseconds < deadline {
+              DispatchTime.now().uptimeNanoseconds < deadline, request.cancellation?.isCancelled != true {
             try ultraGridReceiveAvailable(
                 endpoints: UltraGridReceiveEndpoints(
                     receiver: receiver,
                     request: request,
                     audioSocket: audioSocket,
-                    videoSocket: videoSocket
+                    videoSocket: videoSocket,
+                    cipher: cipher
                 ),
                 ledger: &ledger, buffers: &buffers, packetLimit: packetLimit(ledger)
             )
             try waitIfNeeded(ledger: ledger, deadline: deadline)
         }
         return UltraGridCompatibilityReceiveResult(
-            datagrams: ledger.evidence, receivedDatagramCount: ledger.receivedDatagramCount,
-            rejectedDatagramCount: ledger.rejectedDatagramCount,
-            incrementalSummary: ledger.observationSummary()
+            ledger: ledger, stopped: request.cancellation?.isCancelled ?? false
         )
     }
 
-    private func makeLedger() -> UltraGridSocketReceiveEvidenceLedger {
-        UltraGridSocketReceiveEvidenceLedger(
+    private func makeLedger(_ cipher: UltraGridMediaCipher?) -> UltraGridSocketReceiveEvidenceLedger {
+        ultraGridReceiveLedger(
+            request,
+            cipher: cipher,
             evidenceLimit: request.runUntilDeadline
                 ? ultraGridSocketConcurrentReceiveEvidenceLimit
-                : min(max(0, request.expectedDatagrams), ultraGridSocketConcurrentReceiveEvidenceLimit),
-            observer: UltraGridIncrementalReceiveObserver(
-                encryptionConfiguration: request.encryptionConfiguration,
-                previewAdapter: request.previewAdapter,
-                audioPlayout: request.audioPlayout
-            )
+                : min(max(0, request.expectedDatagrams), ultraGridSocketConcurrentReceiveEvidenceLimit)
         )
     }
 
@@ -201,9 +194,33 @@ struct UltraGridStandaloneReceiveLoop {
         let now = DispatchTime.now().uptimeNanoseconds
         guard now < deadline else { return }
         _ = try waitForReadableSockets(
-            sockets: [audioSocket, videoSocket], timeoutMicroseconds: max(1, (deadline - now) / 1_000)
+            sockets: [audioSocket, videoSocket], timeoutMicroseconds: ultraGridWaitMicroseconds(deadline - now)
         )
     }
+}
+
+private func ultraGridReceiveLedger(
+    _ request: UltraGridMediaReceiveRequest,
+    cipher: UltraGridMediaCipher?,
+    evidenceLimit: Int
+) -> UltraGridSocketReceiveEvidenceLedger {
+    UltraGridSocketReceiveEvidenceLedger(
+        evidenceLimit: evidenceLimit,
+        observer: UltraGridIncrementalReceiveObserver(
+            cipher: cipher,
+            previewAdapter: request.previewAdapter,
+            audioPlayout: request.audioPlayout,
+            countsBoundaryFramesSeparately: request.runUntilDeadline,
+            nowNanoseconds: request.nowNanoseconds
+        ),
+        peer: request.peer,
+        nowNanoseconds: request.nowNanoseconds
+    )
+}
+
+/// One wait of a receive loop, short enough that a stop ends it.
+private func ultraGridWaitMicroseconds(_ remainingNanoseconds: UInt64) -> UInt64 {
+    max(1, min(remainingNanoseconds / 1_000, UInt64(lolaSessionCancellationPollSeconds * 1_000_000)))
 }
 
 private struct UltraGridReceiveBuffers {
@@ -216,6 +233,7 @@ private struct UltraGridReceiveEndpoints {
     let request: UltraGridMediaReceiveRequest
     let audioSocket: Int32
     let videoSocket: Int32
+    let cipher: UltraGridMediaCipher?
 }
 
 private func ultraGridReceiveAvailable(
@@ -228,6 +246,7 @@ private func ultraGridReceiveAvailable(
         ultraGridSocketReceiveRequest(
             endpoints.request,
             socket: endpoints.audioSocket,
+            cipher: endpoints.cipher,
             port: endpoints.request.audioPort,
             stream: .audio
         ),
@@ -237,6 +256,7 @@ private func ultraGridReceiveAvailable(
         ultraGridSocketReceiveRequest(
             endpoints.request,
             socket: endpoints.videoSocket,
+            cipher: endpoints.cipher,
             port: endpoints.request.videoPort,
             stream: .video
         ),
@@ -247,12 +267,13 @@ private func ultraGridReceiveAvailable(
 private func ultraGridSocketReceiveRequest(
     _ request: UltraGridMediaReceiveRequest,
     socket: Int32,
+    cipher: UltraGridMediaCipher?,
     port: UInt16,
     stream: LoLaCompatibilityMediaStream
 ) -> UltraGridSocketReceiveAvailableRequest {
     UltraGridSocketReceiveAvailableRequest(
-        socket: socket, port: port, stream: stream, peer: request.peer,
-        payloadRegistry: request.payloadRegistry, encryptionConfiguration: request.encryptionConfiguration
+        socket: socket, port: port, stream: stream,
+        payloadRegistry: request.payloadRegistry, cipher: cipher
     )
 }
 
@@ -260,8 +281,11 @@ private func ultraGridSocketReceiveRequest(
 public struct UltraGridCompatibilityReceiveResult: Sendable {
     public var datagrams: [UltraGridCompatibilityDatagram]
     public var receivedDatagramCount: Int
-    /// Datagrams that failed RTP or payload decoding (wrong key, junk traffic); reported as rejected media.
-    var rejectedDatagramCount = 0
+    /// What was not taken: another sender's, unencrypted with encryption on, or not decodable.
+    var refusals = ExternalConnectorRefusals()
+    var senderTakeoverCount = 0
+    /// Nil when `datagrams` is all that was received.
+    var totals: UltraGridStreamTotals?
     var incrementalSummary: UltraGridIncrementalReceiveSummary?
 
     public init(
@@ -270,18 +294,14 @@ public struct UltraGridCompatibilityReceiveResult: Sendable {
     ) {
         self.datagrams = datagrams
         self.receivedDatagramCount = receivedDatagramCount ?? datagrams.count
-        self.incrementalSummary = nil
     }
 
-    init(
-        datagrams: [UltraGridCompatibilityDatagram],
-        receivedDatagramCount: Int,
-        rejectedDatagramCount: Int,
-        incrementalSummary: UltraGridIncrementalReceiveSummary?
-    ) {
-        self.datagrams = datagrams
-        self.receivedDatagramCount = receivedDatagramCount
-        self.rejectedDatagramCount = rejectedDatagramCount
-        self.incrementalSummary = incrementalSummary
+    init(ledger: UltraGridSocketReceiveEvidenceLedger, stopped: Bool) {
+        datagrams = ledger.evidence
+        receivedDatagramCount = ledger.receivedDatagramCount
+        refusals = ledger.refusals
+        senderTakeoverCount = ledger.senderTakeoverCount
+        totals = ledger.totals
+        incrementalSummary = ledger.observationSummary(stopped: stopped)
     }
 }

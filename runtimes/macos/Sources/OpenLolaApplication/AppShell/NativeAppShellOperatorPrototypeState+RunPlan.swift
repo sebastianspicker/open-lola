@@ -7,7 +7,23 @@ import OpenLolaIntegrations
 // Builds direct-peer run plans and generated artifacts from the operator prototype state.
 import Foundation
 
+public extension NativeAppShellDirectPeerCommandFields {
+    /// The rehearsal runs both peers on this Mac, so the second peer's address is this Mac's, whatever is stored.
+    var localRehearsal: Self {
+        var rehearsal = self
+        rehearsal.remoteHost = localHost
+        return rehearsal
+    }
+}
+
 public extension NativeAppShellOperatorPrototypeState {
+    var localRehearsal: Self {
+        guard sessionMode == .directMacPeer else { return self }
+        var rehearsal = self
+        rehearsal.directPeerCommandFields = directPeerCommandFields.localRehearsal
+        return rehearsal
+    }
+
     func validate() throws {
         try nativeAppShellOperatorNonEmpty(inventory.capturedAt, "inventory.capturedAt")
         try nativeAppShellOperatorNonEmpty(inventory.hostName, "inventory.hostName")

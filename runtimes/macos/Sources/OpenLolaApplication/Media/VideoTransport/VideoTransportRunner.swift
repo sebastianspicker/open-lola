@@ -32,11 +32,13 @@ public enum VideoTransportRunner {
         try setNonBlocking(socketContext.socket)
 
         var context = VideoTransportRunContext(configuration: configuration)
+        let loopStarted = DispatchTime.now().uptimeNanoseconds
         try runVideoTransportFrameLoop(
             configuration: configuration,
             socketContext: socketContext,
             context: &context
         )
+        context.frameLoopSeconds = Double(DispatchTime.now().uptimeNanoseconds - loopStarted) / 1_000_000_000
         try drainVideoTransportLoopbackAfterTransmitIfNeeded(
             socketContext: socketContext,
             configuration: configuration,

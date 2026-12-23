@@ -88,6 +88,11 @@ struct MadiReceiveReadyBlockRing: Sendable {
         return block
     }
 
+    mutating func removeAll() {
+        for index in storage.indices { storage[index] = nil }
+        storedCount = 0
+    }
+
     private func storageIndex(for playoutFrame: UInt64) -> Int {
         Int((playoutFrame / UInt64(framesPerBlock)) % UInt64(storage.count))
     }

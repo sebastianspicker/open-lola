@@ -195,5 +195,7 @@ fn device_choice(id: &str) -> DeviceChoice {
         supports_input: true,
         supports_output: true,
         formats: Vec::new(),
+        unavailable: None,
+        formats_error: None,
     }
 }

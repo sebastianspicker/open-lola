@@ -53,31 +53,15 @@ private func handleNetworkDirectP2PMeshCommand(_ arguments: [String]) throws -> 
 
 private func handleNetworkDirectP2PTwoPeerCommand(_ arguments: [String]) throws -> Bool {
     switch arguments {
-    case ["direct-p2p-two-peer-plan-run", "--help"],
-         ["direct-p2p-two-peer-plan-run", "-h"],
-         ["direct-p2p-two-peer-plan-run", "help"]:
-        printDirectP2PTwoPeerPlanRunUsage()
     case let args where args.first == "direct-p2p-two-peer-plan-run":
         try runDirectP2PTwoPeerPlanCommand(args)
-    case ["direct-p2p-two-peer-report", "--help"],
-         ["direct-p2p-two-peer-report", "-h"],
-         ["direct-p2p-two-peer-report", "help"]:
-        printDirectP2PTwoPeerPrototypeReportUsage(commandName: "direct-p2p-two-peer-report")
     case let args where args.first == "direct-p2p-two-peer-report":
         try runDirectP2PTwoPeerPrototypeReportCommand(
             Array(args.dropFirst()),
             outputLabel: "direct P2P two-peer report"
         )
-    case ["direct-p2p-two-peer-prototype-report", "--help"],
-         ["direct-p2p-two-peer-prototype-report", "-h"],
-         ["direct-p2p-two-peer-prototype-report", "help"]:
-        printDirectP2PTwoPeerPrototypeReportUsage()
     case let args where args.first == "direct-p2p-two-peer-prototype-report":
         try runDirectP2PTwoPeerPrototypeReportCommand(Array(args.dropFirst()))
-    case ["direct-p2p-two-peer-local-run", "--help"],
-         ["direct-p2p-two-peer-local-run", "-h"],
-         ["direct-p2p-two-peer-local-run", "help"]:
-        printDirectP2PTwoPeerLocalRunUsage()
     case let args where args.first == "direct-p2p-two-peer-local-run":
         try runDirectP2PTwoPeerLocalRunCommand(Array(args.dropFirst()))
     default:
@@ -88,10 +72,6 @@ private func handleNetworkDirectP2PTwoPeerCommand(_ arguments: [String]) throws 
 
 private func handleNetworkDirectP2PSessionCommand(_ arguments: [String]) throws -> Bool {
     switch arguments {
-    case ["direct-p2p-session-run", "--help"],
-         ["direct-p2p-session-run", "-h"],
-         ["direct-p2p-session-run", "help"]:
-        printDirectP2PSessionRunUsage()
     case let args where args.first == "direct-p2p-session-run":
         try runDirectP2PSessionCommand(args)
     default:
@@ -167,6 +147,9 @@ private func runDirectP2PSessionCommand(_ args: [String]) throws {
     try directP2PWriteAutoEvidenceArtifact(report, values: values)
     try writeJSONData(try report.prettyJSONData(), to: outputPath)
     printDirectP2PSessionReportSummary(report, outputPath: outputPath)
+    if report.verdict == .fail {
+        throw CommandError.runFailed(report.notes)
+    }
 }
 
 private func runDirectP2PSession(

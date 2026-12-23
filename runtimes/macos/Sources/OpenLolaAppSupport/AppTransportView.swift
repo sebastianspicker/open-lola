@@ -8,8 +8,8 @@ struct AppTransportView: View {
     let executionController: AppExecutionController
     let plan: AppOperatorPrototypePlan
     let sessionState: AppSessionState
-
-    @State var showStopConfirmation = false
+    /// Asks the one stop question of the app, if the run needs it.
+    let requestStop: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppSpacing.xs) {
@@ -29,20 +29,6 @@ struct AppTransportView: View {
         .padding(.vertical, AppSpacing.s)
         .frame(minHeight: 60)
         .modifier(AppTransportSurfaceModifier())
-        .confirmationDialog(
-            AppTransportStopConfirmationPolicy.stopConfirmationTitle,
-            isPresented: $showStopConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button(
-                AppTransportStopConfirmationPolicy.stopConfirmationButtonTitle,
-                role: .destructive,
-                action: requestStop
-            )
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(AppTransportStopConfirmationPolicy.stopConfirmationMessage)
-        }
     }
 
     private var wideTransport: some View {

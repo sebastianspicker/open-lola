@@ -23,7 +23,8 @@ public enum LoLaCompatibilityMediaModel {
     /// "encoder seed IPv4 ID 0x1337, variable decoded IPv4 IDs".
     public static let ipv4Identification: UInt16 = 0x1337
 
-    public static let maxAudioChannels = 256
+    /// The most 16-bit channels one padded audio datagram carries at 32 frames, the shortest LoLa block.
+    public static let maxAudioChannels = 16
 
     /// Recovered per-channel audio payload span: 128 bytes per channel before fixed UDP padding.
     /// Two 16-bit-channel evidence implies 64 samples per packet per channel.

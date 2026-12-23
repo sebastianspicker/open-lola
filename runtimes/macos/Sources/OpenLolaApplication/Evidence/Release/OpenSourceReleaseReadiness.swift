@@ -190,43 +190,25 @@ public enum OpenSourceReleaseReadinessRunner {
     }
 
     private static func makeRequirements(repositoryRoot: URL) -> [OpenSourceReleaseRequirement] {
-        let inputs = readRequirementInputs(repositoryRoot: repositoryRoot)
+        let inputs = ReleaseReadinessInputs(repositoryRoot: repositoryRoot)
         return licenseRequirements(inputs)
             + releaseBoundaryRequirements(inputs)
             + signoffRequirements(inputs)
     }
 
-    private static func readRequirementInputs(repositoryRoot: URL) -> OpenSourceReleaseReadinessInputs {
-        OpenSourceReleaseReadinessInputs(
-            license: readText("LICENSE", repositoryRoot: repositoryRoot),
-            legalOverview: readText("LEGAL.md", repositoryRoot: repositoryRoot),
-            notices: readText("THIRD_PARTY_NOTICES.md", repositoryRoot: repositoryRoot),
-            fixtureProvenance: readText("docs/fixture-provenance.md", repositoryRoot: repositoryRoot),
-            releaseManifest: readText("docs/release-manifest.md", repositoryRoot: repositoryRoot),
-            finalReviewPacket: readText("docs/final-review-packet.md", repositoryRoot: repositoryRoot),
-            packageManifest: readText("Package.swift", repositoryRoot: repositoryRoot)
-        )
-    }
-
-    private static func licenseRequirements(
-        _ inputs: OpenSourceReleaseReadinessInputs
-    ) -> [OpenSourceReleaseRequirement] {
+    private static func licenseRequirements(_ inputs: ReleaseReadinessInputs) -> [OpenSourceReleaseRequirement] {
         [
             requirement(
                 .sourceLicense,
-                "LICENSE",
-                text: inputs.license,
-                ready: inputs.license.readable
-                    && !containsDraftMarker(inputs.license.contents)
+                inputs.license,
+                ready: !containsReleaseDraftMarker(inputs.license.contents)
                     && !inputs.license.contents.contains("no final open-source license"),
                 notes: "Root license must be a final grant, not the current pending placeholder."
             ),
             requirement(
                 .documentationLicense,
-                "LEGAL.md",
-                text: inputs.legalOverview,
-                ready: inputs.legalOverview.readable
-                    && !containsDraftMarker(inputs.legalOverview.contents)
+                inputs.legalOverview,
+                ready: !containsReleaseDraftMarker(inputs.legalOverview.contents)
                     && inputs.legalOverview.contents.contains(
                         "First-party Open LoLa source code and documentation are licensed under"
                     ),
@@ -234,185 +216,109 @@ public enum OpenSourceReleaseReadinessRunner {
             ),
             requirement(
                 .thirdPartyNotices,
-                "THIRD_PARTY_NOTICES.md",
-                text: inputs.notices,
-                ready: inputs.notices.readable && !containsDraftMarker(inputs.notices.contents),
+                inputs.notices,
+                ready: !containsReleaseDraftMarker(inputs.notices.contents),
                 notes: "Notice packet must be final against the selected release allowlist."
             ),
-            requirement(
+            signoffRequirement(
                 .fixtureProvenance,
-                "docs/fixture-provenance.md",
-                text: inputs.fixtureProvenance,
-                ready: inputs.fixtureProvenance.readable
-                    && !containsDraftMarker(inputs.fixtureProvenance.contents),
+                inputs.releaseManifest,
+                roles: ["provenance"],
                 notes: "Fixture provenance must be confirmed before fixtures are included."
             )
         ]
     }
 
     private static func releaseBoundaryRequirements(
-        _ inputs: OpenSourceReleaseReadinessInputs
+        _ inputs: ReleaseReadinessInputs
     ) -> [OpenSourceReleaseRequirement] {
-        [
+        let manifest = inputs.releaseManifest.contents
+        let exclusions = releaseDocumentedExclusions(inputs.boundaryPolicy.contents)
+        let policyNote = inputs.boundaryPolicy.problem.map { " \($0)" } ?? ""
+        return [
             requirement(
                 .releaseAllowlist,
-                "docs/release-manifest.md",
-                text: inputs.releaseManifest,
-                ready: inputs.releaseManifest.readable
-                    && inputs.releaseManifest.contents.contains("generated from an allowlist"),
-                notes: "Release candidates must be allowlist-generated, not raw-checkout archives."
+                inputs.releaseManifest,
+                ready: inputs.boundaryPolicy.problem == nil
+                    && !exclusions.isEmpty
+                    && manifest.contains("from a top-level allowlist")
+                    && manifest.contains(releaseBoundaryPolicyPath),
+                notes: "Release candidates must be allowlist-generated, not raw-checkout archives: the manifest "
+                    + "says so and names \(releaseBoundaryPolicyPath), which has a "
+                    + "[documented-release-exclusion] section." + policyNote
             ),
             requirement(
                 .internalEvidenceExclusion,
-                "docs/release-manifest.md",
-                text: inputs.releaseManifest,
-                ready: releaseManifestExcludesInternalEvidence(inputs.releaseManifest),
-                notes: "Internal evidence, generated analysis, and unclear media/captures must stay excluded."
+                inputs.releaseManifest,
+                ready: inputs.boundaryPolicy.problem == nil
+                    && releaseInternalExclusions.allSatisfy(exclusions.contains)
+                    && manifest.contains("## Exclude")
+                    && manifest.contains("private, internal, reverse-engineering, research and local archive material")
+                    && manifest.contains(releaseBoundaryPolicyPath),
+                notes: "Internal evidence, generated analysis, and unclear media/captures must stay excluded: by "
+                    + "the manifest's Exclude list and by \(releaseInternalExclusions.joined(separator: ", ")) "
+                    + "in the policy." + policyNote
             ),
             requirement(
                 .externalSwiftDependencies,
-                "Package.swift",
-                text: inputs.packageManifest,
-                ready: inputs.packageManifest.readable && !inputs.packageManifest.contents.contains(".package("),
+                inputs.packageManifest,
+                ready: !inputs.packageManifest.contents.contains(".package("),
                 notes: "SwiftPM manifest must stay free of external package dependencies until license review is rerun."
             )
         ]
     }
 
-    private static func signoffRequirements(
-        _ inputs: OpenSourceReleaseReadinessInputs
-    ) -> [OpenSourceReleaseRequirement] {
+    private static func signoffRequirements(_ inputs: ReleaseReadinessInputs) -> [OpenSourceReleaseRequirement] {
         [
-            requirement(
+            signoffRequirement(
                 .reviewerSignoff,
-                "docs/final-review-packet.md",
-                text: inputs.finalReviewPacket,
-                ready: inputs.finalReviewPacket.readable
-                    && !containsDraftMarker(inputs.finalReviewPacket.contents),
+                inputs.releaseManifest,
+                roles: ["maintainer", "legal", "clean-room", "release"],
                 notes: "Maintainer, legal, clean-room, and release reviewer signoff must be recorded."
             ),
             requirement(
                 .publicReleaseApproval,
-                "docs/release-manifest.md",
-                text: inputs.releaseManifest,
-                ready: inputs.releaseManifest.readable
-                    && releaseManifestHasStandalonePassVerdict(inputs.releaseManifest.contents),
-                notes: "Public release approval remains blocked until the manifest and review packet reach PASS."
+                inputs.releaseManifest,
+                ready: releaseManifestIsApproved(inputs.releaseManifest.contents),
+                notes: "Public release approval needs the line VERDICT: PASS, and no other VERDICT line, "
+                    + "in the release manifest."
             )
         ]
     }
 
-    private static func releaseManifestExcludesInternalEvidence(_ releaseManifest: ReadTextResult) -> Bool {
-        releaseManifest.readable
-            && releaseManifest.contents.contains("archive/**")
-            && releaseManifest.contents.contains("private/**")
-            && releaseManifest.contents.contains("tools/release-boundary-policy.txt")
-            && releaseManifest.contents.contains("reverse-engineering/**")
-            && releaseManifest.contents.contains("Exclude By Default")
+    /// Met only when the manifest has a sign-off line with a name and a date for every role.
+    private static func signoffRequirement(
+        _ kind: OpenSourceReleaseRequirementKind,
+        _ manifest: ReleaseSourceFile,
+        roles: [String],
+        notes: String
+    ) -> OpenSourceReleaseRequirement {
+        let missing = roles.filter { !releaseManifestHasSignoff(manifest.contents, role: $0) }
+        let wanted = missing.map { "Sign-off \($0): Name, YYYY-MM-DD" }.joined(separator: "; ")
+        return requirement(
+            kind,
+            manifest,
+            ready: missing.isEmpty,
+            notes: missing.isEmpty
+                ? notes
+                : "\(notes) A person adds to \(manifest.path), each on a line of its own: \(wanted)."
+        )
     }
 
     private static func requirement(
         _ kind: OpenSourceReleaseRequirementKind,
-        _ sourcePath: String,
-        text: ReadTextResult,
+        _ file: ReleaseSourceFile,
         ready: Bool,
         notes: String
     ) -> OpenSourceReleaseRequirement {
-        OpenSourceReleaseRequirement(
+        let finalized = file.problem == nil && ready
+        return OpenSourceReleaseRequirement(
             kind: kind,
-            sourcePath: sourcePath,
-            present: text.exists,
-            finalized: ready,
-            releaseBlocking: !ready,
-            notes: text.notes(appendingTo: notes, sourcePath: sourcePath)
+            sourcePath: file.path,
+            present: file.exists,
+            finalized: finalized,
+            releaseBlocking: !finalized,
+            notes: file.problem.map { "\(notes) \($0)" } ?? notes
         )
-    }
-
-    private static func readText(
-        _ relativePath: String,
-        repositoryRoot: URL
-    ) -> ReadTextResult {
-        let url = repositoryRoot.appendingPathComponent(relativePath)
-        do {
-            return .found(try String(contentsOf: url, encoding: .utf8))
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
-            return .absent
-        } catch {
-            return .readError(error)
-        }
-    }
-
-    private static func containsDraftMarker(_ text: String) -> Bool {
-        let normalized = text.lowercased()
-        return [
-            "placeholder",
-            "pending",
-            "not final",
-            "not selected",
-            "deferred",
-            "not confirmed",
-            "missing",
-            "reviewer decisions pending",
-            "signoff pending",
-            "verdict: partial",
-            PlaceholderDetection.manualEvidenceToken
-        ].contains { normalized.contains($0) }
-    }
-
-    private static func releaseManifestHasStandalonePassVerdict(_ text: String) -> Bool {
-        text.components(separatedBy: "\n")
-            .contains { $0.trimmingCharacters(in: .whitespaces) == "Verdict: PASS" }
-    }
-
-    private struct OpenSourceReleaseReadinessInputs {
-        var license: ReadTextResult
-        var legalOverview: ReadTextResult
-        var notices: ReadTextResult
-        var fixtureProvenance: ReadTextResult
-        var releaseManifest: ReadTextResult
-        var finalReviewPacket: ReadTextResult
-        var packageManifest: ReadTextResult
-    }
-
-    private enum ReadTextResult {
-        case found(String)
-        case absent
-        case readError(Error)
-
-        var exists: Bool {
-            switch self {
-            case .found, .readError:
-                true
-            case .absent:
-                false
-            }
-        }
-
-        var readable: Bool {
-            switch self {
-            case .found:
-                true
-            case .absent, .readError:
-                false
-            }
-        }
-
-        var contents: String {
-            switch self {
-            case .found(let contents):
-                contents
-            case .absent, .readError:
-                ""
-            }
-        }
-
-        func notes(appendingTo notes: String, sourcePath: String) -> String {
-            switch self {
-            case .found, .absent:
-                notes
-            case .readError(let error):
-                "\(notes) Read error for \(sourcePath): \(error.localizedDescription)"
-            }
-        }
     }
 }

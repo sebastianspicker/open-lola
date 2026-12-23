@@ -8,7 +8,10 @@ import Darwin
 import Foundation
 import OpenLolaSessionDomain
 
-private let maxLoLaOutgoingHandshakeDiscardedDatagrams = 64
+/// Newest sent, received and opaque entries an exchange keeps for the report.
+let maxLoLaHandshakeEvidenceEntries = 64
+/// Longest the initiator tries QUICKCONN beyond its handshake limit.
+let lolaQuickConnectGraceSeconds: TimeInterval = 5
 
 struct LoLaReceivedControlMessage {
     var message: String
@@ -41,57 +44,6 @@ struct LoLaReceivedControlMessage {
 struct LoLaParsedControlMessage {
     var parsed: (name: String, fields: [String: String])
     var failure: LoLaControlExchangeAttempt?
-}
-
-struct LoLaExchangeState {
-    var sentMessages: [String] = []
-    var receivedMessages: [String] = []
-    var opaqueControlDatagrams: [LoLaOpaqueControlDatagram] = []
-    var bytesTransferred = 0
-
-    mutating func recordSent(_ message: String, byteCount: Int) {
-        bytesTransferred += byteCount
-        sentMessages.append(message)
-    }
-
-    mutating func recordDiscarded(
-        _ received: LoLaReceivedControlMessage,
-        maximumOpaqueDatagrams: Int
-    ) {
-        bytesTransferred += received.bytesTransferred
-        if let opaqueDatagram = received.opaqueDatagram,
-            opaqueControlDatagrams.count < maximumOpaqueDatagrams
-        {
-            opaqueControlDatagrams.append(opaqueDatagram)
-        }
-    }
-
-    func success(parsedMessageName: String?, fields: [String: String]) -> LoLaControlExchangeAttempt {
-        lolaControlAttemptSuccess(
-            sentMessages: sentMessages,
-            receivedMessages: receivedMessages,
-            opaqueControlDatagrams: opaqueControlDatagrams,
-            bytesTransferred: bytesTransferred,
-            parsedMessageName: parsedMessageName,
-            fields: fields
-        )
-    }
-
-    func failure(
-        parsedMessageName: String?,
-        fields: [String: String],
-        runtimeError: Error
-    ) -> LoLaControlExchangeAttempt {
-        lolaControlAttemptFailure(
-            sentMessages: sentMessages,
-            receivedMessages: receivedMessages,
-            bytesTransferred: bytesTransferred,
-            opaqueControlDatagrams: opaqueControlDatagrams,
-            parsedMessageName: parsedMessageName,
-            fields: fields,
-            runtimeError: runtimeError
-        )
-    }
 }
 
 protocol LoLaOutgoingControlTransport: AnyObject {
@@ -136,7 +88,8 @@ private final class DarwinLoLaOutgoingControlTransport: LoLaOutgoingControlTrans
         if shouldBindLoLaTransmitControlPort(configuration) {
             try bindLoLaTransmitControlPort(socket: descriptor, configuration: configuration)
         }
-        try setExternalConnectorReceiveTimeout(socket: descriptor, seconds: configuration.durationSeconds)
+        // Every wait selects against its own deadline; this only bounds a read that select announced.
+        try setExternalConnectorReceiveTimeout(socket: descriptor, seconds: 1)
     }
 
     func send(_ message: String, host: String, port: UInt16) throws -> Int {
@@ -158,18 +111,22 @@ private final class DarwinLoLaOutgoingControlTransport: LoLaOutgoingControlTrans
             destinationPort: destinationPort,
             deadline: deadline,
             parsedMessageName: parsedMessageName,
-            fields: fields
+            fields: fields,
+            drops: state.drops,
+            cancellation: state.cancellation
         )
     }
 }
 
 func sendLoLaControlAttempt(
-    configuration: ExternalConnectorSessionConfiguration
+    configuration: ExternalConnectorSessionConfiguration,
+    cancellation: LoLaSessionCancellation
 ) throws -> LoLaControlExchangeAttempt {
     let transport = try DarwinLoLaOutgoingControlTransport()
     var attempt = try sendLoLaControlAttempt(
         configuration: configuration,
-        transport: transport
+        transport: transport,
+        cancellation: cancellation
     )
     if attempt.runtimeError == nil {
         attempt.terminalSession = try makeLoLaControlTerminalSession(
@@ -178,7 +135,8 @@ func sendLoLaControlAttempt(
             send: { message in
                 try transport.send(message, host: configuration.peer, port: configuration.controlPort)
             },
-            duplicateSocketForRetryResponder: { try transport.duplicateSocketForRetryResponder() }
+            duplicateSocketForRetryResponder: { try transport.duplicateSocketForRetryResponder() },
+            cancellation: cancellation.makeChild()
         )
     }
     return attempt
@@ -186,15 +144,17 @@ func sendLoLaControlAttempt(
 
 func sendLoLaControlAttempt(
     configuration: ExternalConnectorSessionConfiguration,
-    transport: LoLaOutgoingControlTransport
+    transport: LoLaOutgoingControlTransport,
+    cancellation: LoLaSessionCancellation = LoLaSessionCancellation()
 ) throws -> LoLaControlExchangeAttempt {
     guard !configuration.peer.isEmpty else {
         throw ExternalConnectorSessionError.lolaRequiresPeerForTx
     }
     try transport.prepare(configuration: configuration)
 
-    var state = LoLaExchangeState()
-    var discardedDatagrams = 0
+    var state = LoLaExchangeState(drops: LoLaHandshakeDrops(peer: configuration.peer), cancellation: cancellation)
+    let limit = TimeInterval(configuration.loLaInitiatorHandshakeSeconds)
+    let deadline = MonotonicDeadline(seconds: limit)
     do {
         let sessionID = try lolaControlSessionID(configuration.sessionID)
         let advertisedSourceIP = try lolaControlAdvertisedSourceIP(configuration)
@@ -205,7 +165,7 @@ func sendLoLaControlAttempt(
             state: &state,
             advertisedSourceIP: advertisedSourceIP,
             sessionID: sessionID,
-            discardedDatagrams: &discardedDatagrams
+            deadline: deadline
         )
 
         if let failure = parsedStatusAck.failure { return failure }
@@ -216,7 +176,9 @@ func sendLoLaControlAttempt(
             state: &state,
             advertisedSourceIP: advertisedSourceIP,
             parsedStatusAck: parsedStatusAck,
-            discardedDatagrams: &discardedDatagrams
+            deadline: MonotonicDeadline(
+                seconds: max(deadline.remainingSeconds, min(limit, lolaQuickConnectGraceSeconds))
+            )
         )
         if let failure = parsedQuickConnectAck.failure { return failure }
 
@@ -235,23 +197,26 @@ private func completeLoLaStatusCheckPhase(
     state: inout LoLaExchangeState,
     advertisedSourceIP: String,
     sessionID: Int,
-    discardedDatagrams: inout Int
+    deadline: MonotonicDeadline
 ) throws -> LoLaParsedControlMessage {
-    try sendLoLaStatusCheck(
-        configuration: configuration,
-        transport: transport,
-        state: &state,
-        advertisedSourceIP: advertisedSourceIP,
-        sessionID: sessionID
-    )
+    try state.throwIfStopped()
+    try state.offer {
+        try sendLoLaStatusCheck(
+            configuration: configuration,
+            transport: transport,
+            state: &$0,
+            advertisedSourceIP: advertisedSourceIP,
+            sessionID: sessionID
+        )
+    }
 
-    let deadline = MonotonicDeadline(seconds: TimeInterval(max(1, configuration.durationSeconds)))
     let statusAck = try receiveLoLaOutgoingHandshakeMessageWithRetries(
         transport: transport,
         state: &state,
         destinationPort: configuration.controlPort,
         deadline: deadline,
-        discardedDatagrams: &discardedDatagrams,
+        peerReject: try lolaQuickConnectPeerRejectExpectation(
+            configuration: configuration, sourceIP: advertisedSourceIP),
         resend: { state in
             try sendLoLaStatusCheck(
                 configuration: configuration,
@@ -281,8 +246,7 @@ private func completeLoLaStatusCheckPhase(
             configuration: configuration,
             transport: transport,
             advertisedSourceIP: advertisedSourceIP,
-            state: state,
-            discardedDatagrams: &discardedDatagrams
+            state: state
         )
         return LoLaParsedControlMessage(parsed: ("", [:]), failure: fallback)
     }
@@ -296,21 +260,19 @@ private func completeLoLaQuickConnectPhase(
     state: inout LoLaExchangeState,
     advertisedSourceIP: String,
     parsedStatusAck: LoLaParsedControlMessage,
-    discardedDatagrams: inout Int
+    deadline: MonotonicDeadline
 ) throws -> LoLaParsedControlMessage {
-    try sendLoLaQuickConnect(
-        configuration: configuration,
-        transport: transport,
-        state: &state,
-        sourceIP: advertisedSourceIP
-    )
-    let deadline = MonotonicDeadline(seconds: TimeInterval(max(1, configuration.durationSeconds)))
+    try state.throwIfStopped()
+    try state.offer {
+        try sendLoLaQuickConnect(
+            configuration: configuration, transport: transport, state: &$0, sourceIP: advertisedSourceIP
+        )
+    }
     return try receiveLoLaOutgoingHandshakeMessageWithRetries(
         transport: transport,
         state: &state,
         destinationPort: configuration.controlPort,
         deadline: deadline,
-        discardedDatagrams: &discardedDatagrams,
         parsedMessageName: parsedStatusAck.parsed.name,
         fields: parsedStatusAck.parsed.fields,
         peerReject: try lolaQuickConnectPeerRejectExpectation(
@@ -338,26 +300,32 @@ private func sendLoLaQuickConnectFallback(
     configuration: ExternalConnectorSessionConfiguration,
     transport: LoLaOutgoingControlTransport,
     advertisedSourceIP: String,
-    state: LoLaExchangeState,
-    discardedDatagrams: inout Int
+    state: LoLaExchangeState
 ) throws -> LoLaControlExchangeAttempt {
     var state = state
-    try sendLoLaQuickConnect(
-        configuration: configuration,
-        transport: transport,
-        state: &state,
-        sourceIP: advertisedSourceIP
-    )
+    try state.throwIfStopped()
+    try state.offer {
+        try sendLoLaQuickConnect(
+            configuration: configuration, transport: transport, state: &$0, sourceIP: advertisedSourceIP
+        )
+    }
 
-    let deadline = MonotonicDeadline(seconds: TimeInterval(max(1, configuration.durationSeconds)))
-    let quickConnectAck = try receiveLoLaOutgoingHandshakeMessage(
+    let limit = TimeInterval(configuration.loLaInitiatorHandshakeSeconds)
+    let quickConnectAck = try receiveLoLaOutgoingHandshakeMessageWithRetries(
         transport: transport,
         state: &state,
         destinationPort: configuration.controlPort,
-        deadline: deadline,
-        discardedDatagrams: &discardedDatagrams,
+        deadline: MonotonicDeadline(seconds: min(limit, lolaQuickConnectGraceSeconds)),
         peerReject: try lolaQuickConnectPeerRejectExpectation(
-            configuration: configuration, sourceIP: advertisedSourceIP)
+            configuration: configuration, sourceIP: advertisedSourceIP),
+        resend: { state in
+            try sendLoLaQuickConnect(
+                configuration: configuration,
+                transport: transport,
+                state: &state,
+                sourceIP: advertisedSourceIP
+            )
+        }
     ) { parsed, received, state in
         try validateLoLaQuickConnectAck(
             parsed,
@@ -433,7 +401,6 @@ func receiveLoLaOutgoingHandshakeMessage(
     state: inout LoLaExchangeState,
     destinationPort: UInt16,
     deadline: MonotonicDeadline,
-    discardedDatagrams: inout Int,
     parsedMessageName: String? = nil,
     fields: [String: String] = [:],
     peerReject: LoLaPeerRejectExpectation? = nil,
@@ -468,6 +435,7 @@ func receiveLoLaOutgoingHandshakeMessage(
                 parsedMessageName: parsedMessageName, fields: fields
             ) { return rejected }
             if try validate(candidate, received, state) == nil {
+                state.drops.accept()
                 return parseLoLaExchangeControlMessage(
                     received,
                     state: &state,
@@ -478,22 +446,7 @@ func receiveLoLaOutgoingHandshakeMessage(
         } catch {
             // The packet is intentionally discarded below. Its full bytes never enter a report.
         }
-        state.recordDiscarded(
-            received,
-            maximumOpaqueDatagrams: maxLoLaOutgoingHandshakeDiscardedDatagrams
-        )
-        discardedDatagrams += 1
-        guard discardedDatagrams <= maxLoLaOutgoingHandshakeDiscardedDatagrams else {
-            return LoLaParsedControlMessage(
-                parsed: ("", [:]),
-                failure: state.failure(
-                    parsedMessageName: parsedMessageName,
-                    fields: fields,
-                    runtimeError: ExternalConnectorSessionError.socketFailed(
-                        "too many unexpected LoLa handshake datagrams"
-                    )
-                ))
-        }
+        state.recordDiscarded(received)
     }
 }
 
@@ -503,15 +456,23 @@ func parseLoLaExchangeControlMessage(
     parsedMessageName: String? = nil,
     fields: [String: String] = [:]
 ) -> LoLaParsedControlMessage {
-    parseReceivedLoLaControlMessage(
+    // Copies, because the bounded arrays are observed properties: two inout accesses would overlap.
+    var receivedMessages = state.receivedMessages
+    var bytesTransferred = state.bytesTransferred
+    var opaqueControlDatagrams = state.opaqueControlDatagrams
+    let parsed = parseReceivedLoLaControlMessage(
         received,
         sentMessages: state.sentMessages,
-        receivedMessages: &state.receivedMessages,
-        bytesTransferred: &state.bytesTransferred,
-        opaqueControlDatagrams: &state.opaqueControlDatagrams,
+        receivedMessages: &receivedMessages,
+        bytesTransferred: &bytesTransferred,
+        opaqueControlDatagrams: &opaqueControlDatagrams,
         parsedMessageName: parsedMessageName,
         fields: fields
     )
+    state.receivedMessages = receivedMessages
+    state.bytesTransferred = bytesTransferred
+    state.opaqueControlDatagrams = opaqueControlDatagrams
+    return parsed
 }
 
 func validateLoLaStatusAck(

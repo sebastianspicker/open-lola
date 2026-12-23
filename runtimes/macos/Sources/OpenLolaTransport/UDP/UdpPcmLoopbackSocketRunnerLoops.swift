@@ -6,31 +6,6 @@ import Dispatch
 import Foundation
 import OpenLolaEvidenceModels
 
-struct UdpPcmLoopbackSenderResult {
-    let metrics: UdpPcmLoopbackMetrics
-    let averageRttMicroseconds: Double
-}
-
-private struct UdpPcmLoopbackSenderAccounting {
-    var sentBytesBySequence: [UInt64: Data] = [:]
-    var seenEchoes = Set<UInt64>()
-    var expectedSequence: UInt64?
-    var rtts: [Double] = []
-    var packetsEchoed = 0
-    var byteExactEcho = true
-    var duplicatePackets = 0
-    var outOfOrderPackets = 0
-    var malformedEchoPackets = 0
-    var wrongSizeEchoPackets = 0
-    var fatalReceiveErrors = 0
-}
-
-private struct LoopbackProbeContext {
-    let sequenceNumber: UInt64
-    let senderFrameIndex: UInt64
-    let packetMode: UdpPcmPacketMode
-}
-
 struct UdpPcmLoopbackLooperResult {
     let packetsEchoed: Int
     let receiveErrors: Int
@@ -66,7 +41,7 @@ func runSender(
         metrics: result.metrics,
         diagnostics: diagnostics,
         notes: "UDP PCM loopback sender measured byte-exact echo RTT. " +
-"RTT/2 is only an estimate, not proven one-way audio latency."
+"RTT/2 is only an estimate, not proven one-way audio latency." + result.notes
     )
 }
 
@@ -86,13 +61,14 @@ func runLooper(
         expectedByteCount: expectedByteCount(configuration.packetMode),
         expectedPackets: configuration.packetCount,
         durationSeconds: configuration.durationSeconds,
+        packetIntervalNanoseconds: packetIntervalNanoseconds(configuration.packetMode),
         debug: &debug
     )
     let metrics = makeLooperMetrics(result: result)
     return makeLooperReport(
         configuration: configuration,
         metrics: metrics,
-        notes: "Looper echoed received datagrams unchanged. Sender report carries RTT evidence."
+        notes: looperNotes("Looper echoed received datagrams unchanged.", result: result)
     )
 }
 
@@ -161,148 +137,12 @@ func makeLooperMetrics(result: UdpPcmLoopbackLooperResult) -> UdpPcmLoopbackMetr
     )
 }
 
-func runSenderLoop(
-    socket: Int32,
-    configuration: UdpPcmLoopbackRunConfiguration,
-    debug: inout DebugTrace
-) throws -> UdpPcmLoopbackSenderResult {
-    var accounting = UdpPcmLoopbackSenderAccounting()
-    let intervalNanoseconds = packetIntervalNanoseconds(configuration.packetMode)
-    let start = DispatchTime.now().uptimeNanoseconds
-    let expectedBytes = expectedByteCount(configuration.packetMode)
-
-    for index in 0..<configuration.packetCount {
-        let probe = LoopbackProbeContext(
-            sequenceNumber: UInt64(index),
-            senderFrameIndex: UInt64(index * configuration.packetMode.framesPerPacket),
-            packetMode: configuration.packetMode
-        )
-        let sentAt = try sendLoopbackProbe(
-            socket: socket,
-            probe: probe,
-            sentBytesBySequence: &accounting.sentBytesBySequence,
-            debug: &debug
-        )
-
-        if let echo = try waitForConnectedEcho(
-            socket: socket,
-            byteCount: expectedBytes,
-            timeoutMicroseconds: connectedEchoTimeoutMicroseconds(packetIntervalNanoseconds: intervalNanoseconds),
-            accounting: &accounting
-        ) {
-            recordConnectedEcho(
-                echo,
-                sentAt: sentAt,
-                fallbackSequence: probe.sequenceNumber,
-                accounting: &accounting,
-                debug: &debug
-            )
-        }
-
-        let nextDeadline = start + (UInt64(index + 1) * intervalNanoseconds)
-        sleepUntilUptimeNanoseconds(nextDeadline)
-    }
-
-    let metrics = makeSenderLoopMetrics(configuration: configuration, accounting: accounting)
-    return UdpPcmLoopbackSenderResult(
-        metrics: metrics,
-        averageRttMicroseconds: average(accounting.rtts)
-    )
-}
-
-private func sendLoopbackProbe(
-    socket: Int32,
-    probe: LoopbackProbeContext,
-    sentBytesBySequence: inout [UInt64: Data],
-    debug: inout DebugTrace
-) throws -> UInt64 {
-    let packet = makeProbePacket(
-        sequenceNumber: probe.sequenceNumber,
-        senderFrameIndex: probe.senderFrameIndex,
-        packetMode: probe.packetMode
-    )
-    let data = try packet.encoded()
-    sentBytesBySequence[probe.sequenceNumber] = data
-    let sentAt = DispatchTime.now().uptimeNanoseconds
-    try sendConnectedDatagram(data, socket: socket)
-    debug.record(
-        event: "packet-sent",
-        fields: ["sequence": "\(probe.sequenceNumber)", "bytes": "\(data.count)"]
-    )
-    return sentAt
-}
-
-private func recordConnectedEcho(
-    _ echo: Data,
-    sentAt: UInt64,
-    fallbackSequence: UInt64,
-    accounting: inout UdpPcmLoopbackSenderAccounting,
-    debug: inout DebugTrace
-) {
-    let receivedAt = DispatchTime.now().uptimeNanoseconds
-    let decoded = try? UdpPcmPacket.decode(echo)
-    if let decoded {
-        recordDecodedEcho(decoded.header.sequenceNumber, echo: echo, accounting: &accounting)
-    } else {
-        accounting.byteExactEcho = false
-    }
-    accounting.packetsEchoed += 1
-    accounting.rtts.append(Double(receivedAt - sentAt) / 1_000)
-    debug.record(
-        event: "packet-echoed",
-        fields: ["sequence": "\(decoded?.header.sequenceNumber ?? fallbackSequence)", "bytes": "\(echo.count)"]
-    )
-}
-
-private func recordDecodedEcho(
-    _ echoedSequence: UInt64,
-    echo: Data,
-    accounting: inout UdpPcmLoopbackSenderAccounting
-) {
-    if accounting.seenEchoes.contains(echoedSequence) {
-        accounting.duplicatePackets += 1
-    }
-    if let expectedSequence = accounting.expectedSequence, echoedSequence < expectedSequence {
-        accounting.outOfOrderPackets += 1
-    }
-    accounting.expectedSequence = echoedSequence &+ 1
-    accounting.seenEchoes.insert(echoedSequence)
-    if accounting.sentBytesBySequence[echoedSequence] != echo {
-        accounting.byteExactEcho = false
-    }
-}
-
-private func makeSenderLoopMetrics(
-    configuration: UdpPcmLoopbackRunConfiguration,
-    accounting: UdpPcmLoopbackSenderAccounting
-) -> UdpPcmLoopbackMetrics {
-    let delivery = UdpPcmLoopbackMetrics.Delivery(
-        packetsSent: configuration.packetCount,
-        packetsEchoed: accounting.packetsEchoed,
-        lostPackets: max(0, configuration.packetCount - accounting.seenEchoes.count),
-        duplicatePackets: accounting.duplicatePackets,
-        outOfOrderPackets: accounting.outOfOrderPackets,
-        malformedEchoPackets: accounting.malformedEchoPackets,
-        wrongSizeEchoPackets: accounting.wrongSizeEchoPackets,
-        fatalReceiveErrors: accounting.fatalReceiveErrors
-    )
-    let timing = UdpPcmLoopbackMetrics.Timing(
-        rtt: loopbackTimingMetrics(for: accounting.rtts),
-        oneWayEstimateMicroseconds: percentile(accounting.rtts, rank: 0.50) / 2,
-        jitterP99Microseconds: jitterP99Microseconds(for: accounting.rtts)
-    )
-    return UdpPcmLoopbackMetrics(
-        delivery: delivery,
-        byteExactEcho: accounting.byteExactEcho,
-        timing: timing
-    )
-}
-
 func runLooperLoop(
     socket: Int32,
     expectedByteCount: Int,
     expectedPackets: Int,
     durationSeconds: Int,
+    packetIntervalNanoseconds: UInt64 = 0,
     debug: inout DebugTrace
 ) throws -> UdpPcmLoopbackLooperResult {
     try runUdpPcmLooperLoop(
@@ -310,7 +150,8 @@ func runLooperLoop(
             socket: socket,
             expectedByteCount: expectedByteCount,
             expectedPackets: expectedPackets,
-            durationSeconds: durationSeconds
+            durationSeconds: durationSeconds,
+            packetIntervalNanoseconds: packetIntervalNanoseconds
         ),
         debug: &debug,
         io: UdpPcmLooperLoopIO(
@@ -325,6 +166,9 @@ struct UdpPcmLooperLoopRequest {
     let expectedByteCount: Int
     let expectedPackets: Int
     let durationSeconds: Int
+    let packetIntervalNanoseconds: UInt64
+    /// How long to wait for the first probe before the duration would start.
+    var startLimitSeconds = 30
 }
 
 struct UdpPcmLooperLoopIO<Datagram> {
@@ -337,7 +181,8 @@ func runUdpPcmLooperLoop<Datagram>(
     debug: inout DebugTrace,
     io: UdpPcmLooperLoopIO<Datagram>
 ) throws -> UdpPcmLoopbackLooperResult {
-    let deadline = try routeDeadlineNanoseconds(durationSeconds: request.durationSeconds)
+    // The duration counts from the first probe, so a sender that starts later is not cut off.
+    var deadline = try routeDeadlineNanoseconds(durationSeconds: request.startLimitSeconds)
     var echoed = 0
     var errors = 0
     var consecutiveErrors = 0
@@ -349,7 +194,10 @@ func runUdpPcmLooperLoop<Datagram>(
                 continue
             }
             consecutiveErrors = 0
-            if try io.echo(received, request.socket, request.expectedByteCount, &debug) {
+            if try echoTryingRefusedSendAgain(received, request: request, io: io, debug: &debug) {
+                if echoed == 0 {
+                    deadline = try looperDeadlineNanoseconds(request)
+                }
                 echoed += 1
             }
         } catch UdpPcmRouteProbeError.receiveFailed(let error)
@@ -368,6 +216,45 @@ func runUdpPcmLooperLoop<Datagram>(
     return UdpPcmLoopbackLooperResult(packetsEchoed: echoed, receiveErrors: errors)
 }
 
+/// The last probes are sent at the end of the duration, so the looper goes on for the echo timeout.
+private func looperDeadlineNanoseconds(_ request: UdpPcmLooperLoopRequest) throws -> UInt64 {
+    let echoTimeout = connectedEchoTimeoutMicroseconds(
+        packetIntervalNanoseconds: request.packetIntervalNanoseconds
+    )
+    return try routeDeadlineNanoseconds(durationSeconds: request.durationSeconds) + echoTimeout * 1_000
+}
+
+private func echoTryingRefusedSendAgain<Datagram>(
+    _ received: Datagram,
+    request: UdpPcmLooperLoopRequest,
+    io: UdpPcmLooperLoopIO<Datagram>,
+    debug: inout DebugTrace
+) throws -> Bool {
+    var echoed = false
+    var refusal: (any Error)?
+    let retryDeadline = DispatchTime.now().uptimeNanoseconds + request.packetIntervalNanoseconds
+    _ = try sendWithShortRetry(retryDeadline: retryDeadline) {
+        do {
+            echoed = try io.echo(received, request.socket, request.expectedByteCount, &debug)
+            refusal = nil
+            return true
+        } catch UdpPcmRouteProbeError.sendFailed(let code)
+            where code == EAGAIN || code == EWOULDBLOCK || udpSendErrorDropsDatagram(code) {
+            refusal = UdpPcmRouteProbeError.sendFailed(code)
+            return false
+        }
+    }
+    if let refusal {
+        throw refusal
+    }
+    return echoed
+}
+
+func looperNotes(_ lead: String, result: UdpPcmLoopbackLooperResult) -> String {
+    "\(lead) Sender report carries RTT evidence. Receive and send errors: \(result.receiveErrors)."
+        + (result.packetsEchoed == 0 ? " No probe arrived." : "")
+}
+
 private func echoAddressedLooperDatagram(
     _ received: ReceivedDatagram,
     socket: Int32,
@@ -376,50 +263,10 @@ private func echoAddressedLooperDatagram(
 ) throws -> Bool {
     guard received.data.count == expectedByteCount,
           (try? UdpPcmPacket.decode(received.data)) != nil else {
-        debug.record(
-            event: "non-pcm-datagram-ignored",
-            fields: ["bytes": "\(received.data.count)"]
-        )
+        debug.recordPacket(event: "non-pcm-datagram-ignored", bytes: received.data.count)
         return false
     }
     try sendDatagram(received.data, socket: socket, address: received.address)
-    debug.record(event: "packet-looped", fields: ["bytes": "\(received.data.count)"])
+    debug.recordPacket(event: "packet-looped", bytes: received.data.count)
     return true
-}
-
-private func waitForConnectedEcho(
-    socket: Int32,
-    byteCount: Int,
-    timeoutMicroseconds: UInt64,
-    accounting: inout UdpPcmLoopbackSenderAccounting
-) throws -> Data? {
-    let deadline = try routeDeadlineNanoseconds(timeoutMicroseconds: timeoutMicroseconds)
-    while DispatchTime.now().uptimeNanoseconds < deadline {
-        do {
-            if let data = try receiveDatagramIfAvailable(socket: socket, byteCount: byteCount) {
-                guard data.count == byteCount else {
-                    accounting.wrongSizeEchoPackets += 1
-                    continue
-                }
-                guard (try? UdpPcmPacket.decode(data)) != nil else {
-                    accounting.malformedEchoPackets += 1
-                    continue
-                }
-                return data
-            }
-        } catch UdpPcmRouteProbeError.receiveFailed(let error)
-            where isFatalConnectedUdpReceiveError(error) {
-            accounting.fatalReceiveErrors += 1
-            return nil
-        }
-        let now = DispatchTime.now().uptimeNanoseconds
-        guard deadline > now else {
-            break
-        }
-        try waitForReadableSocket(
-            socket: socket,
-            timeoutMicroseconds: min(1_000, max(1, (deadline - now) / 1_000))
-        )
-    }
-    return nil
 }

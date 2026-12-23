@@ -13,14 +13,31 @@ struct UltraGridRuntimeMediaReportBuilder {
         let zeroTransmission = context.configuration.role.transmits
             && context.configuration.mediaPacketCount > 0
             && context.transmittedDatagramCount == 0
+            && !context.stoppedBeforeTransmission
         let error = context.runtimeError ?? (zeroTransmission ? noTransmissionError : nil)
-        return UltraGridCompatibilityMediaReport(UltraGridCompatibilityMediaReportInput(
+        var report = UltraGridCompatibilityMediaReport(UltraGridCompatibilityMediaReportInput(
             identity: identity,
             packets: packets,
             quality: quality,
             reports: reports,
             evidence: evidence(runtimeError: error, zeroTransmission: zeroTransmission)
         ))
+        if let totals = context.totals { report.apply(totals) }
+        if context.configuration.role.receives { addReceiveCounts(to: &report) }
+        return report
+    }
+
+    private func addReceiveCounts(to report: inout UltraGridCompatibilityMediaReport) {
+        // A receiver that hands back its datagrams refuses them in the observer, not at the socket.
+        let plaintext = context.refusals.plaintext + context.tallies.plaintextRefused
+        report.rejectedForeignDatagramCount = context.refusals.foreign
+        report.rejectedPlaintextDatagramCount = plaintext
+        report.senderTakeoverCount = context.senderTakeoverCount
+        report.videoPartialBoundaryFrameCount = context.tallies.videoPartialBoundaryFrames
+        report.videoFramesNotReceivedCount = context.tallies.videoFramesNotReceived
+        if plaintext > 0 {
+            report.notes += " \(plaintext) unencrypted media datagram(s) were refused because encryption is configured."
+        }
     }
 
     private var noTransmissionError: String {

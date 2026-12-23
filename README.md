@@ -64,20 +64,24 @@ not confused with a field measurement.
   <img src=".github/assets/open-lola-signal-desk-light.png" alt="Open LoLa Signal Desk showing a validated session: worst-peer audio p99 of 4.7 ms, packet loss 0.0%, jitter p99 0.3 ms, and a four-stage evidence chain from source to validated.">
 </picture>
 
-_Offline render of the real SwiftUI views with synthetic data. It is not a live
-measurement._
+_Offline render of an earlier layout of the SwiftUI views with synthetic data.
+It is not a live measurement._
 
-The app has four workspaces:
+The app has four stages:
 
-| Workspace | What it is for |
+| Stage | What it is for |
 |---|---|
-| **Session** | Arm and run a session, and follow its progress |
-| **Setup** | Devices, routing, and the direct-peer connection |
-| **Monitor** | Streams, packet fixtures, and local preview |
-| **Evidence** | Report validation and diagnostics |
+| **Configure** | Pick media devices and peer connection settings |
+| **Check** | See the selected formats and peers next to local readiness |
+| **Run** | Follow the signal path, process status, recorded values, and local preview |
+| **Review** | See whether the run finished and whether its report validated |
 
-The browser demo in [web/demo](web/demo) shows the same four workspaces with
-fixture data, not live hardware:
+Workspaces holds Session, Devices, Routing, Streams, Packet Monitor, Validation,
+and Diagnostics.
+
+The browser demo in [web/demo](web/demo) has its own tabs (Session, Setup,
+Monitor, Evidence, Screenshots), which differ from the app. It shows fixture
+data, not live hardware:
 
 <p align="center">
   <img width="49%" src="web/demo/assets/tour/demo-session.png" alt="Session workspace: a next-action card, a staged audio path, and audio health marked Not measured.">
@@ -108,7 +112,7 @@ or safety on hostile networks. Nothing is signed, notarized, or distributed.
 | `runtimes/rust-station/` | Windows and Linux LoLa 2.0 station with native and diagnostic backends | Rust, egui, ALSA, V4L2, PortAudio, XIMEA, Npcap | Cargo package and `rusty-lola` executable | [Rust station](runtimes/rust-station/README.md) |
 | `interop/lola2/` | Versioned synthetic wire corpus shared by both runtimes | JSON | Read by Rust checks and optional local macOS corpus tests | [Corpus](interop/lola2/README.md) |
 | `web/demo/` | Fixture-backed Signal Desk walkthrough | Static HTML, CSS, JavaScript | Served by any static file server | This README |
-| `tools/` | Checks, local packaging, release export, and interoperability helpers | Shell, Python, Swift, PowerShell | Run from the repository root | [Tool index](tools/README.md) |
+| `tools/` | Checks, local packaging, release export, and interoperability helpers | Shell, Python, Swift | Run from the repository root | [Tool index](tools/README.md) |
 | `third_party/` | Vendored Opus and JPEG XS source | C/C++ and upstream support files | Opus is always built; JPEG XS only in an opt-in build | [Third-party notices](THIRD_PARTY_NOTICES.md) |
 
 [docs/architecture.md](docs/architecture.md) covers the macOS Swift targets,
@@ -231,6 +235,7 @@ report and settings formats, and the documented wire and corpus behavior. See
 Control and media traffic is not authenticated. Use an isolated, trusted network
 and executables you have reviewed. Read [SECURITY.md](SECURITY.md) before you run
 a listener or use the process, DLL, SSH, or packet-capture integrations.
+[ALPHA_KNOWN_ISSUES.md](ALPHA_KNOWN_ISSUES.md) lists what does not work yet.
 
 ## Contributing and releases
 

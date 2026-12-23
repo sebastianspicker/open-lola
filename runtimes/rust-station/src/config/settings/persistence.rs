@@ -1,7 +1,9 @@
 use super::types::*;
 use super::{
-    MAX_AUDIO_PCM_BYTES, MAX_FRAME_BYTES, MAX_SESSION_QUEUE_BYTES, SETTINGS_SCHEMA_VERSION,
+    MAX_AUDIO_PCM_BYTES, MAX_FRAME_BYTES, MAX_NPCAP_PACKET_SIZE, MAX_SESSION_QUEUE_BYTES,
+    SETTINGS_SCHEMA_VERSION,
 };
+use crate::protocol::{MediaSettings as ProtocolMediaSettings, MAX_FRAME_RATE};
 use serde::{Deserialize, Deserializer};
 use std::fmt;
 use std::fs;
@@ -57,6 +59,8 @@ impl<'de> Deserialize<'de> for StationSettings {
         }
         network.raw_media_plane = false;
         network.use_raw_pcap = false;
+        let mut video = wire.video;
+        read_wide_bpp_as_sent(&mut video);
         if network.receive_queue_depth > 0 {
             network.audio_receive_queue_depth = network.receive_queue_depth;
             network.video_receive_queue_depth = network.receive_queue_depth;
@@ -64,6 +68,13 @@ impl<'de> Deserialize<'de> for StationSettings {
         if network.receive_prefill > 0 {
             network.audio_receive_prefill = network.receive_prefill;
             network.video_receive_prefill = network.receive_prefill;
+            // The legacy setting had no depth of its own to keep the prefill within.
+            for depth in [
+                &mut network.audio_receive_queue_depth,
+                &mut network.video_receive_queue_depth,
+            ] {
+                *depth = (*depth).max(network.receive_prefill);
+            }
         }
         // The legacy UI used zero to request minimum latency.
         network.audio_receive_queue_depth = network.audio_receive_queue_depth.max(1);
@@ -73,20 +84,53 @@ impl<'de> Deserialize<'de> for StationSettings {
         Ok(Self {
             schema_version: SETTINGS_SCHEMA_VERSION,
             audio,
-            video: wire.video,
+            video,
             network,
             recording: wire.recording,
         })
     }
 }
 
+/// 16 and 32 bits per pixel were accepted once, but went out as 8 and 24.
+fn read_wide_bpp_as_sent(video: &mut VideoSettings) {
+    let sent = match video.bpp {
+        16 => 8,
+        32 => 24,
+        _ => return,
+    };
+    eprintln!(
+        "settings: video bpp {} is read as {sent}, which is what was sent",
+        video.bpp
+    );
+    video.bpp = sent;
+}
+
 impl StationSettings {
+    /// The media fields a QUICKCONN carries for these settings.
+    pub(crate) fn protocol_media(&self) -> ProtocolMediaSettings {
+        ProtocolMediaSettings {
+            sample_rate: self.audio.sample_rate,
+            bits_per_sample: u32::from(self.audio.bits_per_sample),
+            channels: u32::from(self.audio.channels),
+            fps: self.video.fps,
+            bits_per_pixel: self.video.bpp,
+            width: self.video.width,
+            height: self.video.height,
+            compression: u32::from(self.video.compression),
+            bayer: self.video.bayer,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), SettingsError> {
         let audio_bytes = validate_audio(&self.audio)?;
         let frame_bytes = validate_video(&self.video)?;
         validate_network(&self.network)?;
         validate_receive_queues(&self.network, audio_bytes, frame_bytes)?;
-        validate_recording(&self.recording)
+        validate_recording(&self.recording)?;
+        // Last, so that the checks above name their field first.
+        self.protocol_media()
+            .validate()
+            .map_err(|error| SettingsError::Validation(error.to_string()))
     }
 }
 
@@ -137,14 +181,14 @@ fn validate_video(v: &VideoSettings) -> Result<u64, SettingsError> {
             "video width, height, and fps must be greater than zero".into(),
         ));
     }
-    if v.fps > 480 {
-        return Err(SettingsError::Validation(
-            "video fps must not exceed 480".into(),
-        ));
+    if v.fps > MAX_FRAME_RATE {
+        return Err(SettingsError::Validation(format!(
+            "video fps must not exceed {MAX_FRAME_RATE}"
+        )));
     }
-    if !matches!(v.bpp, 8 | 16 | 24 | 32) {
+    if !matches!(v.bpp, 8 | 24) {
         return Err(SettingsError::Validation(
-            "video bpp must be 8, 16, 24, or 32".into(),
+            "video bpp must be 8 or 24".into(),
         ));
     }
     if !crate::video::JPEG_QUALITY_RANGE.contains(&v.jpeg_quality) {
@@ -163,13 +207,6 @@ fn validate_video(v: &VideoSettings) -> Result<u64, SettingsError> {
     ) {
         return Err(SettingsError::Validation(
             "video bayer_pattern must be BGGR, RGGB, GBRG, or GRBG".into(),
-        ));
-    }
-    if !v.incomplete_frame_threshold_pct.is_finite()
-        || !(0.0..=100.0).contains(&v.incomplete_frame_threshold_pct)
-    {
-        return Err(SettingsError::Validation(
-            "video incomplete_frame_threshold_pct must be finite and 0..=100".into(),
         ));
     }
     if v.backend == VideoBackend::V4l2 {
@@ -205,6 +242,9 @@ fn validate_network_packet_and_ports(network: &NetworkSettings) -> Result<(), Se
             "network video_packet_size must be 128..=8192".into(),
         ));
     }
+    if network.media_transport == MediaTransportKind::Npcap {
+        check_npcap_packet_size(network.video_packet_size)?;
+    }
     let ports = [network.control_port, network.audio_port, network.video_port];
     if ports.contains(&0) {
         return Err(SettingsError::Validation(
@@ -220,6 +260,16 @@ fn validate_network_packet_and_ports(network: &NetworkSettings) -> Result<(), Se
         return Err(SettingsError::Validation(
             "network session_id must fit in an unsigned 32-bit SID".into(),
         ));
+    }
+    Ok(())
+}
+
+/// Npcap sends each packet as one Ethernet frame; only the UDP stack fragments.
+pub(crate) fn check_npcap_packet_size(size: u32) -> Result<(), SettingsError> {
+    if size > MAX_NPCAP_PACKET_SIZE {
+        return Err(SettingsError::Validation(format!(
+            "network video_packet_size {size} exceeds the {MAX_NPCAP_PACKET_SIZE}-byte limit of Npcap; lower it or use UDP, which accepts up to 8192"
+        )));
     }
     Ok(())
 }

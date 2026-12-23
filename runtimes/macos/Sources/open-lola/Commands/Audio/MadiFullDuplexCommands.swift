@@ -56,7 +56,8 @@ private struct MadiFullDuplexCommandRun {
         let channelCount = try fdPositiveInt("--channels", values)
         let receiverMixPolicy = values["--receiver-mix"] ?? "identity-default"
         let rxBufferProfile = try fdRxBufferProfile(values["--rx-buffer-profile"] ?? "direct")
-        let configuration = try MadiFullDuplexSessionConfiguration.sourceLevel(MadiFullDuplexSourceLevelRequest(
+        let peerTimeoutSeconds = try fdPeerTimeoutSeconds(values)
+        var configuration = try MadiFullDuplexSessionConfiguration.sourceLevel(MadiFullDuplexSourceLevelRequest(
             session: MadiFullDuplexSourceLevelRequest.Session(
                 sessionID: values["--session-id"] ?? "m05-manual-full-duplex",
                 localPeerID: try fdRequired("--local-peer", values, label: "localPeerID"),
@@ -91,6 +92,7 @@ private struct MadiFullDuplexCommandRun {
                 policy: receiverMixPolicy
             )
         ))
+        configuration.peerBindTimeoutSeconds = Double(peerTimeoutSeconds)
         return configuration
     }
 }
@@ -116,6 +118,7 @@ private func parseKeyValues(_ arguments: [String]) throws -> [String: String] {
         "--local-stream-id",
         "--remote-stream-id",
         "--receiver-mix",
+        "--peer-timeout",
         "--output"
     ])
     var values: [String: String] = [:]
@@ -170,6 +173,14 @@ private func fdOptionalPositiveInt(_ key: String, _ values: [String: String]) th
         throw CommandError.invalidArgument("invalid positive integer for \(key)")
     }
     return value
+}
+
+private func fdPeerTimeoutSeconds(_ values: [String: String]) throws -> Int {
+    let seconds = try fdOptionalPositiveInt("--peer-timeout", values) ?? 30
+    guard seconds <= 600 else {
+        throw CommandError.invalidArgument("--peer-timeout must be 1 to 600 seconds")
+    }
+    return seconds
 }
 
 private func fdPort(_ values: [String: String]) throws -> UInt16 {

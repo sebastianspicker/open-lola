@@ -7,7 +7,9 @@ import OpenLolaMediaPlatform
 import Foundation
 import OpenLolaContracts
 
-/// Loads a headless report, probes native runtime readiness, and writes the shell smoke report.
+/// Builds a shell report from a validated headless report.
+///
+/// It starts no app, asks for no permission and compares no metrics, so none of that is attested.
 public enum NativeAppRuntimeSmoke {
     public static func run(
         configuration: NativeAppRuntimeSmokeConfiguration,
@@ -17,28 +19,28 @@ public enum NativeAppRuntimeSmoke {
             id: "m13-native-app-runtime-smoke",
             title: "M13 native app runtime smoke",
             capturedAt: ISO8601DateFormatter().string(from: Date()),
-            runMode: .measured
+            runMode: .synthetic
         )
         let metricsObserver = NativeMetricsObserverProfile(
             streamName: "app-runtime-\(headlessReport.id)-metrics",
-            readOnly: true,
+            readOnly: false,
             blocksRealtimePaths: false,
             publishesOnMainActor: true,
             pollingIntervalMilliseconds: 250
         )
         let realtimeBoundary = nativeAppRuntimeRealtimeBoundary()
         let permissions = NativePermissionReadiness(
-            microphoneUsageDescriptionPlanned: true,
-            cameraUsageDescriptionPlanned: true,
-            localNetworkUsageDescriptionPlanned: true,
-            networkClientEntitlementPlanned: true
+            microphoneUsageDescriptionPlanned: false,
+            cameraUsageDescriptionPlanned: false,
+            localNetworkUsageDescriptionPlanned: false,
+            networkClientEntitlementPlanned: false
         )
         let smokeProbe = NativeAppShellSmokeProbe(
             appTargetName: "open-lola-app",
-            appTargetBuilds: true,
-            runtimeSmokeProbed: true,
+            appTargetBuilds: false,
+            runtimeSmokeProbed: false,
             cliMetricsReportId: headlessReport.id,
-            comparedWithCLIMetrics: true
+            comparedWithCLIMetrics: false
         )
         let evidence = NativeAppShellReport.Evidence(
             configuration: nativeAppRuntimeConfiguration(from: headlessReport),
@@ -49,8 +51,9 @@ public enum NativeAppRuntimeSmoke {
         )
         let outcome = NativeAppShellReport.Outcome(
             verdict: .partial,
-            notes: "CLI-driven app runtime smoke from \(configuration.headlessReportPath); "
-                + "launched GUI process, permission prompts, and packaged app evidence remain open."
+            notes: "Built from \(configuration.headlessReportPath). No app was built or started: "
+                + "app target, runtime probe, CLI metrics comparison, permission descriptions, "
+                + "configuration handoff and observer behaviour were not checked."
         )
         return NativeAppShellReport(
             metadata: metadata,
@@ -66,9 +69,9 @@ private func nativeAppRuntimeRealtimeBoundary() -> NativeRealtimeBoundaryReport 
         uiOwnsVideoLane: false,
         uiOwnsControlLane: false,
         realtimeDependsOnSwiftUILifecycle: false,
-        usesImmutableConfigSnapshots: true,
-        latencyChangeRequiresExplicitUserAction: true,
-        settingsPersistedOutsideCallback: true
+        usesImmutableConfigSnapshots: false,
+        latencyChangeRequiresExplicitUserAction: false,
+        settingsPersistedOutsideCallback: false
     )
 }
 
@@ -92,8 +95,8 @@ private func nativeAppRuntimeConfiguration(from headlessReport: IntegratedAvRepo
             videoEnabled: proof?.videoCaptureEnabled ?? true,
             showControlEnabled: proof?.oscPollingEnabled ?? false,
             lightingEnabled: false,
-            createdByUI: true,
-            immutableHandoff: true
+            createdByUI: false,
+            immutableHandoff: false
         )
     )
 }

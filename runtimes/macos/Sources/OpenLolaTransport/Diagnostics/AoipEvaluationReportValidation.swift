@@ -107,6 +107,9 @@ extension AoipEvaluationReport {
         guard stress.measured else {
             throw AoipEvaluationValidationError.passWithoutMeasuredStress
         }
+        if stress.packetLoss > 0 {
+            throw AoipEvaluationValidationError.passWithStressLoss(stress.packetLoss)
+        }
         guard let evaluated = baselineComparison.evaluatedModeP99Microseconds else {
             throw AoipEvaluationValidationError.passWithoutEvaluatedModeMetric
         }

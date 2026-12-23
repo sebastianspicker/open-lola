@@ -340,13 +340,11 @@ fn pump_media_control(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn recv_media(
     transport: &mut SessionMediaTransport,
     reasm: &mut FrameReassembler,
     expected_peer: Option<SocketAddr>,
     require_audio_size: bool,
-    incomplete_frame_threshold_pct: f64,
     runtime_control: Option<&SessionRuntimeControl>,
     mut control_pump: Option<&mut dyn FnMut() -> Result<bool, SessionError>>,
     malformed_drops: &mut u64,
@@ -354,7 +352,6 @@ pub(super) fn recv_media(
     // This retry adapter is used only by sequential diagnostic exchange.
     // Native sessions use one-datagram scheduler steps.
     let deadline = Instant::now() + std::time::Duration::from_secs(5);
-    let mut last_media_peer = None;
     loop {
         if runtime_control.is_some_and(SessionRuntimeControl::is_cancelled) {
             return Err(SessionError::PeerDisconnect("session cancelled".into()));
@@ -371,14 +368,6 @@ pub(super) fn recv_media(
             MediaKind::Video
         };
         let ReceiveOutcome::Datagram(datagram) = transport.receive_kind(expected_kind)? else {
-            if !require_audio_size {
-                if let (Some(frame), Some(peer)) = (
-                    reasm.take_expired_partial(incomplete_frame_threshold_pct),
-                    last_media_peer,
-                ) {
-                    return Ok((frame, peer));
-                }
-            }
             pump_media_control(&mut control_pump)?;
             if runtime_control.is_some_and(SessionRuntimeControl::is_cancelled) {
                 return Err(SessionError::PeerDisconnect("session cancelled".into()));
@@ -390,7 +379,6 @@ pub(super) fn recv_media(
         if expected_peer.is_some_and(|expected| peer != expected) {
             continue;
         }
-        last_media_peer = Some(peer);
         if require_audio_size && data.len() != AUDIO_UDP_PAYLOAD_SIZE {
             *malformed_drops += 1;
             continue;

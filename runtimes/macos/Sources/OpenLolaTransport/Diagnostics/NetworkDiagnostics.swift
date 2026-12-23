@@ -10,19 +10,20 @@ public struct NetworkPingResult: Codable, Equatable, Sendable {
     public var transmitted: Int
     public var received: Int
     public var packetLossPercent: Double
-    public var minRttMilliseconds: Double
-    public var averageRttMilliseconds: Double
-    public var maxRttMilliseconds: Double
-    public var standardDeviationMilliseconds: Double
+    // The times are absent when no reply arrived.
+    public var minRttMilliseconds: Double?
+    public var averageRttMilliseconds: Double?
+    public var maxRttMilliseconds: Double?
+    public var standardDeviationMilliseconds: Double?
 
     public init(
         transmitted: Int,
         received: Int,
         packetLossPercent: Double,
-        minRttMilliseconds: Double,
-        averageRttMilliseconds: Double,
-        maxRttMilliseconds: Double,
-        standardDeviationMilliseconds: Double
+        minRttMilliseconds: Double?,
+        averageRttMilliseconds: Double?,
+        maxRttMilliseconds: Double?,
+        standardDeviationMilliseconds: Double?
     ) {
         self.transmitted = transmitted
         self.received = received
@@ -71,6 +72,7 @@ public enum NetworkDiagnosticsValidationError: Error, Equatable, Sendable {
     case negativeField(String)
     case passWithoutPing
     case passWithPingLoss
+    case passWithoutPingTimes
     case passExceedsThreshold(field: String, actual: Double, maximum: Double)
     case passWithBlockedTraceroute
     case blockedTracerouteMissingReason

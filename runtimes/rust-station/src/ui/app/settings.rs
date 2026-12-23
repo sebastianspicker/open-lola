@@ -1,16 +1,17 @@
 //! Disconnected-only persisted station settings editor.
 
 use super::StationApp;
-use crate::ui::controller::{ControllerCommand, InventoryState};
+use crate::ui::controller::{ControllerCommand, InventoryState, SaveOutcome};
 use eframe::egui;
+use std::path::Path;
 
 impl StationApp {
     pub(super) fn settings_panel(&mut self, ui: &mut egui::Ui) {
         ui.group(|ui| {
             ui.label("Settings (applied to the next session)");
+            self.settings_file_row(ui);
             ui.add_enabled_ui(!self.controller.settings_are_locked(), |ui| {
                 ui.add(egui::Slider::new(&mut self.timeout, 1.0..=30.0).text("timeout s"));
-                ui.add(egui::Slider::new(&mut self.frames, 1..=30).text("frames"));
                 self.audio_settings(ui);
                 self.video_settings(ui);
                 self.network_settings(ui);
@@ -40,6 +41,56 @@ impl StationApp {
                 });
             }
         });
+    }
+
+    fn settings_file_row(&mut self, ui: &mut egui::Ui) {
+        let unlocked = !self.controller.settings_are_locked();
+        ui.horizontal(|ui| {
+            ui.label("settings file");
+            let field = egui::TextEdit::singleline(&mut self.settings_path);
+            if ui.add_enabled(unlocked, field).changed() {
+                self.controller.reset_replace();
+            }
+        });
+        let path = self.settings_path.trim().to_string();
+        let usable = unlocked && !path.is_empty();
+        let path = Path::new(&path);
+        ui.horizontal(|ui| {
+            if ui.add_enabled(usable, egui::Button::new("Load")).clicked() {
+                self.load_settings_file(path);
+            }
+            let save = if self.controller.replace_pending(path) {
+                "Replace file"
+            } else {
+                "Save"
+            };
+            if ui.add_enabled(usable, egui::Button::new(save)).clicked() {
+                self.save_settings_file(path);
+            }
+        });
+    }
+
+    fn load_settings_file(&mut self, path: &Path) {
+        match self.controller.load_settings_file(path) {
+            Ok(()) => {
+                self.refresh_bandwidth();
+                self.push_log(format!("settings loaded from {}", path.display()));
+            }
+            Err(error) => self.push_log(format!("settings not loaded: {error}")),
+        }
+    }
+
+    fn save_settings_file(&mut self, path: &Path) {
+        match self.controller.save_settings_file(path) {
+            Ok(SaveOutcome::Saved) => {
+                self.push_log(format!("settings saved to {}", path.display()));
+            }
+            Ok(SaveOutcome::ConfirmReplace) => self.push_log(format!(
+                "{} exists; press Replace file to overwrite it",
+                path.display()
+            )),
+            Err(error) => self.push_log(format!("settings not saved: {error}")),
+        }
     }
 
     fn audio_settings(&mut self, ui: &mut egui::Ui) {
@@ -120,6 +171,9 @@ impl StationApp {
                 &inventory,
             );
             text_field(ui, "camera mode", &mut state.camera_mode_id);
+            if state.camera_backend == "ximea" {
+                ui.label("XIMEA: the camera mode sets the BPP and the highest frame rate. A smaller width or height scales its picture.");
+            }
             ui.horizontal(|ui| {
                 ui.add(
                     egui::DragValue::new(&mut state.video_width)
@@ -133,14 +187,14 @@ impl StationApp {
                 );
                 ui.add(
                     egui::DragValue::new(&mut state.video_fps)
-                        .range(1..=480)
+                        .range(1..=240)
                         .prefix("fps "),
                 );
             });
             egui::ComboBox::from_id_salt("video_bpp")
                 .selected_text(format!("{} BPP", state.video_bpp))
                 .show_ui(ui, |ui| {
-                    for bpp in [8, 16, 24, 32] {
+                    for bpp in [8, 24] {
                         ui.selectable_value(&mut state.video_bpp, bpp, bpp.to_string());
                     }
                 });
@@ -159,11 +213,6 @@ impl StationApp {
             text_field(ui, "Bayer pattern", &mut state.bayer_pattern);
             ui.checkbox(&mut state.auto_bayer, "auto Bayer");
             ui.checkbox(&mut state.audio_only, "audio only");
-            ui.add(
-                egui::DragValue::new(&mut state.incomplete_frame_threshold_pct)
-                    .range(0.0..=100.0)
-                    .prefix("incomplete frame % "),
-            );
             text_field(ui, "camera catalog", &mut state.catalog_file);
             backend_selector(
                 ui,
@@ -341,7 +390,15 @@ fn device_selector(
                             device.supports_output
                         }
                     }) {
-                        ui.selectable_value(value, device.id.clone(), &device.label);
+                        match &device.unavailable {
+                            None => {
+                                ui.selectable_value(value, device.id.clone(), &device.label);
+                            }
+                            Some(reason) => {
+                                let text = format!("{} ({reason})", device.label);
+                                ui.add_enabled(false, egui::Label::new(text));
+                            }
+                        }
                     }
                 });
         }
@@ -373,14 +430,18 @@ fn pixel_format_selector(
     selected_device: &str,
     inventory: &InventoryState,
 ) {
-    let formats = match inventory {
+    let device = match inventory {
         InventoryState::Available(devices) => devices
             .iter()
-            .find(|device| device.id == selected_device)
-            .map(|device| device.formats.as_slice())
-            .unwrap_or_default(),
-        _ => &[],
+            .find(|device| device.unavailable.is_none() && device.id == selected_device),
+        _ => None,
     };
+    if let Some(reason) = device.and_then(|device| device.formats_error.as_ref()) {
+        ui.small(format!("Formats unknown: {reason}"));
+    }
+    let formats = device
+        .map(|device| device.formats.as_slice())
+        .unwrap_or_default();
     if formats.is_empty() {
         text_field(ui, "pixel format", value);
         return;

@@ -13,6 +13,10 @@ mod operator;
 mod report;
 mod route;
 mod station;
+#[doc(hidden)]
+pub use interrupt::{console_event, wait_for_finish, ConsoleEvent};
+#[doc(hidden)]
+pub use operator::prepare_operator_session;
 pub use operator::{CliPeerMode, OperatorSessionArgs};
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum CliAudioBackend {
@@ -86,14 +90,18 @@ pub enum Commands {
     /// Query LoLa control reachability without opening media devices.
     Status {
         peer: String,
-        #[arg(long, default_value = "127.0.0.1")]
-        local_ip: String,
+        /// Local address to probe from; by default the one that routes to the peer.
+        #[arg(long)]
+        local_ip: Option<String>,
         #[arg(long, default_value_t = 1)]
         sid: u32,
         #[arg(long, default_value_t = 7000)]
         port: u16,
         #[arg(long, default_value_t = 1.0)]
         timeout: f64,
+        /// `ascii` (default) or `osc15`, as the peer speaks.
+        #[arg(long)]
+        control_dialect: Option<String>,
     },
     /// Bounded synthetic bidirectional localhost UDP test.
     Selftest {
@@ -106,7 +114,7 @@ pub enum Commands {
     Devices,
     /// Print identity/version
     Identity,
-    /// ICMP/TCP reachability probe of a remote host
+    /// Reachability probe of a remote host: an echo reply to ping, or a TCP answer
     CheckRemote {
         host: String,
         #[arg(long = "timeout-ms", default_value_t = 1000)]
@@ -122,6 +130,8 @@ pub enum Commands {
         timeout: f64,
         #[arg(long)]
         compress: bool,
+        /// Leave out the control extras of a loopback run. Other peer modes never
+        /// send them; use `connect --extras` for that.
         #[arg(long)]
         no_extras: bool,
         #[arg(long)]
@@ -195,13 +205,19 @@ pub enum Commands {
         run_check: bool,
         #[arg(long)]
         run_connect: bool,
-        #[arg(long, default_value_t = 5.0)]
-        timeout: f64,
-        #[arg(long, default_value_t = 3)]
-        frames: u32,
+        /// Seconds for the headless check or connect (default 5); --headless,
+        /// --run-check or --run-connect only.
+        #[arg(long)]
+        timeout: Option<f64>,
+        /// Frames for a headless connect (default 3); refused without a headless flag.
+        #[arg(long)]
+        frames: Option<u32>,
         /// Unsupported: the UI has no multi-instance mode; the flag is rejected.
         #[arg(long, hide = true)]
         allow_multiple: bool,
+        /// Settings file to start from; the window can save it again.
+        #[arg(long)]
+        settings: Option<PathBuf>,
         #[arg(long)]
         camera_backend: Option<CliVideoBackend>,
         #[arg(long)]
@@ -223,6 +239,9 @@ pub enum Commands {
         quality: u8,
         #[arg(long = "jpeg-quality")]
         jpeg_quality: Option<u8>,
+        /// Replace existing output files
+        #[arg(long)]
+        overwrite: bool,
     },
     /// Split multichannel WAV into mono tracks
     Wavsplit {
@@ -234,6 +253,9 @@ pub enum Commands {
         out: Option<PathBuf>,
         #[arg(long = "out-dir")]
         out_dir: Option<PathBuf>,
+        /// Replace existing track files
+        #[arg(long)]
+        overwrite: bool,
     },
     /// Create an Open-Lola JSON session profile
     SessionProfile {

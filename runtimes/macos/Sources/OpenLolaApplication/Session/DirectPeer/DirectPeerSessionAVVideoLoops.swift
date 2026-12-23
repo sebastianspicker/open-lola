@@ -114,6 +114,9 @@ struct DirectPeerVideoRXLoopConfiguration {
     var decodeWorker: DirectPeerVideoDecodeWorker? = nil
     var remoteHostTimeMapper: DirectPeerRemoteVideoHostTimeMapper? = nil
     var maximumDrainDurationNanoseconds: UInt64 = UInt64.max
+    /// The accepted stream size. A JPEG XS frame of another size is dropped before it reaches the decoder,
+    /// because the decoder allocates the picture from these network values.
+    var negotiatedSize: (width: Int, height: Int)? = nil
 }
 
 private enum DirectPeerVideoRXPacketDrain {
@@ -290,6 +293,11 @@ private func receiveVideoRXFragment(
         return .skipped
     }
     result.framesReassembled += 1
+    if configuration.compression == .jpegXS, let size = configuration.negotiatedSize,
+       receivedFrame.metadata.width != size.width || receivedFrame.metadata.height != size.height {
+        result.framesDroppedDuringReassembly += 1
+        return .skipped
+    }
     if let remoteHostTimeMapper = configuration.remoteHostTimeMapper {
         receivedFrame = remoteHostTimeMapper.map(
             receivedFrame,

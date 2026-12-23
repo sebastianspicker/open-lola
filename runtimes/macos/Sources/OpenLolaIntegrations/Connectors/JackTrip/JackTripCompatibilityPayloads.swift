@@ -8,18 +8,12 @@ import Foundation
 
 func jackTripPayload(
     configuration: ExternalConnectorSessionConfiguration,
-    audioProvider: any JackTripAudioFrameProviding,
+    interleavedLittleEndianInt16PCM interleaved: Data,
     packetIndex: Int,
     bitResolution: JackTripBitResolution,
-    deadlineNanoseconds: UInt64? = nil,
+    timestampMicroseconds: UInt64,
     opusEncoder: OpusCELTLowDelayEncoder? = nil
 ) throws -> Data {
-    let interleaved = try audioProvider.interleavedInt16PCM(
-        sequenceNumber: packetIndex,
-        channels: configuration.channels,
-        frames: configuration.framesPerPacket,
-        deadlineNanoseconds: deadlineNanoseconds
-    )
     switch configuration.jackTrip.payloadEncoding {
     case .pcm:
         return try JackTripAudioPayloadCodec.planarConvertedPayload(
@@ -41,10 +35,23 @@ func jackTripPayload(
         return try JackTripAdvancedModeCodec.encodeOpusExtensionPacket(
             encodedOpusPayload: encoded,
             sequenceNumber: UInt16(packetIndex & 0xffff),
-            timestampMicroseconds: UInt64(1_700_000_000_000_000 + packetIndex * configuration.framesPerPacket),
+            timestampMicroseconds: timestampMicroseconds,
             channels: try uint8(configuration.channels, "channels")
         ).planarAudioPayload
     }
+}
+
+/// `start` plus the time that the samples before this packet took.
+func jackTripTimestampMicroseconds(
+    start: UInt64,
+    packetIndex: Int,
+    framesPerPacket: Int,
+    sampleRateHertz: Int
+) -> UInt64 {
+    let samples = UInt64(max(0, packetIndex)) &* UInt64(max(0, framesPerPacket))
+    let rate = UInt64(max(1, sampleRateHertz))
+    let wholeSeconds = (samples / rate) &* 1_000_000
+    return start &+ wholeSeconds &+ (samples % rate) &* 1_000_000 / rate
 }
 
 func jackTripFloat32PCM(

@@ -33,10 +33,26 @@ final class LoLaBidirectionalTransmitResultBox: @unchecked Sendable {
     }
 }
 
+/// The captured audio a live transmitter sends.
+protocol LoLaLiveAudioCapture: AnyObject, Sendable {
+    var snapshot: LoLaCoreAudioLiveSnapshot { get }
+    func start() throws
+    func nextLoLaAudioPayload(until deadline: DispatchTime) throws -> Data?
+    /// Wire blocks dropped before the last returned payload, so that their numbers are left out.
+    func takeSkippedPacketCount() -> Int
+}
+
+extension LoLaCoreAudioLiveBridge: LoLaLiveAudioCapture {}
+
 struct LoLaSocketUdpMediaLiveTransmitter {
+    var makeVideoSource: @Sendable (ExternalConnectorSessionConfiguration) -> any LoLaLiveRaw8VideoSource = {
+        LoLaAVFoundationLiveRaw8Source(configuration: $0)
+    }
+    var videoTiming = LoLaVideoCaptureTiming()
+
     func transmit(
         configuration: ExternalConnectorSessionConfiguration,
-        audioBridge providedAudioBridge: LoLaCoreAudioLiveBridge? = nil,
+        audioBridge providedAudioBridge: (any LoLaLiveAudioCapture)? = nil,
         socketForPort: ((UInt16) -> Int32)? = nil,
         deadline providedDeadline: DispatchTime? = nil,
         cancellation providedCancellation: LoLaSessionCancellation? = nil
@@ -53,7 +69,7 @@ struct LoLaSocketUdpMediaLiveTransmitter {
         let ownedAudioBridge = providedAudioBridge == nil
             ? try LoLaCoreAudioLiveBridge.makeIfRequested(configuration: configuration)
             : nil
-        let audioBridge = providedAudioBridge ?? ownedAudioBridge
+        let audioBridge: (any LoLaLiveAudioCapture)? = providedAudioBridge ?? ownedAudioBridge
         let audioSocket = socketForPort?(configuration.audioPort)
         let videoSocket = socketForPort?(configuration.videoPort)
         try audioBridge?.start()
@@ -62,7 +78,7 @@ struct LoLaSocketUdpMediaLiveTransmitter {
         }
 
         if profile.audioEnabled {
-            runTransmitLoop(group: group, errors: errors, cancellation: cancellation) {
+            runAudioTransmitLoop(group: group, errors: errors, cancellation: cancellation) {
                 try transmitAudioLoop(
                     configuration: configuration,
                     deadline: deadline,
@@ -75,8 +91,8 @@ struct LoLaSocketUdpMediaLiveTransmitter {
         }
 
         if profile.videoEnabled {
-            runTransmitLoop(group: group, errors: errors, cancellation: cancellation) {
-                try transmitVideoLoop(
+            DispatchQueue.global(qos: .userInitiated).async(group: group) {
+                transmitVideoLoop(
                     configuration: configuration,
                     deadline: deadline,
                     counters: counters,
@@ -91,10 +107,16 @@ struct LoLaSocketUdpMediaLiveTransmitter {
         var report = makeTransmitReport(configuration: configuration, counters: counters, audioBridge: audioBridge)
         if let reason = cancellation.reason {
             report.notes += " Transmit ended before the session deadline: \(reason)."
-            if cancellation.peerMessage != nil, counters.snapshot.sentBytes == 0 {
+            // A session that was ended before its first datagram could leave has not failed to send.
+            if cancellation.peerMessage != nil || reason == externalConnectorOperatorStopReason,
+               counters.snapshot.sentBytes == 0 {
                 report.runtimeError = nil
                 report.verdict = .partial
             }
+        }
+        if let failure = counters.video.failure {
+            report.runtimeError = [report.runtimeError, failure].compactMap { $0 }.joined(separator: "; ")
+            report.verdict = .fail
         }
         return report
     }
@@ -114,7 +136,8 @@ struct LoLaSocketUdpMediaLiveTransmitter {
         guard group.wait(timeout: deadline) != .success else {
             return
         }
-        // Capture waits and media loops share this same deadline. Join the
+        // Capture waits and media loops share this same deadline; the video loop never waits
+        // for its camera to start or stop. Join the
         // cooperatively exiting workers before stopping their live source.
         group.wait()
     }
@@ -122,7 +145,7 @@ struct LoLaSocketUdpMediaLiveTransmitter {
     private func makeTransmitReport(
         configuration: ExternalConnectorSessionConfiguration,
         counters: LoLaLiveTransmitCounters,
-        audioBridge: LoLaCoreAudioLiveBridge?
+        audioBridge: (any LoLaLiveAudioCapture)?
     ) -> LoLaCompatibilityMediaSessionReport {
         let snapshot = counters.snapshot
         let audioSnapshot = audioBridge?.snapshot
@@ -133,7 +156,7 @@ struct LoLaSocketUdpMediaLiveTransmitter {
             sentBytesTotal: snapshot.sentBytes
         )
 
-        return makeLoLaMediaSessionReport(LoLaCompatibilityMediaSessionReportDraft(
+        var report = makeLoLaMediaSessionReport(LoLaCompatibilityMediaSessionReportDraft(
             id: "lola-udp-media-live-tx",
             role: .tx,
             mediaMode: configuration.mediaMode,
@@ -157,16 +180,27 @@ struct LoLaSocketUdpMediaLiveTransmitter {
                 + "\(snapshot.deadlineAbandonedVideoFrames) video frame(s) at the shared deadline. "
                 + "\(loLaLiveAudioSnapshotNote(audioSnapshot))"
         ))
+        report.audioFrameCount = snapshot.audioDatagramCount
+        report.videoFrameCount = snapshot.videoDatagramCount
+        report.videoCapture = counters.video.report
+        if let video = report.videoCapture {
+            report.notes += "Video captured \(video.capturedFrameCount) frame(s) with "
+                + "\(video.captureTimeoutCount) capture timeout(s), \(video.failedFrameCount) failed frame(s) "
+                + "and \(video.sourceRestartCount) source restart(s)."
+        }
+        return report
     }
 
-    private func runTransmitLoop(
+    /// The audio sender has a thread of its own at the priority of the direct peer's media thread.
+    /// The thread ends with the loop, so no borrowed thread keeps the priority.
+    private func runAudioTransmitLoop(
         group: DispatchGroup,
         errors: LoLaLiveTransmitErrors,
         cancellation: LoLaSessionCancellation,
         _ transmit: @escaping @Sendable () throws -> Void
     ) {
         group.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
+        let thread = Thread {
             do {
                 try transmit()
             } catch {
@@ -175,13 +209,16 @@ struct LoLaSocketUdpMediaLiveTransmitter {
             }
             group.leave()
         }
+        thread.qualityOfService = .userInteractive
+        thread.name = "open-lola.lola.audio-send"
+        thread.start()
     }
 
     private func transmitAudioLoop(
         configuration: ExternalConnectorSessionConfiguration,
         deadline: DispatchTime,
         counters: LoLaLiveTransmitCounters,
-        audioBridge: LoLaCoreAudioLiveBridge?,
+        audioBridge: (any LoLaLiveAudioCapture)?,
         socket providedSocket: Int32?,
         cancellation: LoLaSessionCancellation
     ) throws {
@@ -190,12 +227,17 @@ struct LoLaSocketUdpMediaLiveTransmitter {
         let interval = Self.liveAudioIntervalNanoseconds(configuration: configuration)
         var nextSyntheticSend = DispatchTime.now()
         var sequence: UInt32 = 0
+        // Without captured audio the peer hears silence, in blocks as long as the pacing.
+        let silence = audioBridge == nil
+            ? Data(count: configuration.framesPerPacket * configuration.channels * 2)
+            : Data()
 
         while DispatchTime.now().uptimeNanoseconds < deadline.uptimeNanoseconds, !cancellation.isCancelled {
             guard let packets = try liveAudioPackets(
                 configuration: configuration,
                 audioBridge: audioBridge,
-                sequence: sequence,
+                silence: silence,
+                sequence: &sequence,
                 deadline: deadline,
                 cancellation: cancellation
             ) else {
@@ -233,15 +275,17 @@ struct LoLaSocketUdpMediaLiveTransmitter {
 
     private func liveAudioPackets(
         configuration: ExternalConnectorSessionConfiguration,
-        audioBridge: LoLaCoreAudioLiveBridge?,
-        sequence: UInt32,
+        audioBridge: (any LoLaLiveAudioCapture)?,
+        silence: Data,
+        sequence: inout UInt32,
         deadline: DispatchTime,
         cancellation: LoLaSessionCancellation
     ) throws -> [LoLaCompatibilityMediaPacket]? {
         guard let audioBridge else {
             return try LoLaCompatibilityMediaCodec.audioFragments(
                 sequenceNumber: sequence,
-                channels: configuration.channels
+                channels: configuration.channels,
+                payload: silence
             )
         }
         var payload: Data?
@@ -250,6 +294,7 @@ struct LoLaSocketUdpMediaLiveTransmitter {
             if payload != nil { break }
         }
         guard let payload, !cancellation.isCancelled else { return nil }
+        sequence &+= UInt32(truncatingIfNeeded: audioBridge.takeSkippedPacketCount())
         return try LoLaCompatibilityMediaCodec.audioFragments(
             sequenceNumber: sequence,
             channels: configuration.channels,
@@ -258,7 +303,7 @@ struct LoLaSocketUdpMediaLiveTransmitter {
     }
 
     private func paceSyntheticAudioIfNeeded(
-        audioBridge: LoLaCoreAudioLiveBridge?,
+        audioBridge: (any LoLaLiveAudioCapture)?,
         nextSend: inout DispatchTime,
         intervalNanoseconds: UInt64,
         deadline: DispatchTime,
@@ -277,150 +322,6 @@ struct LoLaSocketUdpMediaLiveTransmitter {
         ), cancellation: cancellation)
     }
 
-    private func transmitVideoLoop(
-        configuration: ExternalConnectorSessionConfiguration,
-        deadline: DispatchTime,
-        counters: LoLaLiveTransmitCounters,
-        socket providedSocket: Int32?,
-        cancellation: LoLaSessionCancellation
-    ) throws {
-        let socket = try providedSocket ?? makeLoLaUdpMediaSocket(bindHost: configuration.localHost, port: configuration.videoPort)
-        defer { if providedSocket == nil { close(socket) } }
-        let interval = liveVideoIntervalNanoseconds(configuration: configuration)
-        var nextSend = DispatchTime.now()
-        var sequence: UInt32 = 0
-        var source: LoLaLiveRaw8VideoSource?
-        defer { source?.stop() }
-        let context = LoLaLiveVideoTransmitContext(
-            configuration: configuration,
-            deadline: deadline,
-            counters: counters,
-            socket: socket,
-            cancellation: cancellation
-        )
-
-        while DispatchTime.now().uptimeNanoseconds < deadline.uptimeNanoseconds, !cancellation.isCancelled {
-            guard try transmitVideoFrame(
-                context: context,
-                sequence: sequence,
-                source: &source
-            ) else {
-                break
-            }
-            sequence = sequence &+ 1
-            paceLiveVideoIfNeeded(
-                configuration: configuration,
-                nextSend: &nextSend,
-                intervalNanoseconds: interval,
-                deadline: deadline,
-                cancellation: cancellation
-            )
-        }
-    }
-
-    private func transmitVideoFrame(
-        context: LoLaLiveVideoTransmitContext,
-        sequence: UInt32,
-        source: inout LoLaLiveRaw8VideoSource?
-    ) throws -> Bool {
-        guard let payload = try liveVideoPayload(
-            configuration: context.configuration,
-            source: &source,
-            sequence: sequence,
-            deadline: context.deadline,
-            cancellation: context.cancellation
-        ) else { return false }
-        guard !context.cancellation.isCancelled else { return false }
-        guard DispatchTime.now().uptimeNanoseconds < context.deadline.uptimeNanoseconds else {
-            context.counters.addVideo(
-                frameCount: 0,
-                datagrams: 0,
-                bytes: 0,
-                droppedFrames: 0,
-                deadlineAbandonedFrames: 1
-            )
-            return false
-        }
-        let packets = try LoLaCompatibilityMediaCodec.videoPackets(
-            sequenceNumber: sequence,
-            payload: payload
-        )
-        let outcome = try sendLoLaLivePackets(
-            packets,
-            request: LoLaLivePacketSendRequest(
-                socket: context.socket,
-                peer: context.configuration.peer,
-                port: context.configuration.videoPort,
-                deadline: context.deadline,
-                cancellation: context.cancellation
-            )
-        )
-        context.counters.addVideo(
-            frameCount: outcome.sentDatagrams == packets.count ? 1 : 0,
-            datagrams: outcome.sentDatagrams,
-            bytes: outcome.sentBytes,
-            droppedFrames: outcome.droppedForBackpressure ? 1 : 0,
-            deadlineAbandonedFrames: outcome.abandonedAtDeadline ? 1 : 0
-        )
-        return !outcome.abandonedAtDeadline
-    }
-
-    private func paceLiveVideoIfNeeded(
-        configuration: ExternalConnectorSessionConfiguration,
-        nextSend: inout DispatchTime,
-        intervalNanoseconds: UInt64,
-        deadline: DispatchTime,
-        cancellation: LoLaSessionCancellation
-    ) {
-        guard Self.shouldPaceLiveVideo(configuration.lolaVideoPayload) else {
-            return
-        }
-        nextSend = Self.nextLiveDeadline(
-            after: nextSend,
-            intervalNanoseconds: intervalNanoseconds,
-            now: DispatchTime.now()
-        )
-        let sleepDeadline = DispatchTime(
-            uptimeNanoseconds: min(nextSend.uptimeNanoseconds, deadline.uptimeNanoseconds)
-        )
-        loLaCancellableMediaSleepUntil(sleepDeadline, cancellation: cancellation)
-    }
-
-    private func liveVideoPayload(
-        configuration: ExternalConnectorSessionConfiguration,
-        source: inout LoLaLiveRaw8VideoSource?,
-        sequence: UInt32,
-        deadline: DispatchTime,
-        cancellation: LoLaSessionCancellation
-    ) throws -> Data? {
-        switch configuration.lolaVideoPayload {
-        case .generated:
-            return try LoLaVideoPayloadProvider.generatedRawVideoPayload(
-                configuration: configuration,
-                sequenceNumber: Int(sequence)
-            )
-        case .avFoundationRaw8, .avFoundationMjpeg, .avFoundationJpegXS:
-            if source == nil {
-                let liveSource = LoLaAVFoundationLiveRaw8Source(configuration: configuration)
-                try liveSource.start()
-                source = liveSource
-            }
-            let nowNanoseconds = DispatchTime.now().uptimeNanoseconds
-            let remainingSeconds = deadline.uptimeNanoseconds > nowNanoseconds
-                ? min(1, Double(deadline.uptimeNanoseconds - nowNanoseconds) / 1_000_000_000)
-                : 0
-            let captureDeadline = Date().addingTimeInterval(remainingSeconds)
-            while !cancellation.isCancelled, Date() < captureDeadline {
-                if let payload = try source?.nextPayload(until: min(captureDeadline, Date().addingTimeInterval(lolaSessionCancellationPollSeconds))) {
-                    try LoLaVideoPayloadProvider.validatePayload(payload, configuration: configuration)
-                    return payload
-                }
-            }
-            guard !cancellation.isCancelled, DispatchTime.now().uptimeNanoseconds < deadline.uptimeNanoseconds else { return nil }
-            throw LoLaVideoPayloadError.captureUnavailable
-        }
-    }
-
     static func liveAudioIntervalNanoseconds(configuration: ExternalConnectorSessionConfiguration) -> UInt64 {
         let frames = max(1, configuration.framesPerPacket)
         let sampleRate = max(1, configuration.sampleRateHertz)
@@ -432,18 +333,15 @@ struct LoLaSocketUdpMediaLiveTransmitter {
         payloadKind == .generated
     }
 
-    private func liveVideoIntervalNanoseconds(configuration: ExternalConnectorSessionConfiguration) -> UInt64 {
-        let fps = max(1, configuration.videoFrameRate)
-        return max(1, UInt64((1.0 / Double(fps)) * 1_000_000_000))
-    }
-
+    /// A sender that woke late keeps its schedule and catches up, so its rate stays right; after a longer
+    /// pause the schedule starts over, so that the peer gets no long burst.
     static func nextLiveDeadline(
         after previous: DispatchTime,
         intervalNanoseconds: UInt64,
         now: DispatchTime
     ) -> DispatchTime {
         let next = saturatedNanosecondSum(previous.uptimeNanoseconds, intervalNanoseconds)
-        if next < now.uptimeNanoseconds {
+        if saturatedNanosecondSum(next, externalConnectorLongestCatchUpNanoseconds) < now.uptimeNanoseconds {
             return DispatchTime(uptimeNanoseconds: saturatedNanosecondSum(
                 now.uptimeNanoseconds,
                 intervalNanoseconds
@@ -457,15 +355,7 @@ struct LoLaSocketUdpMediaLiveTransmitter {
     }
 }
 
-private struct LoLaLiveVideoTransmitContext {
-    var configuration: ExternalConnectorSessionConfiguration
-    var deadline: DispatchTime
-    var counters: LoLaLiveTransmitCounters
-    var socket: Int32
-    var cancellation: LoLaSessionCancellation
-}
-
-private struct LoLaLiveTransmitSnapshot {
+struct LoLaLiveTransmitSnapshot {
     var audioDatagramCount: Int
     var videoFrameCount: Int
     var videoDatagramCount: Int
@@ -476,7 +366,7 @@ private struct LoLaLiveTransmitSnapshot {
     var deadlineAbandonedVideoFrames: Int
 }
 
-private final class LoLaLiveTransmitCounters: @unchecked Sendable {
+final class LoLaLiveTransmitCounters: @unchecked Sendable {
     private let lock = NSLock()
     private var audioDatagramCount = 0
     private var videoFrameCount = 0
@@ -486,6 +376,22 @@ private final class LoLaLiveTransmitCounters: @unchecked Sendable {
     private var droppedVideoFrames = 0
     private var deadlineAbandonedAudioPackets = 0
     private var deadlineAbandonedVideoFrames = 0
+
+    private var videoReport: LoLaVideoCaptureReport?
+    private var videoFailure: String?
+
+    var video: (report: LoLaVideoCaptureReport?, failure: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (videoReport, videoFailure)
+    }
+
+    func setVideo(report: LoLaVideoCaptureReport, failure: String?) {
+        lock.lock()
+        videoReport = report
+        videoFailure = failure
+        lock.unlock()
+    }
 
     var snapshot: LoLaLiveTransmitSnapshot {
         lock.lock()

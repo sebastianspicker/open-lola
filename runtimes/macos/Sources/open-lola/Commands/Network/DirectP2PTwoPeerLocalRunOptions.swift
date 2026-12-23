@@ -43,7 +43,9 @@ struct DirectP2PTwoPeerLocalRunOptions {
             sshFallbackReason: values["--ssh-fallback-reason"],
             readinessDelayMilliseconds: try directP2PTwoPeerLocalRunPositiveInt(
                 values["--readiness-delay-ms"],
-                defaultValue: 300,
+                defaultValue: DirectPeerTwoPeerRunPreflight.defaultReadinessDelayMilliseconds(
+                    executionMode: try directP2PTwoPeerExecutionMode(values["--execution-mode"])
+                ),
                 label: "--readiness-delay-ms"
             ),
             requirePreflight: try directP2PTwoPeerLocalRunBool(values["--require-preflight"], flag: "--require-preflight", defaultValue: true),

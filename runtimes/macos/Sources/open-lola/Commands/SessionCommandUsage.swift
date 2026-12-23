@@ -26,7 +26,8 @@ func printDirectP2PTwoPeerPlanRunUsage() {
         Options (defaults in brackets):
           --executable <path>         open-lola path written into the plan [open-lola]
           --channels <n> [64]  --sample-rate <hz> [48000]  --frames <n> [32]
-          --sample-format <fmt> [float32]  --audio-transport <name>  --audio-compression <name>
+          --sample-format <fmt> [float32; live audio devices need float32]
+          --audio-transport <name>  --audio-compression <name>
           --video-width <n> [1280]  --video-height <n> [720]  --video-frame-rate <n> [30]
           --video-pixel-format <fmt> [bgra8]  --video-compression <raw|jpeg-xs>
           --av-profile <balanced|fastest>  --rx-buffer-profile <name>  --preview <on|off>
@@ -71,7 +72,8 @@ func printDirectP2PTwoPeerLocalRunUsage() {
 
         Supervises both peers of a plan. DRY RUN BY DEFAULT: without --execute true nothing is
         launched and a PARTIAL supervisor report is written. With --execute true the responder is
-        started first, then the initiator.
+        started first, then the initiator. A peer that ends with a non-zero exit code gives the
+        verdict FAIL and exit code 1, unless the operator stopped the run.
 
         Required:
           --plan <plan.json>                  from direct-p2p-two-peer-plan-run
@@ -83,7 +85,8 @@ func printDirectP2PTwoPeerLocalRunUsage() {
                                               --require-preflight false; PASS report from
                                               mac-to-mac-connection-preflight-run --plan
           --executable <path>                 open-lola binary for both peers [plan value]
-          --readiness-delay-ms <n> [300]      wait for the responder ready file (1-60000)
+          --readiness-delay-ms <n> [local 5000, ssh 20000]
+                                              longest wait for the responder ready file (1-60000)
           --execution-mode <local|ssh> [local]
           --require-preflight <true|false> [true]  false skips the connection preflight for a run
                                               where both peers run on this Mac (--execution-mode
@@ -107,7 +110,7 @@ func printExternalConnectorSessionRunUsage() {
         Runs a LoLa, UltraGrid (mvtp) or JackTrip connector session.
         DRY RUN BY DEFAULT: --dry-run defaults to true, which only writes a PARTIAL plan report and
         launches nothing. Pass --dry-run false to run a live session. --duration-seconds defaults
-        to 1.
+        to 1. The exit code is 1 when the report verdict is FAIL.
 
         Required:
           --connector <lola|mvtp-ultragrid|ultragrid|jacktrip>
@@ -119,8 +122,9 @@ func printExternalConnectorSessionRunUsage() {
 
         Common options (defaults in brackets):
           --dry-run <true|false> [true]   --duration-seconds <n> [1]   --local-host <ip> [0.0.0.0]
-          --executable <path>  --video-executable <path>
-          --media <audio|video|audio-video>  --control-transport <udp|tcp>
+          --video-executable <path>  (the video program of jacktrip with audio-video)
+          --executable <path>  (no effect: every connector runs inside open-lola)
+          --media <audio|video|audio-video>  --control-transport <udp>
           --control-port <n> [lola 7000]  --audio-port <n> [lola 19788]  --peer-audio-port <n>
           --video-port <n> [lola 19798]
           --channels <n> [2]  --sample-rate <hz>  --frames <n>
@@ -128,23 +132,27 @@ func printExternalConnectorSessionRunUsage() {
           --video-fps <n> [30, lola 60]  --video-bpp <n> [24, lola 8]
           --lola-video-payload <name>  --video-compression <n>  --video-bayer <n>
           --audio-capture <device>  --audio-playback <device>  --video-capture <device>  --video-display <device>
-          --session-id <n> [1]  --media-packets <n> [1]  --full-duplex <true|false> [true]
+          --session-id <n> [1]  (only lola uses it and --control-port)  --media-packets <n> [1]  --full-duplex <true|false> [true]
+            (a live lola session runs for its whole duration; without --audio-capture it sends silence)
           --duration-bounded-runtime <true|false>   (ultragrid and jacktrip only)
 
         LoLa control side: --lola-control-side <initiator|responder>  [tx and tx-rx initiate, rx responds]
           initiator matches the Rust station's `listen` peer; responder matches its `connect` peer.
+        LoLa handshake: --handshake-timeout <seconds, 1 to 3600>  How long to wait for the peer [initiator 30,
+          responder --duration-seconds]; the session time starts after the handshake. An initiator whose
+          status check stays unanswered tries QUICKCONN for up to 5 more seconds.
         LoLa RX video: --video-display appkit decodes and shows received GREY, Bayer (as grey), RGB or JPEG frames.
-
-        LoLa raw-link options: --raw-link-interface <if>  --source-mac <mac>  --destination-mac <mac>
 
         UltraGrid options: --ultragrid-topology  --ultragrid-topology-role  --ultragrid-audio-payload-type
           --ultragrid-video-payload-type  --ultragrid-fec  --ultragrid-encryption
           --ultragrid-encryption-passphrase  --ultragrid-control  --ultragrid-control-command (repeatable)
+          --ultragrid-control other than disabled is modeled only: dry runs record it, live runs refuse it.
 
         JackTrip options: --jacktrip-queue-depth  --jacktrip-redundancy  --jacktrip-bit-resolution
           --jacktrip-audio-backend  --jacktrip-topology  --jacktrip-topology-role  --jacktrip-hub-patch
           --jacktrip-hub-tcp-handshake  --jacktrip-remote-client-name  --jacktrip-header
           --jacktrip-transport  --jacktrip-plugin  --jacktrip-payload-encoding
+          --jacktrip-queue-depth <1 to 64>: blocks the receive playout holds back [without it 2, ring of 8].
         """
     )
 }

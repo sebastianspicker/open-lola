@@ -47,6 +47,36 @@ impl WavStreamWriter {
         sample_rate: u32,
         bits_per_sample: u16,
     ) -> Result<Self, WavError> {
+        let mut output = std::fs::OpenOptions::new();
+        output.write(true).create(true);
+        Self::open(
+            path.as_ref(),
+            output,
+            channels,
+            sample_rate,
+            bits_per_sample,
+        )
+    }
+
+    /// Like [`create`](Self::create), but refuses a path that already exists.
+    pub(crate) fn create_new(
+        path: &Path,
+        channels: u16,
+        sample_rate: u32,
+        bits_per_sample: u16,
+    ) -> Result<Self, WavError> {
+        let mut output = std::fs::OpenOptions::new();
+        output.write(true).create_new(true);
+        Self::open(path, output, channels, sample_rate, bits_per_sample)
+    }
+
+    fn open(
+        path: &Path,
+        mut output: std::fs::OpenOptions,
+        channels: u16,
+        sample_rate: u32,
+        bits_per_sample: u16,
+    ) -> Result<Self, WavError> {
         if !supported_width(bits_per_sample) {
             return Err(WavError::BadWidth(bits_per_sample));
         }
@@ -58,8 +88,6 @@ impl WavStreamWriter {
             .checked_mul(u32::from(channels))
             .and_then(|rate| rate.checked_mul(bytes_per_sample))
             .ok_or(WavError::DataTooLarge)?;
-        let mut output = std::fs::OpenOptions::new();
-        output.write(true).create(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -210,64 +238,108 @@ pub fn write_wav(path: impl AsRef<Path>, data: &WavData) -> Result<(), WavError>
 }
 
 pub fn read_wav(path: impl AsRef<Path>) -> Result<WavData, WavError> {
-    let mut f = File::open(path)?;
-    let mut buf = Vec::new();
-    f.read_to_end(&mut buf)?;
-    if buf.len() < 12 || &buf[0..4] != b"RIFF" || &buf[8..12] != b"WAVE" {
+    let mut source = open_wav(path.as_ref())?;
+    let mut pcm = vec![0; source.data_len];
+    source.file.read_exact(&mut pcm)?;
+    if source.bits_per_sample == 8 {
+        pcm.iter_mut().for_each(|b| *b ^= 0x80);
+    }
+    Ok(WavData {
+        channels: source.channels,
+        sample_rate: source.sample_rate,
+        bits_per_sample: source.bits_per_sample,
+        pcm,
+    })
+}
+
+/// A checked PCM WAV file, positioned at the first of its `data_len` sample bytes.
+pub(crate) struct WavSource {
+    pub(crate) file: File,
+    pub(crate) channels: u16,
+    pub(crate) sample_rate: u32,
+    pub(crate) bits_per_sample: u16,
+    pub(crate) data_len: usize,
+}
+
+const FORMAT_PCM: u16 = 1;
+const FORMAT_EXTENSIBLE: u16 = 0xfffe;
+
+pub(crate) fn open_wav(path: &Path) -> Result<WavSource, WavError> {
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    let mut riff = [0; 12];
+    if length < 12 {
         return Err(WavError::NotRiff);
     }
-    let mut pos = 12usize;
-    let mut channels = 0u16;
-    let mut sample_rate = 0u32;
-    let mut bits = 0u16;
-    let mut audio_format = 0u16;
-    let mut pcm = Vec::new();
-    let mut got_fmt = false;
-    let mut got_data = false;
-    while pos + 8 <= buf.len() {
-        let id = &buf[pos..pos + 4];
-        let size = u32::from_le_bytes(buf[pos + 4..pos + 8].try_into().unwrap()) as usize;
-        pos += 8;
-        if pos + size > buf.len() {
-            break;
-        }
-        let chunk = &buf[pos..pos + size];
-        if id == b"fmt " {
-            if chunk.len() < 16 {
-                return Err(WavError::MissingChunk);
-            }
-            audio_format = u16::from_le_bytes(chunk[0..2].try_into().unwrap());
-            channels = u16::from_le_bytes(chunk[2..4].try_into().unwrap());
-            sample_rate = u32::from_le_bytes(chunk[4..8].try_into().unwrap());
-            bits = u16::from_le_bytes(chunk[14..16].try_into().unwrap());
-            got_fmt = true;
-        } else if id == b"data" {
-            pcm = chunk.to_vec();
-            got_data = true;
-        }
-        pos += size;
-        if size % 2 == 1 {
-            pos += 1; // pad
-        }
+    file.read_exact(&mut riff)?;
+    if &riff[0..4] != b"RIFF" || &riff[8..12] != b"WAVE" {
+        return Err(WavError::NotRiff);
     }
-    if !got_fmt || !got_data {
+    let (fmt, data) = scan_chunks(&mut file, length)?;
+    let (Some((audio_format, channels, sample_rate, bits)), Some((start, size))) = (fmt, data)
+    else {
         return Err(WavError::MissingChunk);
-    }
-    if audio_format != 1 {
+    };
+    if audio_format != FORMAT_PCM {
         return Err(WavError::NotPcm(audio_format));
     }
     if !supported_width(bits) {
         return Err(WavError::BadWidth(bits));
     }
-    if bits == 8 {
-        pcm.iter_mut().for_each(|b| *b ^= 0x80);
-    }
-    Ok(WavData {
+    file.seek(SeekFrom::Start(start))?;
+    Ok(WavSource {
+        file,
         channels,
         sample_rate,
         bits_per_sample: bits,
-        pcm,
+        data_len: usize::try_from(size).map_err(|_| WavError::DataTooLarge)?,
     })
+}
+
+type Format = (u16, u16, u32, u16);
+/// The parsed `fmt ` chunk, then offset and size of the `data` chunk.
+type Chunks = (Option<Format>, Option<(u64, u64)>);
+
+/// The `fmt ` chunk and the place of the `data` chunk; a chunk that runs past the end of
+/// the file ends the search.
+fn scan_chunks(file: &mut File, length: u64) -> Result<Chunks, WavError> {
+    let mut pos = 12u64;
+    let mut fmt = None;
+    let mut data = None;
+    while pos + 8 <= length {
+        let mut header = [0; 8];
+        file.seek(SeekFrom::Start(pos))?;
+        file.read_exact(&mut header)?;
+        let size = u64::from(u32::from_le_bytes(header[4..8].try_into().unwrap()));
+        pos += 8;
+        if pos + size > length {
+            break;
+        }
+        if &header[0..4] == b"fmt " {
+            let mut chunk = vec![0; size.min(40) as usize];
+            file.read_exact(&mut chunk)?;
+            fmt = Some(parse_format(&chunk)?);
+        } else if &header[0..4] == b"data" {
+            data = Some((pos, size));
+        }
+        pos += size + size % 2; // pad
+    }
+    Ok((fmt, data))
+}
+
+/// Format tag, channels, rate and width of a `fmt ` chunk. An extensible header
+/// reports the tag named by its subformat.
+fn parse_format(chunk: &[u8]) -> Result<Format, WavError> {
+    if chunk.len() < 16 {
+        return Err(WavError::MissingChunk);
+    }
+    let word = |at: usize| u16::from_le_bytes(chunk[at..at + 2].try_into().unwrap());
+    let mut audio_format = word(0);
+    if audio_format == FORMAT_EXTENSIBLE && chunk.len() >= 40 {
+        audio_format = word(24);
+    }
+    let sample_rate = u32::from_le_bytes(chunk[4..8].try_into().unwrap());
+    Ok((audio_format, word(2), sample_rate, word(14)))
 }
 
 #[cfg(all(test, unix))]

@@ -26,10 +26,6 @@ public struct ExternalConnectorNmpPlanConfiguration: Equatable, Sendable, Extern
     public var videoCapture: String?
     public var videoDisplay: String?
     public var sessionID: String
-    public var localRawLinkInterface: String?
-    public var remoteRawLinkInterface: String?
-    public var localMAC: LoLaEthernetAddress?
-    public var remoteMAC: LoLaEthernetAddress?
     public var mediaPacketCount: Int
     public var audioCapture: String?
     public var audioPlayback: String?
@@ -38,7 +34,7 @@ public struct ExternalConnectorNmpPlanConfiguration: Equatable, Sendable, Extern
         self.localHost = localHost
         self.remoteHost = remoteHost
         self.outputPath = outputPath
-        runDirectory = nmpPlanDefaultRunDirectory(forOutputPath: outputPath)
+        runDirectory = defaultRunDirectory(forOutputPath: outputPath)
         connectors = [.lola]
         ultraGridExecutable = nil
         jackTripExecutable = nil
@@ -49,10 +45,6 @@ public struct ExternalConnectorNmpPlanConfiguration: Equatable, Sendable, Extern
         videoCapture = nil
         videoDisplay = nil
         sessionID = "1"
-        localRawLinkInterface = nil
-        remoteRawLinkInterface = nil
-        localMAC = nil
-        remoteMAC = nil
         mediaPacketCount = 1
         audioCapture = nil
         audioPlayback = nil
@@ -64,24 +56,20 @@ public struct ExternalConnectorNmpPlanConfiguration: Equatable, Sendable, Extern
     }
 }
 
-/// Provides the NMP plan configuration under the field-oriented compatibility name.
-public typealias NmpPlanConfigurationFields = ExternalConnectorNmpPlanConfiguration
-
 let nmpPlanArguments = Set([
     "--local-host", "--remote-host", "--output", "--run-dir", "--connectors",
     "--ultragrid-executable", "--jacktrip-executable", "--jacktrip-video-executable",
     "--media", "--control-transport", "--duration-seconds", "--channels",
     "--sample-rate", "--frames", "--video-width", "--video-height", "--video-fps",
     "--video-bpp", "--audio-capture", "--audio-playback", "--video-capture",
-    "--video-display", "--session-id", "--local-raw-link-interface",
-    "--remote-raw-link-interface", "--local-mac", "--remote-mac", "--media-packets"
+    "--video-display", "--session-id", "--media-packets"
 ])
 
 private func makeNmpPlanConfiguration(
     _ values: [String: String]
 ) throws -> ExternalConnectorNmpPlanConfiguration {
     let outputPath = try requiredExternalConnectorValue("--output", values)
-    var fields = NmpPlanConfigurationFields(
+    var fields = ExternalConnectorNmpPlanConfiguration(
         localHost: try requiredExternalConnectorValue("--local-host", values),
         remoteHost: try requiredExternalConnectorValue("--remote-host", values),
         outputPath: outputPath
@@ -105,10 +93,6 @@ private func makeNmpPlanConfiguration(
     fields.videoCapture = values["--video-capture"]
     fields.videoDisplay = values["--video-display"]
     fields.sessionID = values["--session-id"] ?? "1"
-    fields.localRawLinkInterface = values["--local-raw-link-interface"]
-    fields.remoteRawLinkInterface = values["--remote-raw-link-interface"]
-    fields.localMAC = try values["--local-mac"].map(parseLoLaEthernetAddress)
-    fields.remoteMAC = try values["--remote-mac"].map(parseLoLaEthernetAddress)
     fields.mediaPacketCount = try optionalExternalConnectorPositiveInteger("--media-packets", values) ?? 1
     return fields
 }
@@ -165,7 +149,6 @@ public enum ExternalConnectorNmpPlanRunner {
     public static func run(
         configuration: ExternalConnectorNmpPlanConfiguration
     ) throws -> ExternalConnectorNmpPlanReport {
-        try validateNmpRawLinkConfiguration(configuration)
         let plans = try configuration.connectors.map {
             try ExternalConnectorConnectionPlanRunner.run(configuration: connectionPlanConfiguration(
                 configuration,
@@ -209,10 +192,6 @@ public enum ExternalConnectorNmpPlanRunner {
             videoCapture: configuration.videoCapture,
             videoDisplay: configuration.videoDisplay,
             sessionID: configuration.sessionID,
-            localRawLinkInterface: connector == .lola ? configuration.localRawLinkInterface : nil,
-            remoteRawLinkInterface: connector == .lola ? configuration.remoteRawLinkInterface : nil,
-            localMAC: connector == .lola ? configuration.localMAC : nil,
-            remoteMAC: connector == .lola ? configuration.remoteMAC : nil,
             mediaPacketCount: configuration.mediaPacketCount,
             ultraGridTopologyMode: .directPeer,
             ultraGridFECMode: .none,
@@ -242,7 +221,7 @@ private func nmpConnectionPlanRunDirectory(
     _ configuration: ExternalConnectorNmpPlanConfiguration,
     connector: ExternalConnectorKind
 ) -> String {
-    "\(nmpPlanNormalizedRunDirectory(configuration.runDirectory))/\(connector.rawValue)"
+    "\(normalizedRunDirectory(configuration.runDirectory))/\(connector.rawValue)"
 }
 
 private func nmpConnectionPlanControlTransport(
@@ -250,19 +229,6 @@ private func nmpConnectionPlanControlTransport(
     connector: ExternalConnectorKind
 ) -> ExternalConnectorControlTransport {
     connector == .lola ? configuration.controlTransport : defaultControlTransport(for: connector)
-}
-
-private func validateNmpRawLinkConfiguration(_ configuration: ExternalConnectorNmpPlanConfiguration) throws {
-    let hasRawLinkInput = configuration.localRawLinkInterface != nil
-        || configuration.remoteRawLinkInterface != nil
-        || configuration.localMAC != nil
-        || configuration.remoteMAC != nil
-    guard hasRawLinkInput else {
-        return
-    }
-    guard configuration.connectors.contains(.lola) else {
-        throw ExternalConnectorSessionError.rawLinkRequiresLoLaConnector
-    }
 }
 
 private func executable(
@@ -297,21 +263,4 @@ private func parseNmpConnectorList(_ value: String) throws -> [ExternalConnector
         throw ExternalConnectorSessionError.emptyField("connectors")
     }
     return connectors
-}
-
-private func nmpPlanDefaultRunDirectory(forOutputPath outputPath: String) -> String {
-    guard let slash = outputPath.lastIndex(of: "/") else {
-        return "."
-    }
-    if slash == outputPath.startIndex {
-        return "/"
-    }
-    return String(outputPath[..<slash])
-}
-
-private func nmpPlanNormalizedRunDirectory(_ runDirectory: String) -> String {
-    guard runDirectory.count > 1, runDirectory.hasSuffix("/") else {
-        return runDirectory
-    }
-    return String(runDirectory.dropLast())
 }

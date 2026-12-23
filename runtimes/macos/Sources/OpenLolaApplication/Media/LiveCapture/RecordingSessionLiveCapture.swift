@@ -107,12 +107,38 @@ func recordingVideoFrameLimit(frameBytes: Int, frameRate: Double, durationSecond
 }
 
 enum RecordingLiveCaptureWait {
+    private static let slowestStartSeconds = 5
+
+    /// Waits for the operator stop or the end of the take, asking `endReason` between slices whether the take
+    /// has to end now; returns that reason. Every slice ends at the same deadline, so the total does not drift.
+    /// The duration counts from the first data, so a device that starts slowly does not shorten the take.
     @discardableResult
     static func wait(
         durationSeconds: Int,
-        cancellation: DispatchSemaphore = DispatchSemaphore(value: 0)
-    ) -> DispatchTimeoutResult {
-        cancellation.wait(timeout: .now() + .seconds(max(0, durationSeconds)))
+        cancellation: DispatchSemaphore = DispatchSemaphore(value: 0),
+        started: () -> Bool = { true },
+        endReason: () -> String? = { nil }
+    ) -> String? {
+        let startLimit = DispatchTime.now() + .seconds(slowestStartSeconds)
+        while !started(), DispatchTime.now() < startLimit {
+            guard cancellation.wait(timeout: .now() + .milliseconds(5)) == .timedOut else {
+                return nil
+            }
+            if let reason = endReason() {
+                return reason
+            }
+        }
+        let deadline = DispatchTime.now() + .seconds(max(0, durationSeconds))
+        while true {
+            let now = DispatchTime.now()
+            guard now < deadline,
+                  cancellation.wait(timeout: min(deadline, now + .milliseconds(500))) == .timedOut else {
+                return nil
+            }
+            if let reason = endReason() {
+                return reason
+            }
+        }
     }
 }
 
@@ -126,6 +152,8 @@ public enum RecordingLiveCaptureError: Error, Equatable, Sendable {
     case audioChannelOutOfRange
     case audioDeviceNotRunnable
     case audioCapturedNoBytes
+    case audioTakeEndedWithoutData(String)
+    case videoFramesUnreadable(String)
     case audioBufferSizingOverflow
     case audioInputFormatUnsupported(String)
     case audioSampleRateMismatch(deviceHertz: Double?, requestedHertz: Int)

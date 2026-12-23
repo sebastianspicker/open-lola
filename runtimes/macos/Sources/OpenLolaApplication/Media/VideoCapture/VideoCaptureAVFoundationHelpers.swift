@@ -57,7 +57,7 @@ func productionVideoHardwareKind(label: String, manufacturer: String) -> Product
     if normalized.contains("ultrastudio") || normalized.contains("ultra studio") {
         return .ultraStudio
     }
-    if normalized.contains("blackmagic") || normalized.contains("capture") {
+    if normalized.contains("blackmagic") {
         return .blackmagicCapture
     }
     return .genericCamera

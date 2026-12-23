@@ -66,6 +66,7 @@ extension DirectPeerSessionReport {
             (metrics.audioPayloadsDroppedBeforePlayout, "avRuntime.runtimeMetrics.audioPayloadsDroppedBeforePlayout"),
             (metrics.audioPayloadsDroppedByPlayoutQueue, "avRuntime.runtimeMetrics.audioPayloadsDroppedByPlayoutQueue"),
             (metrics.audioUnexpectedPayloadTypes, "avRuntime.runtimeMetrics.audioUnexpectedPayloadTypes"),
+            (metrics.rtpDiscontinuities ?? 0, "avRuntime.runtimeMetrics.rtpDiscontinuities"),
             (metrics.audioPlayoutUnderruns, "avRuntime.runtimeMetrics.audioPlayoutUnderruns"),
             (metrics.audioCallbackDeadlineMisses, "avRuntime.runtimeMetrics.audioCallbackDeadlineMisses"),
             (metrics.audioCallbackOverruns, "avRuntime.runtimeMetrics.audioCallbackOverruns"),
@@ -105,37 +106,38 @@ extension DirectPeerSessionReport {
         }
     }
 
+    /// An absent counter was not measured here; loss and underruns are also gated by `metrics` above.
     func validatePassAudioRXBuffer(_ snapshot: RxBufferRuntimeSnapshot) throws {
         try requireDirectPeerSessionNoPassDegradation(
-            snapshot.latePackets,
+            snapshot.latePackets ?? 0,
             "avRuntime.runtimeMetrics.audioRXBuffer.latePackets"
         )
         try requireDirectPeerSessionNoPassDegradation(
-            snapshot.lostPackets,
+            snapshot.lostPackets ?? 0,
             "avRuntime.runtimeMetrics.audioRXBuffer.lostPackets"
         )
         try requireDirectPeerSessionNoPassDegradation(
-            snapshot.fragmentLostPackets,
+            snapshot.fragmentLostPackets ?? 0,
             "avRuntime.runtimeMetrics.audioRXBuffer.fragmentLostPackets"
         )
         try requireDirectPeerSessionNoPassDegradation(
-            snapshot.duplicatePackets,
+            snapshot.duplicatePackets ?? 0,
             "avRuntime.runtimeMetrics.audioRXBuffer.duplicatePackets"
         )
         try requireDirectPeerSessionNoPassDegradation(
-            snapshot.reorderedPackets,
+            snapshot.reorderedPackets ?? 0,
             "avRuntime.runtimeMetrics.audioRXBuffer.reorderedPackets"
         )
         try requireDirectPeerSessionNoPassDegradation(
-            snapshot.underruns,
+            snapshot.underruns ?? 0,
             "avRuntime.runtimeMetrics.audioRXBuffer.underruns"
         )
         try requireDirectPeerSessionNoPassDegradation(
-            snapshot.overruns,
+            snapshot.overruns ?? 0,
             "avRuntime.runtimeMetrics.audioRXBuffer.overruns"
         )
         try requireDirectPeerSessionNoPassDegradation(
-            snapshot.plcEvents,
+            snapshot.plcEvents ?? 0,
             "avRuntime.runtimeMetrics.audioRXBuffer.plcEvents"
         )
         if snapshot.hiddenGrowthDetected {

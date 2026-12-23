@@ -3,7 +3,7 @@ import OpenLolaSessionDomain
 import OpenLolaEvidenceModels
 import OpenLolaTransport
 import OpenLolaMediaPlatform
-// Converts AVFoundation sample buffers into bounded raw, MJPEG, or JPEG XS payload collections.
+// Converts AVFoundation sample buffers into bounded raw or MJPEG payload collections.
 import Foundation
 import Dispatch
 
@@ -80,31 +80,6 @@ class LoLaAVFoundationPayloadCollectorBase: NSObject, @unchecked Sendable {
     }
 }
 
-final class LoLaAVFoundationJpegXSCollector: LoLaAVFoundationPayloadCollectorBase, LoLaAVFoundationPayloadCollector, @unchecked Sendable {
-
-    func captureOutput(
-        _ output: AVCaptureOutput,
-        didOutput sampleBuffer: CMSampleBuffer,
-        from connection: AVCaptureConnection
-    ) {
-        _ = output
-        _ = connection
-        captureImagePayload(
-            from: sampleBuffer,
-            missingImageError: .jpegXSEncodingFailed,
-            encodingError: .jpegXSEncodingFailed
-        ) { image, width, height, sequenceNumber in
-            try encodeLoLaJpegXSPayload(
-                from: image,
-                width: width,
-                height: height,
-                sequenceNumber: sequenceNumber,
-                frameRate: 30
-            )
-        }
-    }
-}
-
 final class LoLaAVFoundationRaw8Collector: LoLaAVFoundationPayloadCollectorBase, LoLaAVFoundationPayloadCollector, @unchecked Sendable {
 
     func captureOutput(
@@ -145,14 +120,25 @@ func captureLoLaAVFoundationPayloads(
     collector: LoLaAVFoundationPayloadCollector
 ) throws -> [Data] {
     let device = try loLaAVFoundationCaptureDevice(configuration: configuration)
-    let session = try makeLoLaAVFoundationCaptureSession(
-        device: device,
-        collector: collector,
+    let requestedFrameRate = Double(configuration.videoFrameRate)
+    let format = try selectLoLaAVFoundationFormat(
+        device,
         width: configuration.videoWidth,
         height: configuration.videoHeight,
-        requestedFrameRate: Double(configuration.videoFrameRate)
+        requestedFrameRate: requestedFrameRate
     )
-    session.startRunning()
+    let session = try makeLoLaAVFoundationCaptureSession(
+        input: try AVCaptureDeviceInput(device: device),
+        collector: collector,
+        queue: DispatchQueue(label: "open-lola.lola-video.avfoundation", qos: .userInitiated),
+        pixelFormat: loLaAVFoundationPixelFormat(configuration)
+    )
+    guard try startAVCaptureSession(
+        session, device: device, format: format,
+        frameDuration: loLaAVFoundationFrameDuration(requestedFrameRate: requestedFrameRate)
+    ) else {
+        throw LoLaVideoPayloadError.captureUnavailable
+    }
     defer { session.stopRunning() }
     let deadline = Date().addingTimeInterval(
         captureTimeoutSeconds(frameCount: frameCount, fps: configuration.videoFrameRate)
@@ -162,30 +148,10 @@ func captureLoLaAVFoundationPayloads(
 }
 
 func makeLoLaAVFoundationCaptureSession(
-    device: AVCaptureDevice,
-    collector: LoLaAVFoundationPayloadCollector,
-    width: Int,
-    height: Int,
-    requestedFrameRate: Double
-) throws -> AVCaptureSession {
-    try configureLoLaAVFoundationDevice(
-        device,
-        width: width,
-        height: height,
-        requestedFrameRate: requestedFrameRate
-    )
-    let input = try AVCaptureDeviceInput(device: device)
-    return try makeLoLaAVFoundationCaptureSession(
-        input: input,
-        collector: collector,
-        queue: DispatchQueue(label: "open-lola.lola-video.avfoundation", qos: .userInitiated)
-    )
-}
-
-func makeLoLaAVFoundationCaptureSession(
     input: AVCaptureDeviceInput,
     collector: AVCaptureVideoDataOutputSampleBufferDelegate,
-    queue: DispatchQueue
+    queue: DispatchQueue,
+    pixelFormat: OSType
 ) throws -> AVCaptureSession {
     let session = AVCaptureSession()
     session.beginConfiguration()
@@ -197,7 +163,7 @@ func makeLoLaAVFoundationCaptureSession(
     let output = AVCaptureVideoDataOutput()
     output.alwaysDiscardsLateVideoFrames = true
     output.videoSettings = [
-        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        kCVPixelBufferPixelFormatTypeKey as String: pixelFormat
     ]
     output.setSampleBufferDelegate(collector, queue: queue)
     guard session.canAddOutput(output) else {
@@ -209,12 +175,19 @@ func makeLoLaAVFoundationCaptureSession(
     return session
 }
 
-func configureLoLaAVFoundationDevice(
+/// LoLa raw8 is Mono8 from 0 to 255, so its luma is captured in full range; encoders convert either range.
+func loLaAVFoundationPixelFormat(_ configuration: ExternalConnectorSessionConfiguration) -> OSType {
+    configuration.connector == .lola && configuration.lolaVideoPayload == .avFoundationRaw8
+        ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+}
+
+func selectLoLaAVFoundationFormat(
     _ device: AVCaptureDevice,
     width: Int,
     height: Int,
     requestedFrameRate: Double
-) throws {
+) throws -> AVCaptureDevice.Format {
     let matchingFormat = device.formats.first { format in
         let description = avFoundationFormatDescription(format)
         return description.width == width
@@ -232,20 +205,16 @@ func configureLoLaAVFoundationDevice(
             actualHeight: activeDescription.height
         )
     }
-    try device.lockForConfiguration()
-    defer { device.unlockForConfiguration() }
-    device.activeFormat = matchingFormat
-    guard requestedFrameRate > 0 else {
-        return
-    }
+    return matchingFormat
+}
+
+/// nil for a rate that has no duration, which leaves the format's own.
+func loLaAVFoundationFrameDuration(requestedFrameRate: Double) -> CMTime? {
     let scaledTimescale = (requestedFrameRate * 1_000_000).rounded()
-    guard scaledTimescale > 0, scaledTimescale <= Double(Int32.max) else {
-        return
+    guard requestedFrameRate > 0, scaledTimescale > 0, scaledTimescale <= Double(Int32.max) else {
+        return nil
     }
-    let timescale = CMTimeScale(scaledTimescale)
-    let duration = CMTime(value: 1_000_000, timescale: timescale)
-    device.activeVideoMinFrameDuration = duration
-    device.activeVideoMaxFrameDuration = duration
+    return CMTime(value: 1_000_000, timescale: CMTimeScale(scaledTimescale))
 }
 
 func raw8LumaPayload(from imageBuffer: CVPixelBuffer, width: Int, height: Int) -> Data? {
@@ -267,59 +236,6 @@ func raw8LumaPayload(from imageBuffer: CVPixelBuffer, width: Int, height: Int) -
     for row in 0..<height {
         let rowStart = base.advanced(by: row * bytesPerRow).assumingMemoryBound(to: UInt8.self)
         payload.append(rowStart, count: width)
-    }
-    return payload
-}
-
-func encodeLoLaJpegXSPayload(
-    from image: CGImage,
-    width: Int,
-    height: Int,
-    sequenceNumber: UInt64,
-    frameRate: Int
-) throws -> Data {
-    let bgra = try bgraPayload(from: image, width: width, height: height)
-    let metadata = CapturedVideoFrame(
-        streamID: 100,
-        sequenceNumber: sequenceNumber,
-        timestampNanoseconds: DispatchTime.now().uptimeNanoseconds,
-        timestampBasis: .hostUptimeNanoseconds,
-        sourceRole: .avFoundationDevice,
-        width: width,
-        height: height,
-        pixelFormat: "bgra8",
-        frameRate: VideoFrameRate(numerator: max(1, frameRate), denominator: 1),
-        fingerprint: "lola-avfoundation-jpeg-xs-\(sequenceNumber)"
-    )
-    return try JPEGXSReferenceCodec.encode(
-        frame: RawCapturedVideoFrame(metadata: metadata, payload: bgra)
-    )
-}
-
-func bgraPayload(from image: CGImage, width: Int, height: Int) throws -> Data {
-    var payload = Data(count: width * height * 4)
-    let created = payload.withUnsafeMutableBytes { rawBuffer -> Bool in
-        guard let baseAddress = rawBuffer.baseAddress else {
-            return false
-        }
-        guard let context = CGContext(
-            data: baseAddress,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue)
-                .union(.byteOrder32Little)
-                .rawValue
-        ) else {
-            return false
-        }
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        return true
-    }
-    guard created else {
-        throw LoLaVideoPayloadError.jpegXSEncodingFailed
     }
     return payload
 }

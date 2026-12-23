@@ -17,7 +17,7 @@ func videoTransportReport(
             id: videoTransportReportID(configuration),
             title: videoTransportReportTitle(configuration),
             capturedAt: ISO8601DateFormatter().string(from: Date()),
-            durationSeconds: Double(configuration.durationSeconds),
+            durationSeconds: context.frameLoopSeconds,
             source: videoTransportSourceDescription(configuration),
             format: videoTransportCaptureFormat(configuration),
             transport: videoTransportProfile(configuration),
@@ -44,7 +44,7 @@ func videoTransportReport(
             degradation: videoTransportDegradationPolicy(configuration),
             audioImpact: metrics.audioImpact,
             verdict: .partial,
-            notes: videoTransportReportNotes(configuration)
+            notes: videoTransportReportNotes(configuration, frameAgeMeasured: metrics.frameAge != nil)
         )
 }
 
@@ -139,8 +139,9 @@ private func videoTransportFragmentationMetrics(
 private func videoTransportAVSyncMetrics(
     _ configuration: VideoTransportRunConfiguration,
     metrics: VideoTransportReportMetrics
-) -> AVSyncTimingMetrics {
-    AVSyncTimingMetrics(
+) -> AVSyncTimingMetrics? {
+    guard let frameAge = metrics.frameAge, let avOffset = metrics.avOffset else { return nil }
+    return AVSyncTimingMetrics(
         clockOrigins: .init(
             policy: AVSyncPolicy.policy(for: configuration.streamCount == 1 ? .balancedAV : .multiVideoPerformance),
             audioTimestampOrigin: .audioPacketSenderHostTimeNanoseconds,
@@ -148,8 +149,8 @@ private func videoTransportAVSyncMetrics(
         ),
         measurements: .init(
             audioRouteAge: metrics.audioRouteAge,
-            videoFrameAge: metrics.frameAge,
-            avOffset: metrics.avOffset,
+            videoFrameAge: frameAge,
+            avOffset: avOffset,
             jitter: metrics.avJitter,
             drift: metrics.drift
         ),
@@ -185,7 +186,8 @@ private func videoTransportReceiverMetrics(
         displayedFrames: context.renderer.backend == .metricsOnly ? 0 : context.receiver.packets.count,
         droppedFrames: context.receiver.droppedFrames,
         lateFrames: 0,
-        observedQueueDepth: context.receiver.observedQueueDepth
+        observedQueueDepth: context.receiver.observedQueueDepth,
+        rejectedDatagrams: context.rejectedDatagrams
     )
 }
 
@@ -211,7 +213,17 @@ private func videoTransportDegradationPolicy(
     )
 }
 
-func videoTransportReportNotes(_ configuration: VideoTransportRunConfiguration) -> String {
+func videoTransportReportNotes(
+    _ configuration: VideoTransportRunConfiguration,
+    frameAgeMeasured: Bool
+) -> String {
+    let notes = videoTransportRunNotes(configuration)
+    return frameAgeMeasured
+        ? notes
+        : notes + " Frame age and A/V offset were not measured: they need frames stamped and received on one host clock."
+}
+
+private func videoTransportRunNotes(_ configuration: VideoTransportRunConfiguration) -> String {
     if configuration.streamCount == 1 {
         return "Socket-backed UDP raw latest-frame transport model run with test-pattern source. "
             + "metricsOnly reports reassembly and selection, not physical display; PASS requires physical Blackmagic/ATEM source/output and packet-captured route evidence."

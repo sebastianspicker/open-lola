@@ -229,10 +229,17 @@ public enum LoLaCompatibilityMediaSession {
             sourceMAC: sourceMAC,
             destinationMAC: destinationMAC
         )
-        let packets = try LoLaCompatibilityMediaCodec.audioFragments(
-            sequenceNumber: UInt32(sequence),
-            channels: configuration.channels
-        )
+        // What can reach a peer is silence in blocks of the configured length; dry runs keep the ramp.
+        let packets = try configuration.dryRun
+            ? LoLaCompatibilityMediaCodec.audioFragments(
+                sequenceNumber: UInt32(sequence),
+                channels: configuration.channels
+            )
+            : LoLaCompatibilityMediaCodec.audioFragments(
+                sequenceNumber: UInt32(sequence),
+                channels: configuration.channels,
+                payload: Data(count: configuration.framesPerPacket * configuration.channels * 2)
+            )
         return try packets.map { try makeFrame(packet: $0, context: context) }
     }
 
@@ -341,33 +348,43 @@ public enum LoLaCompatibilityMediaSession {
         configuration: ExternalConnectorSessionConfiguration,
         encodedFrames allFrames: [Data],
         peer: String = "0.0.0.0",
-        alreadySkippedCount: Int = 0
+        alreadySkippedCount: Int = 0,
+        countingMalformed: Bool = false
     ) throws -> LoLaCompatibilityMediaSessionReport {
         // Frames that are not IPv4/UDP to or from the peer (ARP, IPv6, mDNS, ...) are ordinary LAN traffic:
         // skipped and counted, never decoded.
         let encodedFrames = allFrames.filter { LoLaCompatibilityWireFrame.isIPv4UDP($0, peer: peer) }
         let skippedCount = allFrames.count - encodedFrames.count + alreadySkippedCount
-        let frames = try encodedFrames.enumerated().map { index, data in
-            try decodeFrame(data, sequenceNumber: index, configuration: configuration)
+        let frames = try encodedFrames.enumerated().compactMap { index, data -> LoLaCompatibilityMediaFrame? in
+            do {
+                return try decodeFrame(data, sequenceNumber: index, configuration: configuration)
+            } catch {
+                guard countingMalformed else { throw error }
+                return nil
+            }
         }
-        let malformedCount = frames.filter { $0.packetKind == .malformedFragment }.count
+        var malformedCount = frames.filter { $0.packetKind == .malformedFragment }.count
         var completenessNote = ""
-        if malformedCount > 0 {
+        var summary: LoLaReceivedMediaValidationSummary?
+        if malformedCount > 0, !countingMalformed {
             try LoLaCompatibilityMediaEnvelopeValidation.validateReceivedWireEnvelopes(
                 encodedFrames,
                 configuration: configuration
             )
         } else {
-            let summary = try LoLaCompatibilityMediaEnvelopeValidation.validateReceivedFrames(
+            let validated = try LoLaCompatibilityMediaEnvelopeValidation.validateReceivedFrames(
                 encodedFrames,
-                configuration: configuration
+                configuration: configuration,
+                countingMalformed: countingMalformed
             )
-            completenessNote = " " + summary.note
+            summary = validated
+            malformedCount = max(malformedCount, validated.malformedDatagrams)
+            completenessNote = " " + validated.note
         }
         if skippedCount > 0 {
             completenessNote += " Skipped \(skippedCount) non-IPv4/UDP frame(s)."
         }
-        return report(
+        var result = report(
             role: .rx,
             mediaMode: configuration.mediaMode,
             frames: frames,
@@ -378,6 +395,8 @@ public enum LoLaCompatibilityMediaSession {
                 + "payload shapes where present. PASS remains blocked until measured Windows LoLa "
                 + "media capture exists." + completenessNote
         )
+        result.receivedMedia = summary
+        return result
     }
 
     public static func bidirectionalReport(

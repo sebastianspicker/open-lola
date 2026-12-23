@@ -19,7 +19,7 @@ public func runAtUserInitiatedQoS<T>(_ body: () throws -> T) throws -> T {
 }
 
 private final class UserInitiatedTask<T>: @unchecked Sendable {
-    private let body: () throws -> T
+    private var body: (() throws -> T)?
     private var result: Result<T, Error>?
 
     init(_ body: @escaping () throws -> T) {
@@ -27,6 +27,9 @@ private final class UserInitiatedTask<T>: @unchecked Sendable {
     }
 
     func run() {
+        guard let body else { return }
+        // The non-escaping closure must be released before the caller is woken and leaves its scope.
+        self.body = nil
         result = Result { try body() }
     }
 

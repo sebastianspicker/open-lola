@@ -10,29 +10,61 @@ extension MadiReceiveEngine {
             senderFrameIndex: packet.header.senderFrameIndex,
             targetFrames: currentTargetFrames
         )
-        let packetAge = recordPacketAge(
+        let clock = MadiReceivePacketClock(
             senderHostTimeNanoseconds: packet.header.senderHostTimeNanoseconds,
             receivedAtHostTimeNanoseconds: receivedAtHostTimeNanoseconds
         )
+        recordPacketAge(
+            senderHostTimeNanoseconds: packet.header.senderHostTimeNanoseconds,
+            receivedAtHostTimeNanoseconds: receivedAtHostTimeNanoseconds
+        )
+        movePlayoutToStreamIfLost(packet.header, playoutFrame: playoutFrame)
         guard playoutFrame >= nextDueFrame else {
             recordLateDrop()
             observeAdaptiveRxBuffer(
                 sequenceNumber: packet.header.sequenceNumber,
-                packetAgeMicroseconds: packetAge,
+                clock: clock,
                 pressure: true
             )
             return .finished(.droppedLate)
         }
-        return .proceed(
-            MadiReceivePacketTiming(playoutFrame: playoutFrame, packetAgeMicroseconds: packetAge)
-        )
+        // Judged before a fragment can take a pending slot; far-future frames would never become due.
+        guard readyBlocks.accepts(playoutFrame: playoutFrame, nextDueFrame: nextDueFrame) else {
+            recordFutureDrop()
+            return .finished(.droppedFull)
+        }
+        return .proceed(MadiReceivePacketTiming(playoutFrame: playoutFrame, clock: clock))
+    }
+
+    /// A late start, a stall or a restart of one host can leave the whole stream behind or ahead of playout for
+    /// good. A few single blocks outside the window are dropped as before; a run of them moves playout.
+    private mutating func movePlayoutToStreamIfLost(_ header: UdpPcmV2PacketHeader, playoutFrame: UInt64) {
+        // The frame comes from the network. No host gets this far, and playout must not run into the end of the range.
+        guard playoutFrame <= UInt64.max / 2 else { return }
+        guard playoutFrame < nextDueFrame
+                || !readyBlocks.accepts(playoutFrame: playoutFrame, nextDueFrame: nextDueFrame) else {
+            missedBlocks = MadiReceiveMissedBlockRun()
+            return
+        }
+        guard missedBlocks.streamIsLost(
+            afterFragmentOf: playoutFrame,
+            fragmentCount: Int(header.fragmentCount),
+            framesPerBlock: UInt64(mode.framesPerPacket)
+        ) else { return }
+        missedBlocks = MadiReceiveMissedBlockRun()
+        nextDueFrame = playoutFrame - UInt64(currentTargetFrames)
+        readyBlocks.removeAll()
+        pendingDeadlines.removeAll()
+        // A restarted host counts its packets from the start again.
+        highestReceivedSequenceNumber = nil
+        metrics.playoutReanchors = (metrics.playoutReanchors ?? 0) + 1
     }
 
     mutating func recordPacketOrdering(_ packet: UdpPcmV2Packet) {
         if let highest = highestReceivedSequenceNumber,
            packet.header.sequenceNumber < highest {
             metrics.reorderedPackets += 1
-            metrics.rxBuffer.reorderedPackets += 1
+            metrics.rxBuffer.reorderedPackets? += 1
         }
         highestReceivedSequenceNumber = max(
             highestReceivedSequenceNumber ?? packet.header.sequenceNumber,
@@ -69,7 +101,7 @@ extension MadiReceiveEngine {
             break
         }
         guard pending.isComplete else {
-            return try storePendingPacket(pending, for: key)
+            return storePendingPacket(pending, for: key)
         }
         _ = pendingDeadlines.remove(for: key)
         do {
@@ -88,10 +120,20 @@ extension MadiReceiveEngine {
     mutating func storePendingPacket(
         _ pending: MadiReceivePendingDeadline,
         for key: MadiReceiveDeadlineKey
-    ) throws -> MadiReceivePendingPacketState {
-        guard pendingDeadlines.store(pending, for: key) else {
+    ) -> MadiReceivePendingPacketState {
+        if !pendingDeadlines.store(pending, for: key) {
             metrics.allocationWarnings += 1
-            throw MadiReceiveError.pendingDeadlineLimitExceeded(Self.maxPendingDeadlines)
+            // What is already due goes first, else whatever lies farthest ahead, which may be the new one.
+            switch pendingDeadlines.evict(dueBefore: nextDueFrame, fartherThan: pending.playoutFrame) {
+            case .due:
+                recordLateDrop()
+            case .farthest:
+                recordFutureDrop()
+            case .nothing:
+                recordFutureDrop()
+                return .waiting(.droppedFull)
+            }
+            _ = pendingDeadlines.store(pending, for: key)
         }
         return .waiting(
             .waitingForFragments(
@@ -124,7 +166,7 @@ extension MadiReceiveEngine {
     mutating func storeReadyBlock(
         _ block: MadiReceivePlayoutBlock,
         sequenceNumber: UInt64,
-        packetAgeMicroseconds: Double?
+        clock: MadiReceivePacketClock
     ) -> MadiReceivePacketResult? {
         switch readyBlocks.store(block, nextDueFrame: nextDueFrame, overrunPolicy: overrunPolicy) {
         case .stored:
@@ -133,7 +175,7 @@ extension MadiReceiveEngine {
             recordOverrun()
             observeAdaptiveRxBuffer(
                 sequenceNumber: sequenceNumber,
-                packetAgeMicroseconds: packetAgeMicroseconds,
+                clock: clock,
                 pressure: true
             )
             return .droppedFull
@@ -148,7 +190,7 @@ extension MadiReceiveEngine {
             recordFutureDrop()
             observeAdaptiveRxBuffer(
                 sequenceNumber: sequenceNumber,
-                packetAgeMicroseconds: packetAgeMicroseconds,
+                clock: clock,
                 pressure: true
             )
             return .droppedFull
@@ -163,7 +205,7 @@ extension MadiReceiveEngine {
         updateMaximumBufferedBlocks()
         observeAdaptiveRxBuffer(
             sequenceNumber: packet.header.sequenceNumber,
-            packetAgeMicroseconds: timing.packetAgeMicroseconds,
+            clock: timing.clock,
             pressure: false
         )
         return .queued

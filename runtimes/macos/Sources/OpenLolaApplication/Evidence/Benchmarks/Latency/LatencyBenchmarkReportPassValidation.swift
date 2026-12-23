@@ -82,9 +82,12 @@ extension LatencyBenchmarkReport {
                 threshold: thresholds.cpuP99MaxPercent
             )
         }
-        if faults.underruns > thresholds.underrunMaxCount {
+        guard let underruns = faults.underruns else {
+            throw LatencyBenchmarkValidationError.passRequiresMeasuredField("faults.underruns")
+        }
+        if underruns > thresholds.underrunMaxCount {
             throw LatencyBenchmarkValidationError.passExceedsUnderrunThreshold(
-                value: faults.underruns,
+                value: underruns,
                 threshold: thresholds.underrunMaxCount
             )
         }
@@ -105,6 +108,38 @@ extension LatencyBenchmarkReport {
                 value: resources.threadWarnings.count,
                 threshold: thresholds.threadWarningMaxCount
             )
+        }
+    }
+
+    /// No document allows a counted fault, so every count limit of a PASS report is zero.
+    func validatePassCountLimits() throws {
+        if let looser = PassContradiction.looserLimit([
+            ("thresholds.underrunMaxCount", thresholds.underrunMaxCount, 0),
+            ("thresholds.droppedFrameMaxCount", thresholds.droppedFrameMaxCount, 0),
+            ("thresholds.allocationWarningMaxCount", thresholds.allocationWarningMaxCount, 0),
+            ("thresholds.threadWarningMaxCount", thresholds.threadWarningMaxCount, 0),
+            ("thresholds.missedDeadlineMaxCount", thresholds.missedDeadlineMaxCount ?? 0, 0),
+            ("thresholds.overrunMaxCount", thresholds.overrunMaxCount ?? 0, 0),
+            ("thresholds.latePacketMaxCount", thresholds.latePacketMaxCount ?? 0, 0)
+        ]) {
+            throw LatencyBenchmarkValidationError.passContradiction(looser)
+        }
+    }
+
+    func validatePassPacketCounters() throws {
+        if let exceeded = PassContradiction.looserLimit([
+            ("faults.missedDeadlines", faults.missedDeadlines, thresholds.missedDeadlineMaxCount ?? 0),
+            ("faults.overruns", faults.overruns, thresholds.overrunMaxCount ?? 0),
+            ("loss.latePackets", loss.latePackets, thresholds.latePacketMaxCount ?? 0)
+        ]) {
+            throw LatencyBenchmarkValidationError.passContradiction(exceeded)
+        }
+        if loss.lossPercent == 0, loss.lostPackets > 0 {
+            throw LatencyBenchmarkValidationError.passContradiction(PassContradiction(
+                field: "loss.lostPackets",
+                found: "\(loss.lostPackets)",
+                needed: "0 when loss.lossPercent is 0"
+            ))
         }
     }
 
@@ -214,7 +249,7 @@ extension LatencyBenchmarkReport {
     }
 
     func validateFaults() throws {
-        try LatencyBenchmarkValidator.requireNonNegative(faults.underruns, "faults.underruns")
+        try LatencyBenchmarkValidator.requireNonNegative(faults.underruns ?? 0, "faults.underruns")
         try LatencyBenchmarkValidator.requireNonNegative(faults.overruns, "faults.overruns")
         try LatencyBenchmarkValidator.requireNonNegative(faults.missedDeadlines, "faults.missedDeadlines")
         try LatencyBenchmarkValidator.requireNonNegative(faults.droppedFrames, "faults.droppedFrames")
@@ -277,6 +312,15 @@ extension LatencyBenchmarkReport {
             thresholds.threadWarningMaxCount,
             "thresholds.threadWarningMaxCount"
         )
+        try LatencyBenchmarkValidator.requireNonNegative(
+            thresholds.missedDeadlineMaxCount ?? 0,
+            "thresholds.missedDeadlineMaxCount"
+        )
+        try LatencyBenchmarkValidator.requireNonNegative(thresholds.overrunMaxCount ?? 0, "thresholds.overrunMaxCount")
+        try LatencyBenchmarkValidator.requireNonNegative(
+            thresholds.latePacketMaxCount ?? 0,
+            "thresholds.latePacketMaxCount"
+        )
     }
 
     func validateComponents() throws {
@@ -330,9 +374,11 @@ extension LatencyBenchmarkReport {
             return
         }
         try validatePassEvidence()
+        try validatePassCountLimits()
         try validatePassCriticalPath()
         try validatePassTimingThresholds()
         try validatePassResourceThresholds()
+        try validatePassPacketCounters()
         try validatePassSessionProfile()
         try validatePassRxBuffer()
     }

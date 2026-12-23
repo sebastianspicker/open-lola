@@ -44,9 +44,7 @@ struct AppShellRootDetailPanel: View {
                 .id("\(selectedSection.rawValue)-\(sessionPhase?.rawValue ?? "")")
             } else {
                 AppUnavailableSectionView(
-                    searchText: "",
                     sessionState: derivedSurface.sessionState,
-                    captureReportAvailable: derivedSurface.captureReport != nil,
                     onGoToSetup: { navigateToSection(.devices) }
                 )
             }
@@ -56,14 +54,8 @@ struct AppShellRootDetailPanel: View {
 }
 
 private struct AppUnavailableSectionView: View {
-    let searchText: String
     let sessionState: AppSessionState
-    let captureReportAvailable: Bool
-    var onGoToSetup: (() -> Void)?
-
-    private var isSearchActive: Bool {
-        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
+    let onGoToSetup: () -> Void
 
     var body: some View {
         VStack(spacing: AppSpacing.m) {
@@ -83,7 +75,7 @@ private struct AppUnavailableSectionView: View {
                     .frame(maxWidth: 340)
             }
 
-            if sessionState == .unconfigured, !isSearchActive, let onGoToSetup {
+            if sessionState == .unconfigured {
                 Button(action: onGoToSetup) {
                     Label("Go to Devices Setup", systemImage: "gearshape")
                         .font(.callout.weight(.semibold))
@@ -97,41 +89,23 @@ private struct AppUnavailableSectionView: View {
     }
 
     private var icon: String {
-        if isSearchActive { return "magnifyingglass" }
         if sessionState == .unconfigured { return "gearshape.2" }
         return "slash.circle"
     }
 
     private var title: String {
-        if isSearchActive { return "No matching section" }
         if sessionState == .unconfigured { return "Not configured" }
         return "Section unavailable"
     }
 
     private var detail: String {
-        AppUnavailableSectionCopy.detail(
-            searchText: searchText,
-            sessionState: sessionState,
-            captureReportAvailable: captureReportAvailable
-        )
+        AppUnavailableSectionCopy.detail(sessionState: sessionState)
     }
 }
 
 enum AppUnavailableSectionCopy {
-    static func detail(
-        searchText: String,
-        sessionState: AppSessionState,
-        captureReportAvailable: Bool
-    ) -> String {
-        let trimmedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedSearch.localizedCaseInsensitiveContains("packet"), !captureReportAvailable {
-            return "No capture yet. Open Packet Monitor after configuring a session to see how to produce " +
-                "packet evidence."
-        }
-        if !trimmedSearch.isEmpty {
-            return "No section matches \"\(trimmedSearch)\"."
-        }
-        return sessionState == .unconfigured
+    static func detail(sessionState: AppSessionState) -> String {
+        sessionState == .unconfigured
             ? "Configure your audio devices and peer addresses to get started."
             : "This section is unavailable in the current session state."
     }

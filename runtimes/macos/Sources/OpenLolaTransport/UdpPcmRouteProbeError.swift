@@ -8,7 +8,6 @@ public enum UdpPcmRouteProbeError: Error, Equatable, Sendable {
     case connectFailed(Int32)
     case fcntlFailed(Int32)
     case setSocketOptionFailed(Int32)
-    case socketBufferTooSmall(option: Int32, requested: Int32, actual: Int32)
     case invalidDscp(Int)
     case sendFailed(Int32)
     case receiveFailed(Int32)

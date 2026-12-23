@@ -60,7 +60,6 @@ extension AppSettingsDraft {
         audioPreviewEnabled = settings.audioPreviewEnabled
         videoPreviewEnabled = settings.videoPreviewEnabled
         showSafeFrame = settings.showSafeFrame
-        monitorGain = settings.monitorGain
         videoScale = settings.videoScale
     }
 
@@ -75,7 +74,6 @@ extension AppSettingsDraft {
         windowsLoLaLocalHost = settings.windowsLoLaLocalHost
         windowsLoLaWindowsHost = settings.windowsLoLaWindowsHost
         windowsLoLaRole = settings.windowsLoLaRole
-        windowsLoLaControlTransport = settings.windowsLoLaControlTransport
         windowsLoLaControlPort = settings.windowsLoLaControlPort
         windowsLoLaAudioPort = settings.windowsLoLaAudioPort
         windowsLoLaVideoPort = settings.windowsLoLaVideoPort
@@ -90,7 +88,6 @@ extension AppSettingsDraft {
         windowsLoLaSampleRate = settings.windowsLoLaSampleRate
         windowsLoLaFrames = settings.windowsLoLaFrames
         windowsLoLaChannelCount = settings.windowsLoLaChannelCount
-        windowsLoLaCompression = settings.windowsLoLaCompression
         windowsLoLaBayer = settings.windowsLoLaBayer
         windowsLoLaAudioDeviceMode = settings.windowsLoLaAudioDeviceMode
     }

@@ -121,6 +121,18 @@ impl SessionResult {
         object.insert("realtime_priority".into(), json!(self.realtime_priority));
         object.insert("cleanup_warnings".into(), json!(self.cleanup_warnings));
         object.insert("skipped_controls".into(), json!(self.skipped_controls));
+        for (name, value) in [
+            ("audio_input_latency_ms", self.audio_input_latency_ms),
+            ("audio_output_latency_ms", self.audio_output_latency_ms),
+            ("camera_frame_rate", self.camera_frame_rate),
+        ] {
+            if let Some(value) = value {
+                object.insert(name.into(), json!(value));
+            }
+        }
+        if let Some(recording) = &self.recording {
+            object.insert("recording".into(), json!(recording));
+        }
         value
     }
 }

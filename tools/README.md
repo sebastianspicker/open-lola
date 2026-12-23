@@ -63,8 +63,8 @@ and limits are in [the benchmark methodology](../docs/benchmark-methodology.md).
 
 `tools/macos/build_and_run.sh` builds a local app bundle and can launch it, for
 checking processes, accessibility, screenshots, and the unified log.
-`tools/macos/build_cli_app_bundle.sh` puts the CLI and app executables into the
-same bundle layout.
+`tools/macos/build_cli_app_bundle.sh` puts only the CLI executable into the same
+bundle layout, as `dist/OpenLoLaCLI.app`.
 
 Both helpers ad-hoc sign the bundle and leave it unsandboxed. The result is a
 local test build, not a Developer ID signed, notarized, or distributable app.
@@ -105,13 +105,13 @@ The JackTrip and UltraGrid scripts help with compatibility work:
 
 - `build-local-ultragrid-docker.sh` and `start-local-ultragrid-docker.sh` build
   and run a pinned local UltraGrid image;
-- `run-local-*`, `compare-local-*`, and `stress-local-*` exercise the local
-  compatibility report paths;
+- `run-local-lola-interop.sh` runs LoLa sessions between the macOS CLI and the
+  Rust station on this Mac;
 - `run-reference-peer-parity-gate.sh` runs selected parity comparisons.
 
-The app's launch plans use built-in JackTrip and UltraGrid launch kinds. Passing
-a reference wrapper as `--executable` does not prove that the wrapper handled
-the media. Treat these scripts as diagnostics, unless the report and a separate
+The app's launch plans use built-in JackTrip and UltraGrid launch kinds. A
+reference wrapper passed as `--executable` is not started, so it cannot have
+handled the media. Treat these scripts as diagnostics, unless the report and a separate
 process or packet observation show which external peer actually ran.
 
 Docker, native binaries, and reference peers are optional. A missing tool or a

@@ -68,6 +68,12 @@ Synthetic fixtures can validate report shape and validators. Localhost runs can
 validate process and socket behavior. Neither settles device, route or
 reference-peer claims.
 
+A report that says `PASS` is refused when one of its own values contradicts it.
+No document allows a counted fault, so fault counters and fault limits in a
+`PASS` report are zero. The adaptive and stable rows of an RX-buffer report are
+the exception: they add latency to absorb faults. A report may set a stricter
+limit than the runner's, not a looser one.
+
 See [latency-budget.md](latency-budget.md) for the budget model,
 [latency-profiles.md](latency-profiles.md) for profiles, and
 [testing.md](testing.md) for test commands.
@@ -76,6 +82,14 @@ See [latency-budget.md](latency-budget.md) for the budget model,
 
 `e2e-benchmark-run` copies each field from a measured input or leaves it nil
 ("not measured"). A nil gating field blocks PASS and is named in the notes.
+
+`--duration-seconds` may not exceed the shortest duration that the integrated
+A/V, video transport or session reports state, and the report carries that
+shortest duration. The latency and performance reports state no duration. A
+latency report without an audio mode is refused. The audio p99 delta stays nil
+when the integrated A/V report has no callback times, and underruns stay nil
+when the latency report did not count them. A profile row is `pass` only when
+its own thresholds and the minimum duration hold.
 
 `direct-p2p-session-run` (audio-only and audio-video) records these optional
 report blocks:
@@ -118,6 +132,29 @@ unchanged.
 Nothing yet measures GPU load, impairment (no link injector; dummynet needs
 root), reconnect timing (no reconnect drill), receive-to-render latency, cue
 timing or WAN. Those fields stay nil, so an aggregate run cannot reach PASS.
+
+## Modelled and unmeasured values
+
+A value that no run measured is left out of the report, is not called measured,
+and cannot lead to PASS. The two allocation counts in the last item below are
+the only exception.
+
+- `drift-plc-run` models drift, telemetry, underruns and correction events from
+  a route report; duration and callback times are those of that report. It is
+  never PASS, and the fixed-target certification refuses its reports, also ones
+  written earlier.
+- `rx-buffer-benchmark-run` generates packets from a seeded model
+  (`evidenceKind: modelled`). Jitter is the deviation from the packet period,
+  an adaptive row states the highest target it reached, and underruns are not
+  simulated.
+- `integrated-av-run` runs no media: audio callback times, video frame-order
+  counts, rendered stale frames and the run window stay empty.
+- `integrated-profile-run` leaves jitter and latency costs empty where its
+  inputs have none. A failed input gives a written report with verdict `fail`
+  and a non-zero exit.
+- Nothing counts allocations in the audio callback or in the MADI transmit
+  packetization, so those counts stay empty. An empty count does not block PASS
+  by itself; a counted warning does. The MADI receive count is real.
 
 ## Reproducible optimization comparisons
 

@@ -160,6 +160,9 @@ public enum LightingFixtureGateValidationError: Error, Equatable, Sendable {
     case passChangesAudioPlayoutTarget(baseline: Int, lighting: Int)
     case passWithUnderruns(Int)
     case passWithHiddenAudioImpact
+    case passWithoutAudioImpact
+    case passWithoutMeasuredRun
+    case passWithTooManyChannels(Int)
     case passWithoutCueWorkflow
     case passWithoutOscCueReport
     case passWithoutLocalFixtureOwner

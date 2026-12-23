@@ -74,7 +74,9 @@ public final class DirectPeerSessionStopRequest: @unchecked Sendable {
         let note = "Run stopped by signal (\(signalName)) before the requested duration ended; "
             + "teardown ran normally."
         var annotated = report
-        annotated.verdict = .partial
+        if annotated.verdict != .fail {
+            annotated.verdict = .partial
+        }
         if !annotated.notes.contains(note) {
             annotated.notes += annotated.notes.isEmpty ? note : " \(note)"
         }

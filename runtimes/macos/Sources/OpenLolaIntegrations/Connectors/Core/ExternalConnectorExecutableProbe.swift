@@ -13,10 +13,15 @@ struct ExternalConnectorExecutableProbeRequest {
     let executable: String
     let arguments: [String]
     let expected: ExternalConnectorExecutableIdentity
+    var cancellation: LoLaSessionCancellation?
 }
 
 func externalExecutableProbe(_ request: ExternalConnectorExecutableProbeRequest) -> ExternalConnectorExecutableProbe {
     let attempts = externalConnectorExecutableAttempts(request)
+    // A stop may have cut a probe short, so nothing is concluded about the executable.
+    guard request.cancellation?.isCancelled != true else {
+        return stoppedExternalConnectorExecutableProbe(request)
+    }
     guard let selected = attempts.first(where: { $0.verdict == .pass }) ?? attempts.first else {
         return missingExternalConnectorExecutableProbe(request)
     }
@@ -35,7 +40,9 @@ private func externalConnectorExecutableAttempt(
     _ candidate: String,
     _ request: ExternalConnectorExecutableProbeRequest
 ) -> ExternalConnectorExecutableProbeAttempt {
-    let result = runExternalConnectorExecutableProbe(executable: candidate, arguments: request.arguments)
+    let result = runExternalConnectorExecutableProbe(
+        executable: candidate, arguments: request.arguments, cancellation: request.cancellation
+    )
     let identity = detectedExternalConnectorExecutableIdentity(result)
     return ExternalConnectorExecutableProbeAttempt(
         executable: candidate,
@@ -76,6 +83,20 @@ private func missingExternalConnectorExecutableProbe(
     fields.detectedIdentity = .missing
     fields.verdict = .fail
     fields.notes = "No executable candidates were available for probing."
+    return ExternalConnectorExecutableProbe(fields)
+}
+
+private func stoppedExternalConnectorExecutableProbe(
+    _ request: ExternalConnectorExecutableProbeRequest
+) -> ExternalConnectorExecutableProbe {
+    var fields = ExternalConnectorExecutableProbeFields()
+    fields.id = request.id
+    fields.connector = request.connector
+    fields.label = request.label
+    fields.executable = request.executable
+    fields.arguments = request.arguments
+    fields.verdict = .partial
+    fields.notes = "Not probed: \(externalConnectorOperatorStopReason)."
     return ExternalConnectorExecutableProbe(fields)
 }
 

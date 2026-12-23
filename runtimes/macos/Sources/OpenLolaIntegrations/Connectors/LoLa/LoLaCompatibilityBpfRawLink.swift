@@ -113,7 +113,7 @@ private final class LoLaBpfRawLinkTransmitState {
                 throw ExternalConnectorSessionError.socketFailed("empty raw-link frame")
             }
             let written = write(descriptor, baseAddress, rawBuffer.count)
-            if written < 0, errno == EAGAIN || errno == EWOULDBLOCK {
+            if written < 0, loLaBpfWriteDropsFrame(errno) {
                 return 0
             }
             guard written == rawBuffer.count else {
@@ -144,6 +144,8 @@ public struct LoLaBpfRawLinkReceiver: LoLaRawLinkReceiver {
     public var interfaceName: String
     public var timeoutSeconds: Int
     public var peerIP: String
+    /// Destination ports of the media to keep; empty keeps every IPv4/UDP frame to or from the peer.
+    var mediaPorts: Set<UInt16> = []
 
     public init(interfaceName: String, timeoutSeconds: Int = 1, peerIP: String = "0.0.0.0") {
         self.interfaceName = interfaceName
@@ -155,7 +157,7 @@ public struct LoLaBpfRawLinkReceiver: LoLaRawLinkReceiver {
         try receiveCountingSkipped(maxFrames: maxFrames).frames
     }
 
-    /// Keeps only IPv4/UDP frames to or from the peer; other traffic on the link is counted, not retained.
+    /// Keeps only the peer's frames; other traffic on the link is counted, not retained.
     public func receiveCountingSkipped(maxFrames: Int) throws -> (frames: [Data], skipped: Int) {
         let descriptor = try openBpfDescriptor()
         defer { close(descriptor) }
@@ -185,14 +187,23 @@ public struct LoLaBpfRawLinkReceiver: LoLaRawLinkReceiver {
                 continue
             }
             let packets = try extractBpfPackets(Array(buffer.prefix(byteCount)))
-            let matching = packets.filter { LoLaCompatibilityWireFrame.isIPv4UDP($0, peer: peerIP) }
+            let matching = packets.filter(isWanted)
             skipped += packets.count - matching.count
             received.append(contentsOf: matching)
         }
         guard received.count >= maxFrames else {
+            guard received.isEmpty else {
+                throw LoLaRawLinkReceiveTimeout(frames: received, skipped: skipped)
+            }
             throw ExternalConnectorSessionError.receiveTimedOut
         }
         return (Array(received.prefix(maxFrames)), skipped)
+    }
+
+    func isWanted(_ frame: Data) -> Bool {
+        mediaPorts.isEmpty
+            ? LoLaCompatibilityWireFrame.isIPv4UDP(frame, peer: peerIP)
+            : LoLaCompatibilityWireFrame.isMedia(frame, from: peerIP, ports: mediaPorts)
     }
 }
 
@@ -200,21 +211,37 @@ private let bpfIoctlSetInterface: UInt = 0x8020_426c
 private let bpfIoctlGetBufferLength: UInt = 0x4004_4266
 private let bpfIoctlSetHeaderComplete: UInt = 0x8004_4275
 private let bpfIoctlImmediate: UInt = 0x8004_4270
-private let bpfHeaderMinimumByteCount = 26
-private let bpfHeaderCapturedLengthOffset = 16
-private let bpfHeaderLengthOffset = 24
+// The timestamp in macOS `bpf_hdr` is a `timeval32`, 8 bytes, also on 64 bit.
+private let bpfHeaderCapturedLengthOffset = MemoryLayout<bpf_hdr>.offset(of: \.bh_caplen) ?? 8
+private let bpfHeaderLengthOffset = MemoryLayout<bpf_hdr>.offset(of: \.bh_hdrlen) ?? 16
+/// Up to the end of `bh_hdrlen`; the struct's padding behind it need not be in a record.
+private let bpfHeaderMinimumByteCount = bpfHeaderLengthOffset + MemoryLayout<UInt16>.size
+
+/// A full interface queue reports ENOBUFS on macOS; like a full buffer it costs this frame only.
+func loLaBpfWriteDropsFrame(_ code: Int32) -> Bool {
+    code == EAGAIN || code == EWOULDBLOCK || code == ENOBUFS
+}
+
+func loLaBpfOpenError(_ code: Int32) -> ExternalConnectorSessionError {
+    let hint = code == EACCES || code == EPERM
+        ? "; raw access needs administrator rights (run with sudo or grant access to /dev/bpf*)"
+        : ""
+    return .socketFailed("open /dev/bpf* errno \(code) (\(String(cString: strerror(code))))\(hint)")
+}
 
 private func openBpfDescriptor() throws -> Int32 {
+    var openError = EBUSY
     for index in 0..<256 {
         let descriptor = open("/dev/bpf\(index)", O_RDWR)
         if descriptor >= 0 {
             return descriptor
         }
-        if errno != EBUSY {
+        openError = errno
+        if openError != EBUSY {
             break
         }
     }
-    throw ExternalConnectorSessionError.socketFailed("open /dev/bpf*")
+    throw loLaBpfOpenError(openError)
 }
 
 private func bpfBufferLength(_ descriptor: Int32) throws -> Int {
@@ -257,7 +284,7 @@ func extractBpfPackets(_ bytes: [UInt8]) throws -> [Data] {
     var packets: [Data] = []
     var offset = 0
     // Uses the classic net/bpf.h bpf_hdr layout; bpf_xhdr is not supported here.
-    while offset + bpfHeaderMinimumByteCount <= bytes.count {
+    while bytes.count - offset >= bpfHeaderMinimumByteCount {
         let capturedLength = Int(readLoLaRawLinkUInt32Native(
             bytes,
             offset: offset + bpfHeaderCapturedLengthOffset
@@ -266,18 +293,17 @@ func extractBpfPackets(_ bytes: [UInt8]) throws -> [Data] {
             bytes,
             offset: offset + bpfHeaderLengthOffset
         ))
-        let recordStride = bpfWordAlign(max(1, headerLength + capturedLength))
-        guard headerLength > 0, capturedLength >= LoLaCompatibilityMediaModel.wirePayloadOffset else {
-            offset += recordStride
-            continue
+        // Lengths that do not fit what was read cannot be trusted, and neither can what follows them.
+        let remaining = bytes.count - offset
+        guard headerLength >= bpfHeaderMinimumByteCount, headerLength <= remaining,
+              capturedLength <= remaining - headerLength else {
+            break
         }
-        let packetOffset = offset + headerLength
-        guard packetOffset + capturedLength <= bytes.count else {
-            offset += recordStride
-            continue
+        if capturedLength >= LoLaCompatibilityMediaModel.wirePayloadOffset {
+            let packetOffset = offset + headerLength
+            packets.append(Data(bytes[packetOffset..<packetOffset + capturedLength]))
         }
-        packets.append(Data(bytes[packetOffset..<packetOffset + capturedLength]))
-        offset += recordStride
+        offset += bpfWordAlign(headerLength + capturedLength)
     }
     return packets
 }
@@ -310,12 +336,43 @@ private func copyInterfaceName(_ value: String, into request: inout ifreq) throw
     }
 }
 
-func parseLoLaRawLinkArguments(_ arguments: [String]) throws -> [String: String] {
-    let allowed = Set([
-        "--interface", "--source-ip", "--local-ip", "--peer", "--source-mac", "--destination-mac",
-        "--output", "--dry-run", "--packets", "--media", "--channels", "--sample-rate", "--frames",
-        "--video-width", "--video-height", "--video-bpp",
-        "--timeout-seconds"
-    ])
-    return try parseExternalConnectorKeyValueArguments(arguments, allowed: allowed)
+/// Options a command accepts although it has no use for them, so that older scripts keep working.
+let loLaRawLinkTransmitIgnoredOptions = ["--local-ip", "--timeout-seconds"]
+let loLaRawLinkReceiveIgnoredOptions = [
+    "--source-ip", "--source-mac", "--destination-mac", "--packets", "--sample-rate",
+    "--video-width", "--video-height", "--video-bpp"
+]
+
+/// One line for each given option that the command accepts and does not use.
+func loLaIgnoredOptionNotices(_ arguments: [String], ignored: [String], command: String) -> [String] {
+    let given = Set(stride(from: 0, to: arguments.count, by: 2).map { arguments[$0] })
+    return ignored.filter(given.contains).map { "NOTICE: \($0) has no effect in \(command)." }
+}
+
+func parseLoLaRawLinkTransmitArguments(_ arguments: [String]) throws -> [String: String] {
+    let used = [
+        "--interface", "--source-ip", "--peer", "--source-mac", "--destination-mac", "--output",
+        "--dry-run", "--packets", "--media", "--channels", "--sample-rate", "--frames",
+        "--video-width", "--video-height", "--video-bpp"
+    ]
+    return try parseExternalConnectorKeyValueArguments(
+        arguments,
+        allowed: Set(used + loLaRawLinkTransmitIgnoredOptions)
+    )
+}
+
+func parseLoLaRawLinkReceiveArguments(_ arguments: [String]) throws -> [String: String] {
+    // `--frames` is the old name of `--max-frames`.
+    let used = [
+        "--interface", "--local-ip", "--peer", "--output", "--dry-run", "--max-frames", "--frames",
+        "--media", "--channels", "--timeout-seconds"
+    ]
+    let values = try parseExternalConnectorKeyValueArguments(
+        arguments,
+        allowed: Set(used + loLaRawLinkReceiveIgnoredOptions)
+    )
+    guard values["--max-frames"] == nil || values["--frames"] == nil else {
+        throw ExternalConnectorSessionError.duplicateArgument("--frames")
+    }
+    return values
 }

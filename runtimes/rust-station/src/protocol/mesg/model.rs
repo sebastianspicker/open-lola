@@ -94,11 +94,9 @@ impl ControlMessage {
             .parse()
             .map_err(|_| ProtocolError::BadInt("SID".into()))
     }
-    pub fn raw_txt(&self) -> &str {
-        self.fields.get("TXT").map_or("", String::as_str)
-    }
+    /// The plain TXT text, whatever the dialect.
     pub fn txt(&self) -> String {
-        super::unescape_txt_field(self.raw_txt())
+        self.fields.get("TXT").cloned().unwrap_or_default()
     }
     pub fn media(&self) -> Result<MediaSettings, ProtocolError> {
         MediaSettings::from_fields(&self.fields, None)

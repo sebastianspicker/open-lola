@@ -122,6 +122,24 @@ func supersedePendingVideoTransmit(
     return droppedFrames
 }
 
+/// Numbers a frame on the wire when its first fragment leaves. A frame the sender itself gives up before that
+/// leaves no hole in the numbers, so the receiver cannot count it as lost in the network.
+func sendNumberedDirectPeerVideoFragments(
+    _ pending: inout DirectPeerPendingVideoTransmit,
+    wireSequence: inout UInt64,
+    send: (inout UdpMediaPreparedVideoCursor) throws -> PeerSessionVideoSendAttempt
+) throws -> PeerSessionVideoSendAttempt {
+    let isFirstFragment = pending.cursor.nextFragmentIndex == 0
+    if isFirstFragment {
+        pending.cursor.assignSequenceNumber(wireSequence)
+    }
+    let attempt = try send(&pending.cursor)
+    if isFirstFragment, attempt.packetsSent > 0 {
+        wireSequence = try nextDirectPeerVideoSequence(after: wireSequence)
+    }
+    return attempt
+}
+
 struct DirectPeerAVMediaLoopIterationContext {
     var control: DirectPeerSessionControlSocket
     var remoteControl: SessionNetworkEndpoint
@@ -139,6 +157,7 @@ struct DirectPeerAVVideoTransmitContext {
 struct DirectPeerAVMediaLoopState {
     var audioSequence: UInt64 = 1
     var videoSequence: UInt64 = 1
+    var videoWireSequence: UInt64 = 1
     var nextSyntheticAudioTimeNanoseconds: UInt64 = 0
     var nextVideoFrameTimeNanoseconds = DispatchTime.now().uptimeNanoseconds
     var metrics = DirectPeerSessionAVRuntimeMetrics()
@@ -150,11 +169,13 @@ struct DirectPeerAVMediaLoopState {
     var pendingVideoTransmit: DirectPeerPendingVideoTransmit?
     var remoteVideoHostTimeMapper: DirectPeerRemoteVideoHostTimeMapper?
     var nextMetricsPublishTimeNanoseconds = DispatchTime.now().uptimeNanoseconds
+    var captureBaseline = DirectPeerAVCaptureCounterBaseline()
 
     init(
         configuration: DirectPeerSessionAVRunConfiguration,
         timing: DirectPeerAVMediaLoopTiming
     ) throws {
+        metrics.rtpDiscontinuities = configuration.audioTransport == .aes67ST2110L24 ? 0 : nil
         videoFormat = configuration.mediaSourceMode == .syntheticFixture
             ? syntheticAVVideoFormatReport(for: configuration)
             : nil
@@ -239,13 +260,14 @@ func startDirectPeerAVMediaLoopProductionResources(
     guard let outputDeviceID = preflight.outputDevice?.id else {
         throw DirectPeerAudioGraphError.missingDeviceUID(configuration.outputDeviceUID)
     }
+    // The camera takes long to start; an audio device already running meanwhile would only fill its rings.
+    try resources.liveVideoSource.start()
+    lifecycle.liveVideoSourceStarted = true
     try resources.audioGraph.start(
         inputDeviceID: CoreAudio.AudioObjectID(inputDeviceID),
         outputDeviceID: CoreAudio.AudioObjectID(outputDeviceID)
     )
     lifecycle.audioGraphStarted = true
-    try resources.liveVideoSource.start()
-    lifecycle.liveVideoSourceStarted = true
 }
 
 func stopDirectPeerAVMediaLoopResources(
@@ -372,7 +394,8 @@ func drainDirectPeerAVVideo(
             remoteHostTimeMapper: state.remoteVideoHostTimeMapper,
             maximumDrainDurationNanoseconds: directPeerVideoWorkBudgetNanoseconds(
                 audioPacketIntervalNanoseconds: timing.audioPacketIntervalNanoseconds
-            )
+            ),
+            negotiatedSize: (configuration.videoWidth, configuration.videoHeight)
         )
     )
     accumulateDirectPeerAVVideoRXMetrics(videoRX, into: &state.metrics)
@@ -439,9 +462,18 @@ private func mergeDirectPeerAVVideoProof(
 
 func serviceDirectPeerAVMetrics(
     runner: inout PeerSessionRunner,
+    audioGraph: DirectPeerRealtimeAudioGraph,
     state: inout DirectPeerAVMediaLoopState,
     now: UInt64
 ) {
+    if now >= state.nextMetricsPublishTimeNanoseconds {
+        runner.localMediaFaults = directPeerAVLocalMediaFaults(
+            audioGraph,
+            captureBaseline: state.captureBaseline,
+            underrunBaselineBlocks: state.audioRXState.underrunBaselineBlocks,
+            metrics: state.metrics
+        )
+    }
     let metricsService = serviceDirectPeerAVMetrics(
         runner: &runner,
         nextMetricsPublishTimeNanoseconds: &state.nextMetricsPublishTimeNanoseconds,

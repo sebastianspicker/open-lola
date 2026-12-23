@@ -1,5 +1,6 @@
 // Maintains a bounded interarrival jitter percentile without comparing remote and local clock origins.
 import Foundation
+import OpenLolaEvidenceModels
 
 struct RealtimeAudioInterarrivalJitter {
     private let capacity: Int
@@ -28,8 +29,7 @@ struct RealtimeAudioInterarrivalJitter {
             samples.append(jitter)
         }
         sortedSamples.insert(jitter, at: insertionIndex(for: jitter))
-        let percentileIndex = max(0, Int(ceil(Double(sortedSamples.count) * 0.99)) - 1)
-        return sortedSamples[percentileIndex]
+        return percentile(sortedSamples, 0.99, rank: .nearestRank)
     }
 
     private func insertionIndex(for sample: Double) -> Int {

@@ -73,8 +73,6 @@ fn listener_accepts_asymmetric_geometry_it_scales_to() {
         None,
         BayerPattern::Bggr,
         false,
-        7,
-        0,
         0,
     )
     .unwrap();

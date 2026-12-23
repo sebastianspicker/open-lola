@@ -102,7 +102,7 @@ public struct LightingGateRunConfiguration: Codable, Equatable, Sendable {
 
         return LightingGateRunConfiguration(
             artifacts: LightingGateRunArtifacts(audioBaselineReportId: try requiredLightingRunString("--audio-baseline", values), oscCueReportId: try requiredLightingRunString("--osc-cue-report", values), outputPath: try requiredLightingRunString("--output", values)),
-            output: LightingGateRunOutput(protocolName: try requiredLightingRunProtocol("--protocol", values), interopTarget: try requiredLightingRunInteropTarget("--interop-target", values), universe: try requiredLightingRunPositiveInteger("--universe", values), networkMode: try requiredLightingRunNetworkMode("--network-mode", values), destinationAddress: try requiredLightingRunString("--destination", values), port: try requiredLightingRunPort("--port", values)),
+            output: LightingGateRunOutput(protocolName: try requiredLightingRunProtocol("--protocol", values), interopTarget: try requiredLightingRunInteropTarget("--interop-target", values), universe: try requiredLightingRunUniverse(try requiredLightingRunProtocol("--protocol", values), values), networkMode: try requiredLightingRunNetworkMode("--network-mode", values), destinationAddress: try requiredLightingRunString("--destination", values), port: try requiredLightingRunPort("--port", values)),
             safety: LightingGateRunSafety(isolatedNetworkVerified: try requiredLightingRunBoolean("--isolated-network", values), explicitlyArmed: try requiredLightingRunBoolean("--explicitly-armed", values)),
             capture: LightingGateRunCapture(tool: try requiredLightingRunCaptureTool("--capture-tool", values), point: try requiredLightingRunString("--capture-point", values), durationSeconds: try requiredLightingRunNonNegativeDouble("--duration-seconds", values))
         )
@@ -144,29 +144,26 @@ public enum LightingGateRunner {
                 id: "m12-lighting-gate-run",
                 title: "Lighting fixture safety gate run",
                 capturedAt: ISO8601DateFormatter().string(from: Date()),
-                runMode: .measured
+                // Nothing is sent, captured or measured here.
+                runMode: .synthetic
             ),
             evidence: LightingFixtureGateReportEvidence(
                 standards: lightingCurrentStandardEvidence(),
                 workflow: lightingWorkflow(configuration: configuration),
                 policy: lightingPolicy(configuration: configuration),
-                probe: lightingProbe(configuration: configuration, request: request, captureTool: captureTool),
+                probe: lightingProbe(configuration: configuration, request: request),
                 fixtureMetadata: LightingFixtureMetadataPolicy(
                     source: "setup-time fixture metadata only",
                     validationMode: .setupOnly,
                     realtimeLookupAllowed: false
-                ),
-                audioImpact: LightingAudioImpactMetrics(
-                    baseline: LightingAudioCallbackMetrics(p99Microseconds: 80, maxMicroseconds: 95, playoutTargetFrames: 32),
-                    lighting: LightingAudioCallbackMetrics(p99Microseconds: 80, maxMicroseconds: 95, playoutTargetFrames: 32),
-                    underruns: 0,
-                    hiddenAudioImpactDetected: false,
-                    baselineReportId: configuration.audioBaselineReportId
                 )
             ),
             verdict: .partial,
-            notes: "Lighting output remains blocked unless standards, isolation, explicit arming, "
-                + "and packet capture are all proven."
+            notes: "Gate decision only: no lighting output and no packet capture ran, nothing was sent, and no "
+                + "audio callback was measured. Isolation and arming are the operator's statements; hold, "
+                + "blackout and drop are required behaviour that is not implemented. Requested capture tool: "
+                + "\(captureTool.rawValue). Audio baseline named by the operator: "
+                + "\(configuration.audioBaselineReportId)."
         )
     }
 
@@ -230,23 +227,23 @@ public enum LightingGateRunner {
 
     private static func lightingProbe(
         configuration: LightingGateRunConfiguration,
-        request: LightingOutputRequest,
-        captureTool: LightingCaptureTool
+        request: LightingOutputRequest
     ) -> LightingProbeReport {
         LightingProbeReport(
             interopTarget: configuration.interopTarget,
             request: request,
             dmx: LightingDmxPayloadProfile(
                 channelCount: 512,
-                changedChannels: 1,
+                changedChannels: 0,
                 minLevel: 0,
                 maxLevel: 0
             ),
             packetCapture: LightingPacketCaptureReport(
                 summary: LightingPacketCaptureSummary(captured: false, packetCount: 0, universesObserved: [], broadcastPackets: 0, multicastPackets: 0),
-                provenance: LightingPacketCaptureProvenance(tool: captureTool.rawValue, capturePoint: configuration.capturePoint, captureArtifact: "not-captured", notes: "No live lighting packets were emitted by the safety handoff run.")
+                provenance: LightingPacketCaptureProvenance(tool: LightingCaptureTool.notRun.rawValue, capturePoint: configuration.capturePoint, captureArtifact: "not-captured", notes: "No capture ran and no lighting packets were emitted.")
             ),
-            durationSeconds: configuration.durationSeconds
+            // No probe ran, whatever --duration-seconds asked for.
+            durationSeconds: 0
         )
     }
 }
@@ -290,11 +287,7 @@ private func requiredLightingRunCaptureTool(
 /// Provides deterministic LightingFixtureGateSyntheticSmoke coverage without requiring external read-only control integration infrastructure.
 public enum LightingFixtureGateSyntheticSmoke {
     public static func run() throws -> LightingFixtureGateReport {
-        var report = try LightingGateRunner.run(
-            configuration: syntheticConfiguration()
-        )
-        report.runMode = .synthetic
-        return report
+        try LightingGateRunner.run(configuration: syntheticConfiguration())
     }
 
     private static func syntheticConfiguration() -> LightingGateRunConfiguration {

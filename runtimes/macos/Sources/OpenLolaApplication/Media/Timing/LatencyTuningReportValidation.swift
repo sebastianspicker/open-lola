@@ -118,9 +118,10 @@ candidate.audioMode.sampleFormat,
         for (index, artifactWarning) in candidate.artifactWarnings.enumerated() {
             try LatencyTuningValidator.requireNonEmpty(artifactWarning, "candidates.artifactWarnings[\(index)]")
         }
+        // Only the selected candidate has to prove the claim; the others may carry partial evidence.
         try candidate.latencyProfileEvidence?.validate(
             for: candidate.audioMode,
-            verdict: verdict
+            verdict: candidate.reportId == selectedCandidateReportId ? verdict : .partial
         )
         try LatencyTuningValidator.requireNonEmpty(candidate.notes, "candidates.notes")
 
@@ -170,8 +171,11 @@ candidate.audioMode.sampleFormat,
     private func validatePassVerdict() throws {
         try LatencyTuningValidator.validateVerdictPass(verdict) {
             try validatePassEvidence()
+            try validatePassCountLimits()
+            try validatePassSourcesAndLoss()
             let comparableCandidates = try passComparableCandidates()
             let selected = try passSelectedCandidate()
+            try validateSameAudioMode(comparableCandidates, as: selected)
             try validateSelectedProfileEvidence(selected)
             try validateSelectedIsFastest(selected, comparableCandidates: comparableCandidates)
             try validateSelectedThresholds(selected)
@@ -190,6 +194,60 @@ candidate.audioMode.sampleFormat,
         }
         guard thresholds.budgetDocument.contains("latency-budget.md") else {
             throw LatencyTuningValidationError.passWithoutLatencyBudgetReference(thresholds.budgetDocument)
+        }
+    }
+
+    /// No document allows a counted fault, so every count limit of a PASS report is zero.
+    private func validatePassCountLimits() throws {
+        if let looser = PassContradiction.looserLimit([
+            ("thresholds.underrunMaxCount", thresholds.underrunMaxCount, 0),
+            ("thresholds.callbackDeadlineWarningMaxCount", thresholds.callbackDeadlineWarningMaxCount, 0),
+            ("thresholds.allocationWarningMaxCount", thresholds.allocationWarningMaxCount, 0),
+            ("thresholds.artifactWarningMaxCount", thresholds.artifactWarningMaxCount, 0)
+        ]) {
+            throw LatencyTuningValidationError.passContradiction(looser)
+        }
+    }
+
+    private func validatePassSourcesAndLoss() throws {
+        let candidateIds = Set(candidates.map(\.reportId))
+        for (index, reportId) in sourceReportIds.enumerated() where !candidateIds.contains(reportId) {
+            throw LatencyTuningValidationError.passContradiction(PassContradiction(
+                field: "sourceReportIds[\(index)]",
+                found: reportId,
+                needed: "the reportId of a candidate"
+            ))
+        }
+        for candidate in candidates where candidate.loss.lossPercent == 0 && candidate.loss.lostPackets > 0 {
+            let prefix = "candidates[\(candidate.reportId)].loss"
+            throw LatencyTuningValidationError.passContradiction(PassContradiction(
+                field: "\(prefix).lostPackets",
+                found: "\(candidate.loss.lostPackets)",
+                needed: "0 when \(prefix).lossPercent is 0"
+            ))
+        }
+    }
+
+    /// Rows with more channels, another rate or format do more work, so their latency does not compare.
+    private func validateSameAudioMode(
+        _ comparableCandidates: [LatencyTuningCandidate],
+        as selected: LatencyTuningCandidate
+    ) throws {
+        let mode = selected.audioMode
+        for candidate in comparableCandidates {
+            let other = candidate.audioMode
+            let fields = [
+                ("channelCount", "\(other.channelCount)", "\(mode.channelCount)"),
+                ("sampleRateHertz", "\(other.sampleRateHertz)", "\(mode.sampleRateHertz)"),
+                ("sampleFormat", other.sampleFormat, mode.sampleFormat)
+            ]
+            for (name, found, expected) in fields where found != expected {
+                throw LatencyTuningValidationError.passContradiction(PassContradiction(
+                    field: "candidates[\(candidate.reportId)].audioMode.\(name)",
+                    found: found,
+                    needed: "\(expected), as candidates[\(selected.reportId)]"
+                ))
+            }
         }
     }
 
@@ -236,7 +294,8 @@ candidate.audioMode.sampleFormat,
         guard let fastest = stableCandidates.min(by: latencyTuningCandidateIsFaster) else {
             throw LatencyTuningValidationError.passWithoutStableCandidate
         }
-        guard fastest.reportId == selected.reportId else {
+        // A tie may be decided either way.
+        guard !latencyTuningCandidateIsFaster(lhs: fastest, rhs: selected) else {
             throw LatencyTuningValidationError.passSelectedCandidateIsNotFastest(
                 selected: selected.reportId,
                 fastest: fastest.reportId
@@ -271,11 +330,15 @@ candidate.audioMode.sampleFormat,
             value: selected.resources.cpuP99Percent,
             threshold: thresholds.cpuP99MaxPercent
         )
+        guard let underruns = selected.faults.underruns else {
+            throw LatencyTuningValidationError.passRequiresMeasuredField("faults.underruns")
+        }
         try validateSelectedCountThreshold(
             field: "faults.underruns",
-            value: selected.faults.underruns,
+            value: underruns,
             threshold: thresholds.underrunMaxCount
         )
+        try validateSelectedFaultCounts(selected)
         try validateSelectedCountThreshold(
             field: "callbackDeadlineWarnings",
             value: selected.callbackDeadlineWarnings,
@@ -291,6 +354,17 @@ candidate.audioMode.sampleFormat,
             value: selected.artifactWarnings.count,
             threshold: thresholds.artifactWarningMaxCount
         )
+    }
+
+    private func validateSelectedFaultCounts(_ selected: LatencyTuningCandidate) throws {
+        for (field, value) in [
+            ("faults.overruns", selected.faults.overruns),
+            ("faults.missedDeadlines", selected.faults.missedDeadlines),
+            ("faults.droppedFrames", selected.faults.droppedFrames),
+            ("loss.latePackets", selected.loss.latePackets)
+        ] {
+            try validateSelectedCountThreshold(field: field, value: value, threshold: 0)
+        }
     }
 
     private func validateSelectedDoubleThreshold(

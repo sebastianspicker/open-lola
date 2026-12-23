@@ -35,29 +35,39 @@ enum AppStoredSettingsRecovery {
                 try validate(current)
                 return AppStoredSettingsLoad(fields: current, notices: notices)
             } catch {
-                guard let name = offendingField(error), let reset = resets[name] else {
-                    return wholeGroupReset(fallback, group: group, notices: notices, error: error)
-                }
+                let names = offendingFields(error)
                 let before = current
-                reset(&current, fallback)
+                for name in names {
+                    resets[name]?(&current, fallback)
+                }
                 guard current != before else {
                     return wholeGroupReset(fallback, group: group, notices: notices, error: error)
                 }
-                notices.append("\(group) setting \"\(name)\" was invalid (\(reason(error))) and was reset to its default.")
+                notices += names.map {
+                    "\(group) setting \"\($0)\" was invalid (\(reason(error))) and was reset to its default."
+                }
             }
         }
         return wholeGroupReset(fallback, group: group, notices: notices, error: nil)
     }
 
-    static func offendingField(_ error: Error) -> String? {
+    /// The stored fields a validation error is about; empty when it names none.
+    static func offendingFields(_ error: Error) -> [String] {
         if error as? JPEGXSReferenceCodecError == .notBuiltIn {
-            return "videoCompression"
+            return ["videoCompression"]
+        }
+        if case .unsupportedRXBufferProfile = error as? DirectPeerSessionAVRuntimeError {
+            return ["rxBufferProfile"]
         }
         switch error as? NativeAppShellSurfaceValidationError {
-        case .invalidCommandField(let field), .duplicateCommandPort(let field):
-            return field
+        case .invalidCommandField("mediaPacketCount"):
+            return ["durationSeconds"]
+        case .invalidCommandField(let field), .duplicateCommandPort(let field), .emptyField(let field):
+            return [field]
+        case .unsafeVideoPacketBudget:
+            return ["videoWidth", "videoHeight"]
         default:
-            return nil
+            return []
         }
     }
 
@@ -66,11 +76,16 @@ enum AppStoredSettingsRecovery {
             return "JPEG XS is not built in"
         }
         switch error as? NativeAppShellSurfaceValidationError {
-        case .invalidCommandField:
+        case .invalidCommandField, .emptyField:
             return "value not allowed"
         case .duplicateCommandPort:
             return "port is used twice"
+        case .unsafeVideoPacketBudget:
+            return "video too large for the profile"
         default:
+            if case .unsupportedRXBufferProfile = error as? DirectPeerSessionAVRuntimeError {
+                return "buffer does not fit the AV profile"
+            }
             return error.localizedDescription
         }
     }

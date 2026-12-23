@@ -1,5 +1,6 @@
 use super::devices::*;
 use super::ffi::*;
+use super::policy::MAX_RING_BLOCKS;
 use super::*;
 pub(super) struct CallbackSlot {
     sequence: AtomicUsize,
@@ -11,21 +12,30 @@ unsafe impl Sync for CallbackSlot {}
 
 pub(super) struct CallbackRing {
     slots: Box<[CallbackSlot]>,
-    capacity: usize,
+    /// Slots in use. It changes only before the first block, never while the
+    /// callback can run.
+    capacity: AtomicUsize,
     block_bytes: usize,
     enqueue: AtomicUsize,
     dequeue: AtomicUsize,
 }
 
 impl CallbackRing {
+    #[cfg(test)]
     pub(super) fn new(capacity: usize, block_bytes: usize) -> PortAudioResult<Self> {
+        Self::with_room(capacity, capacity, block_bytes)
+    }
+
+    /// A ring of `capacity` blocks with memory for `room` blocks.
+    fn with_room(capacity: usize, room: usize, block_bytes: usize) -> PortAudioResult<Self> {
         if capacity == 0 || block_bytes == 0 {
             return Err(PortAudioError::InvalidConfig(
                 "callback ring capacity and block size must be positive".into(),
             ));
         }
-        let mut slots = Vec::with_capacity(capacity);
-        for sequence in 0..capacity {
+        let room = room.max(capacity);
+        let mut slots = Vec::with_capacity(room);
+        for sequence in 0..room {
             let data = (0..block_bytes)
                 .map(|_| UnsafeCell::new(0u8))
                 .collect::<Vec<_>>()
@@ -37,11 +47,23 @@ impl CallbackRing {
         }
         Ok(Self {
             slots: slots.into_boxed_slice(),
-            capacity,
+            capacity: AtomicUsize::new(capacity),
             block_bytes,
             enqueue: AtomicUsize::new(0),
             dequeue: AtomicUsize::new(0),
         })
+    }
+
+    /// Sets how many of the allocated slots are used. Only for a ring that has
+    /// never held a block: every used slot then still has its first sequence.
+    pub(super) fn set_capacity_before_use(&self, blocks: usize) {
+        debug_assert_eq!(self.enqueue.load(Ordering::Relaxed), 0);
+        self.capacity
+            .store(blocks.clamp(1, self.slots.len()), Ordering::Release);
+    }
+
+    fn capacity(&self) -> usize {
+        self.capacity.load(Ordering::Relaxed)
     }
 
     /// Returns whether a block was dropped: the already complete oldest block
@@ -141,7 +163,7 @@ impl CallbackRing {
         let mut discarded = false;
         loop {
             let position = self.enqueue.load(Ordering::Relaxed);
-            let slot = &self.slots[position % self.capacity];
+            let slot = &self.slots[position % self.capacity()];
             let sequence = slot.sequence.load(Ordering::Acquire);
             // Even sequence values grant producer ownership; odd values
             // publish a block. Distinct states are required even at capacity
@@ -175,7 +197,7 @@ impl CallbackRing {
 
     fn claim_consumer_slot(&self) -> Option<(&CallbackSlot, usize)> {
         let position = self.dequeue.load(Ordering::Relaxed);
-        let slot = &self.slots[position % self.capacity];
+        let slot = &self.slots[position % self.capacity()];
         if slot.sequence.load(Ordering::Acquire) != position.wrapping_mul(2).wrapping_add(1) {
             return None;
         }
@@ -192,7 +214,7 @@ impl CallbackRing {
 
     fn release_consumer_slot(&self, slot: &CallbackSlot, position: usize) {
         slot.sequence.store(
-            position.wrapping_add(self.capacity).wrapping_mul(2),
+            position.wrapping_add(self.capacity()).wrapping_mul(2),
             Ordering::Release,
         );
     }
@@ -201,7 +223,7 @@ impl CallbackRing {
         self.enqueue
             .load(Ordering::Acquire)
             .wrapping_sub(self.dequeue.load(Ordering::Acquire))
-            .min(self.capacity)
+            .min(self.capacity())
     }
 }
 
@@ -239,9 +261,10 @@ impl CallbackState {
                 )
             })?;
         let PortAudioTransferMode::Callback { ring_blocks } = &config.transfer_mode;
+        let ring = || CallbackRing::with_room(*ring_blocks, MAX_RING_BLOCKS, callback_bytes);
         Ok(Arc::new(Self {
-            capture: CallbackRing::new(*ring_blocks, callback_bytes)?,
-            playback: CallbackRing::new(*ring_blocks, callback_bytes)?,
+            capture: ring()?,
+            playback: ring()?,
             callback_bytes,
             callback_frames,
             bytes_per_frame,
@@ -505,6 +528,8 @@ impl Drop for PaStreamHandle {
             if !stream.is_null() {
                 // SAFETY: the surrounding PortAudio ownership and pointer checks establish the operation preconditions.
                 let _ = unsafe { (fns.close_stream)(stream) };
+                // PortAudio drops the stream even when closing reports an error.
+                fns.lifecycle.stream_closed();
             }
         });
         self.stream = std::ptr::null_mut();
@@ -556,6 +581,7 @@ impl PaStreamHandle {
                     detail: error_text_fns(fns, code),
                 })
             } else {
+                fns.lifecycle.stream_closed();
                 Ok(())
             }
         })

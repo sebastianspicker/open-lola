@@ -227,6 +227,7 @@ extension ReferenceRigReport {
         try validatePassReferenceMacs()
         try validatePassPlaceholders()
         try validatePassAudioPath()
+        try validatePassPrimaryBuffer()
         try validatePassNetworkProfiles()
         try validatePassThresholds()
     }
@@ -244,8 +245,7 @@ extension ReferenceRigReport {
     }
 
     private func validatePassAudioPath() throws {
-        let audioIdentity = "\(audioPath.interfaceModel) \(audioPath.driverPackage)".lowercased()
-        guard audioIdentity.contains("rme"), audioIdentity.contains("madi") else {
+        guard PlaceholderDetection.namesRmeMadi("\(audioPath.interfaceModel) \(audioPath.driverPackage)") else {
             throw ReferenceRigValidationError.passWithoutRmeMadiPath
         }
         guard isThunderboltPerformancePath([audioPath.connectionPath]) else {
@@ -261,7 +261,44 @@ extension ReferenceRigReport {
         }
     }
 
+    /// The rig's primary target is one 32-frame block at 48 kHz, so the report has to show that it runs.
+    private func validatePassPrimaryBuffer() throws {
+        let frames = ReferenceRigStableBufferTargets.primaryFrames
+        for row in sampleRateMatrix where row.sampleRateHertz == 48_000 {
+            let prefix = "sampleRateMatrix[\(row.sampleRateHertz)]"
+            guard row.disposition == .accepted else {
+                throw passContradiction("\(prefix).disposition", row.disposition.rawValue, "accepted")
+            }
+            guard row.acceptedBufferFrameSizes.contains(frames) else {
+                throw passContradiction(
+                    "\(prefix).acceptedBufferFrameSizes",
+                    "\(row.acceptedBufferFrameSizes)",
+                    "a list with \(frames)"
+                )
+            }
+        }
+        let range = audioPath.acceptedBufferFrameRange
+        guard range.minimum <= frames, frames <= range.maximum else {
+            throw passContradiction(
+                "audioPath.acceptedBufferFrameRange",
+                "\(range.minimum)-\(range.maximum)",
+                "a range with \(frames)"
+            )
+        }
+    }
+
+    private func passContradiction(_ field: String, _ found: String, _ needed: String) -> ReferenceRigValidationError {
+        .passContradiction(PassContradiction(field: field, found: found, needed: needed))
+    }
+
     private func validatePassNetworkProfiles() throws {
+        for profile in networkProfiles where profile.dscp.classification == .harmful {
+            throw passContradiction(
+                "networkProfiles[\(profile.label)].dscp.classification",
+                profile.dscp.classification.rawValue,
+                "a result that is not harmful"
+            )
+        }
         let physicalProfiles = networkProfiles.filter { $0.topology != .singleHost }
         for profile in physicalProfiles where profile.dscp.classification == .notTested {
             throw ReferenceRigValidationError.passWithoutDscpClassification(profile.label)

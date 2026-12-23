@@ -9,6 +9,12 @@ import Foundation
 
 let peerSessionMetricsStreamID: UInt32 = 1
 
+struct PeerSessionLocalMediaFaults: Equatable, Sendable {
+    var underruns = 0
+    var overruns = 0
+    var videoFramesDropped = 0
+}
+
 public extension PeerSessionRunner {
     /// `includeDurations: false` skips the duration summaries (periodic reads); final reports keep them.
     func transportMetrics(includeDurations: Bool = true) -> UdpMediaMetrics {
@@ -35,6 +41,12 @@ public extension PeerSessionRunner {
         return merged
     }
 
+    /// Call when media receive ends, before the transport metrics are read for the report.
+    internal func closeOpenReceiveSequences() {
+        audioTransport?.closeOpenReceiveSequences()
+        videoTransport?.closeOpenReceiveSequences()
+    }
+
     mutating func publishMetricsSnapshot() throws {
         guard let configuration = acceptedConfiguration else {
             throw PeerSessionRunnerError.missingAcceptedConfiguration
@@ -47,9 +59,12 @@ public extension PeerSessionRunner {
             published.cpuPercent = sample.cpuPercent
             published.memoryResidentBytes = sample.residentMemoryBytes
         }
-        guard let snapshot = published.controlMessage(sessionID: configuration.sessionID).metrics else {
+        guard var snapshot = published.controlMessage(sessionID: configuration.sessionID).metrics else {
             throw PeerSessionRunnerError.unsupportedControlMessage(.metrics)
         }
+        snapshot.underruns = localMediaFaults.underruns
+        snapshot.overruns = localMediaFaults.overruns
+        snapshot.videoFramesDropped = localMediaFaults.videoFramesDropped
         let nextMetricsMessagesSent = saturatingOpenLolaCounterSum(metrics.metricsMessagesSent, 1)
         let packet = UdpMediaPacket(
             header: UdpMediaPacketHeader(

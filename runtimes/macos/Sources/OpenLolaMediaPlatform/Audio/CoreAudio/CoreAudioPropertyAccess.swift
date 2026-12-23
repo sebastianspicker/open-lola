@@ -1,7 +1,7 @@
-// Provides typed Core Audio HAL writes for reusable realtime media adapters.
+// Provides typed Core Audio HAL reads and writes for reusable realtime media adapters.
 import CoreAudio
 
-enum CoreAudioPropertyAccessError: Error, Equatable, Sendable {
+package enum CoreAudioPropertyAccessError: Error, Equatable, Sendable {
     case coreAudioStatus(OSStatus, String)
 }
 
@@ -62,7 +62,7 @@ package func uint32Property(
     CoreAudioScalarPropertyAccess.uint32(objectID, selector, scope)
 }
 
-func setDoubleProperty(
+package func setDoubleProperty(
     _ objectID: AudioObjectID,
     _ selector: AudioObjectPropertySelector,
     _ scope: AudioObjectPropertyScope,
@@ -82,7 +82,7 @@ func setDoubleProperty(
     }
 }
 
-func setUInt32Property(
+package func setUInt32Property(
     _ objectID: AudioObjectID,
     _ selector: AudioObjectPropertySelector,
     _ scope: AudioObjectPropertyScope,
@@ -100,4 +100,20 @@ func setUInt32Property(
     if status != noErr {
         throw CoreAudioPropertyAccessError.coreAudioStatus(status, "set Core Audio UInt32 property")
     }
+}
+
+/// The stream format an IOProc delivers or expects in one direction; `status` says whether it could be read.
+package func coreAudioStreamFormat(
+    _ objectID: AudioObjectID,
+    _ scope: AudioObjectPropertyScope
+) -> (status: OSStatus, format: AudioStreamBasicDescription) {
+    var address = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyStreamFormat,
+        mScope: scope,
+        mElement: kAudioObjectPropertyElementMain
+    )
+    var format = AudioStreamBasicDescription()
+    var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+    let status = AudioObjectGetPropertyData(objectID, &address, 0, nil, &size, &format)
+    return (status, format)
 }

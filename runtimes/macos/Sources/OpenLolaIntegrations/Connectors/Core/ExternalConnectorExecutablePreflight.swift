@@ -27,6 +27,7 @@ public enum ExternalConnectorExecutablePreflightError: Error, Equatable, Sendabl
     case emptyList(String)
     case passWithFailingProbe(String)
     case failWithoutFailingProbe
+    case passWithoutPassingProbe
 }
 
 // swiftlint:disable:next type_name
@@ -36,50 +37,38 @@ public struct ExternalConnectorExecutablePreflightConfiguration: Equatable, Send
     public var connector: ExternalConnectorKind?
     public var ultraGridExecutable: String
     public var jackTripExecutable: String
+    /// A JackTrip session without video never starts the UltraGrid program.
+    public var mediaMode: ExternalConnectorMediaMode
 
     public init(
         outputPath: String,
         connector: ExternalConnectorKind? = nil,
         ultraGridExecutable: String = "uv",
-        jackTripExecutable: String = "jacktrip"
+        jackTripExecutable: String = "jacktrip",
+        mediaMode: ExternalConnectorMediaMode = .audioVideo
     ) {
         self.outputPath = outputPath
         self.connector = connector
         self.ultraGridExecutable = ultraGridExecutable
         self.jackTripExecutable = jackTripExecutable
+        self.mediaMode = mediaMode
     }
 
     public static func parse(_ arguments: [String]) throws -> ExternalConnectorExecutablePreflightConfiguration {
-        let allowed = [
-            "--output",
-            "--connector",
-            "--ultragrid-executable",
-            "--jacktrip-executable"
-        ]
-        var values: [String: String] = [:]
-        var index = 0
-
-        while index < arguments.count {
-            let argument = arguments[index]
-            guard allowed.contains(argument) else {
-                throw ExternalConnectorExecutablePreflightError.unknownArgument(argument)
-            }
-            guard values[argument] == nil else {
-                throw ExternalConnectorExecutablePreflightError.duplicateArgument(argument)
-            }
-            let valueIndex = index + 1
-            guard valueIndex < arguments.count, !arguments[valueIndex].hasPrefix("--") else {
-                throw ExternalConnectorExecutablePreflightError.missingValue(argument)
-            }
-            values[argument] = arguments[valueIndex]
-            index += 2
-        }
+        let values = try KeyValueArgumentParser.parseValuesCheckingDuplicatesFirst(
+            arguments,
+            allowed: ["--output", "--connector", "--media", "--ultragrid-executable", "--jacktrip-executable"],
+            unknown: ExternalConnectorExecutablePreflightError.unknownArgument,
+            duplicate: ExternalConnectorExecutablePreflightError.duplicateArgument,
+            missingValue: ExternalConnectorExecutablePreflightError.missingValue
+        )
 
         return ExternalConnectorExecutablePreflightConfiguration(
             outputPath: try requiredExternalConnectorExecutablePreflightValue("--output", values),
             connector: try values["--connector"].map(parseExternalConnectorKind),
             ultraGridExecutable: values["--ultragrid-executable"] ?? "uv",
-            jackTripExecutable: values["--jacktrip-executable"] ?? "jacktrip"
+            jackTripExecutable: values["--jacktrip-executable"] ?? "jacktrip",
+            mediaMode: try values["--media"].map(parseExternalConnectorMediaMode) ?? .audioVideo
         )
     }
 }
@@ -198,20 +187,22 @@ public struct ExternalConnectorExecutablePreflightReport:
 /// Parses preflight arguments, probes required executables, and writes the validated result.
 public enum ExternalConnectorExecutablePreflightRunner {
     public static func run(
-        configuration: ExternalConnectorExecutablePreflightConfiguration
+        configuration: ExternalConnectorExecutablePreflightConfiguration,
+        cancellation: LoLaSessionCancellation? = nil
     ) -> ExternalConnectorExecutablePreflightReport {
         var probes: [ExternalConnectorExecutableProbe] = []
         if configuration.connector == nil || configuration.connector == .lola {
             probes.append(lolaInternalProbe())
         }
-        if externalConnectorPreflightShouldProbeUltraGrid(configuration.connector) {
+        if externalConnectorPreflightShouldProbeUltraGrid(configuration) {
             probes.append(externalExecutableProbe(ExternalConnectorExecutableProbeRequest(
                 id: "external-connector-executable-ultragrid-uv",
                 connector: .mvtpUltraGrid,
                 label: "MVTP/UltraGrid uv",
                 executable: configuration.ultraGridExecutable,
                 arguments: ["-h"],
-                expected: .ultraGrid
+                expected: .ultraGrid,
+                cancellation: cancellation
             )))
         }
         if configuration.connector == nil || configuration.connector == .jackTrip {
@@ -221,7 +212,8 @@ public enum ExternalConnectorExecutablePreflightRunner {
                 label: "JackTrip audio",
                 executable: configuration.jackTripExecutable,
                 arguments: ["--version"],
-                expected: .jackTrip
+                expected: .jackTrip,
+                cancellation: cancellation
             )))
         }
         return ExternalConnectorExecutablePreflightReport(
@@ -238,8 +230,17 @@ public enum ExternalConnectorExecutablePreflightRunner {
     }
 }
 
-private func externalConnectorPreflightShouldProbeUltraGrid(_ connector: ExternalConnectorKind?) -> Bool {
-    connector == nil || connector == .mvtpUltraGrid || connector == .jackTrip
+private func externalConnectorPreflightShouldProbeUltraGrid(
+    _ configuration: ExternalConnectorExecutablePreflightConfiguration
+) -> Bool {
+    switch configuration.connector {
+    case nil, .mvtpUltraGrid:
+        true
+    case .jackTrip:
+        configuration.mediaMode.hasVideo
+    case .lola:
+        false
+    }
 }
 
 private func lolaInternalProbe() -> ExternalConnectorExecutableProbe {
@@ -316,11 +317,14 @@ private func uniqueExternalConnectorExecutableCandidates(_ candidates: [String])
 
 func runExternalConnectorExecutableProbe(
     executable: String,
-    arguments: [String]
+    arguments: [String],
+    cancellation: LoLaSessionCancellation? = nil
 ) -> ExternalConnectorProcessResult {
     runExternalConnectorProcess(
         // A candidate that waits for input or sleeps must not hang the preflight.
-        ExternalConnectorProcessRunConfiguration(executable: executable, arguments: arguments, durationSeconds: 5)
+        ExternalConnectorProcessRunConfiguration(
+            executable: executable, arguments: arguments, durationSeconds: 5, cancellation: cancellation
+        )
     )
 }
 

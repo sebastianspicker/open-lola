@@ -1,4 +1,4 @@
-use super::types::SendFaultTimer;
+use super::types::FaultTimer;
 use super::{
     DatagramPoll, MediaKind, MediaTransport, ReceivedDatagram, TransportError, TransportStats,
 };
@@ -15,7 +15,8 @@ pub struct UdpMediaTransport {
     stats: TransportStats,
     shutdown: bool,
     // One timer per stream: audio successes must not hide a failing video path.
-    send_faults: [SendFaultTimer; 2],
+    send_faults: [FaultTimer; 2],
+    receive_faults: [FaultTimer; 2],
 }
 
 impl UdpMediaTransport {
@@ -60,6 +61,7 @@ impl UdpMediaTransport {
             stats: TransportStats::default(),
             shutdown: false,
             send_faults: Default::default(),
+            receive_faults: Default::default(),
         })
     }
 
@@ -93,9 +95,9 @@ impl UdpMediaTransport {
         });
         self.stats.transient_receive_errors += socket.take_transient_receive_errors();
         let poll = match received {
-            Ok(Some(Some(datagram))) => DatagramPoll::Datagram(datagram),
-            Ok(Some(None)) => DatagramPoll::Discarded,
-            Ok(None) => DatagramPoll::Empty,
+            Ok(Some(Some(datagram))) => Ok(DatagramPoll::Datagram(datagram)),
+            Ok(Some(None)) => Ok(DatagramPoll::Discarded),
+            Ok(None) => Ok(DatagramPoll::Empty),
             Err(error)
                 if matches!(
                     error.kind(),
@@ -106,12 +108,13 @@ impl UdpMediaTransport {
             {
                 self.stats.transient_receive_errors +=
                     u64::from(error.kind() == io::ErrorKind::ConnectionReset);
-                return Ok(DatagramPoll::Empty);
+                Ok(DatagramPoll::Empty)
             }
-            Err(error) => return Err(TransportError::from_io(error)),
+            Err(error) => Err(TransportError::from_io(error)),
         };
         self.stats.merge_received(observed);
-        Ok(poll)
+        self.receive_faults[kind as usize]
+            .absorb_receive(poll, &mut self.stats.transient_receive_errors)
     }
 
     /// Receives only the requested stream, retaining independent audio/video

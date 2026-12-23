@@ -24,6 +24,10 @@ func directP2PSessionAVConfiguration(
     )
     let sampleRateHertz = try directP2POptionalPositiveInt("--sample-rate", values) ?? 48_000
     let audioTransport = try directP2PAudioTransport(values)
+    // The report records this path, and only an AES67 session writes the file.
+    guard values["--aoip-sdp-output"] == nil || audioTransport == .aes67ST2110L24 else {
+        throw CommandError.invalidArgument("--aoip-sdp-output needs --audio-transport aes67-st2110-l24")
+    }
     let framesPerPacket = try directP2PFrames(values, avProfile: avProfile, audioTransport: audioTransport)
     let sampleFormatText = values["--sample-format"] ?? "float32"
     let videoPixelFormatText = values["--video-pixel-format"] ?? "bgra8"
@@ -35,7 +39,15 @@ func directP2PSessionAVConfiguration(
         sampleFormat: sampleFormat,
         channelCount: audioChannelCount
     )
-    try directP2PValidateAoIPSDPInput(values["--aoip-sdp-input"])
+    try directP2PValidateAoIPSDPInput(
+        values["--aoip-sdp-input"],
+        session: .init(
+            encoding: audioTransport == .aes67ST2110L24 ? "L24" : audioTransport.rawValue,
+            sampleRateHertz: sampleRateHertz,
+            channelCount: audioChannelCount,
+            framesPerPacket: framesPerPacket
+        )
+    )
     let parameters = DirectP2PSessionAVRunParameters(
         manual: manual,
         audioDeviceUID: audioDeviceUID,
@@ -185,38 +197,6 @@ func directP2PValidateAudioCompressionScope(
     throw CommandError.invalidArgument("--audio-transport \(transport.rawValue) is only valid with --media audio-video")
 }
 
-func directP2PValidateMediaScopedArguments(
-    _ values: [String: String],
-    mediaMode: DirectPeerSessionMediaMode
-) throws {
-    guard mediaMode != .audioVideo else {
-        return
-    }
-    let avOnlyArguments = [
-        "--sample-rate",
-        "--frames",
-        "--sample-format",
-        "--input-channels",
-        "--output-channels",
-        "--video-device-id",
-        "--video-width",
-        "--video-height",
-        "--video-pixel-format",
-        "--video-compression",
-        "--video-frame-rate",
-        "--video-stream-id",
-        "--av-profile",
-        "--rx-buffer-profile",
-        "--preview",
-        "--quality-policy",
-        "--aoip-sdp-output",
-        "--aoip-sdp-input"
-    ]
-    if let ignoredArgument = avOnlyArguments.first(where: { values[$0] != nil }) {
-        throw CommandError.invalidArgument("\(ignoredArgument) is only valid with --media audio-video")
-    }
-}
-
 func directP2PValidateAudioTransportShape(
     _ transport: DirectPeerSessionAudioTransport,
     sampleRateHertz: Int,
@@ -255,11 +235,12 @@ private func directP2PInvalidAudioTransportShape(
     )
 }
 
-func directP2PValidateAoIPSDPInput(_ path: String?) throws {
+func directP2PValidateAoIPSDPInput(_ path: String?, session: AES67ST2110L24SDP.SessionShape) throws {
     guard let path else {
         return
     }
     let text = try BoundedFileReader.string(at: URL(fileURLWithPath: path))
+    try AES67ST2110L24SDP.requireMatch(text, session: session)
     _ = try AES67ST2110L24SDP.parse(text)
 }
 

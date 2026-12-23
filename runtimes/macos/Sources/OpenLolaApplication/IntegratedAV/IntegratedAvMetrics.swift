@@ -70,10 +70,11 @@ public struct IntegratedAudioMetrics: Codable, Equatable, Sendable {
     public var baselineRouteReportId: String
     public var baselineVerdict: MeasurementVerdict
     public var integratedVerdict: MeasurementVerdict
-    public var baselineCallbackP99Microseconds: Double
-    public var integratedCallbackP99Microseconds: Double
-    public var baselineCallbackMaxMicroseconds: Double
-    public var integratedCallbackMaxMicroseconds: Double
+    // Callback times are nil when nothing sampled an audio callback, instead of reporting constants.
+    public var baselineCallbackP99Microseconds: Double?
+    public var integratedCallbackP99Microseconds: Double?
+    public var baselineCallbackMaxMicroseconds: Double?
+    public var integratedCallbackMaxMicroseconds: Double?
     public var baselinePlayoutTargetFrames: Int
     public var integratedPlayoutTargetFrames: Int
     // Packet health is nil when the run did not measure the audio lane, instead of reporting healthy constants.
@@ -100,16 +101,24 @@ public struct IntegratedAudioMetrics: Codable, Equatable, Sendable {
     }
 
     public struct CallbackTiming: Equatable, Sendable {
-        public var baselineP99Microseconds: Double
-        public var integratedP99Microseconds: Double
-        public var baselineMaxMicroseconds: Double
-        public var integratedMaxMicroseconds: Double
+        public var baselineP99Microseconds: Double?
+        public var integratedP99Microseconds: Double?
+        public var baselineMaxMicroseconds: Double?
+        public var integratedMaxMicroseconds: Double?
+
+        /// Callback timing for a run that sampled no audio callback.
+        public static let notMeasured = CallbackTiming(
+            baselineP99Microseconds: nil,
+            integratedP99Microseconds: nil,
+            baselineMaxMicroseconds: nil,
+            integratedMaxMicroseconds: nil
+        )
 
         public init(
-            baselineP99Microseconds: Double,
-            integratedP99Microseconds: Double,
-            baselineMaxMicroseconds: Double,
-            integratedMaxMicroseconds: Double
+            baselineP99Microseconds: Double?,
+            integratedP99Microseconds: Double?,
+            baselineMaxMicroseconds: Double?,
+            integratedMaxMicroseconds: Double?
         ) {
             self.baselineP99Microseconds = baselineP99Microseconds
             self.integratedP99Microseconds = integratedP99Microseconds
@@ -206,8 +215,9 @@ public struct IntegratedVideoFrameTiming: Codable, Equatable, Sendable {
     public var lastFrameId: Int
     public var firstFrameMonotonicNanoseconds: Int
     public var lastFrameMonotonicNanoseconds: Int
-    public var nonMonotonicTimestampCount: Int
-    public var duplicateFrameIdentityCount: Int
+    // The two counts are nil when no frame was observed during the run.
+    public var nonMonotonicTimestampCount: Int?
+    public var duplicateFrameIdentityCount: Int?
 
     public init(
         timestampClock: IntegratedVideoTimestampClock,
@@ -216,8 +226,8 @@ public struct IntegratedVideoFrameTiming: Codable, Equatable, Sendable {
         lastFrameId: Int,
         firstFrameMonotonicNanoseconds: Int,
         lastFrameMonotonicNanoseconds: Int,
-        nonMonotonicTimestampCount: Int,
-        duplicateFrameIdentityCount: Int
+        nonMonotonicTimestampCount: Int?,
+        duplicateFrameIdentityCount: Int?
     ) {
         self.timestampClock = timestampClock
         self.frameIdentity = frameIdentity
@@ -234,17 +244,18 @@ public struct IntegratedVideoFrameTiming: Codable, Equatable, Sendable {
 public struct IntegratedVideoRenderSync: Codable, Equatable, Sendable {
     public var selectionPolicy: IntegratedVideoRenderSelectionPolicy
     public var staleFrameLimitMicroseconds: Double
-    public var renderedFrameAge: UdpPcmPacketAgeMetrics
+    public var renderedFrameAge: UdpPcmPacketAgeMetrics?
     public var staleFramesDropped: Int
-    public var staleFramesRendered: Int
+    /// Nil when no renderer ran.
+    public var staleFramesRendered: Int?
     public var audioHoldEvents: Int
 
     public init(
         selectionPolicy: IntegratedVideoRenderSelectionPolicy,
         staleFrameLimitMicroseconds: Double,
-        renderedFrameAge: UdpPcmPacketAgeMetrics,
+        renderedFrameAge: UdpPcmPacketAgeMetrics?,
         staleFramesDropped: Int,
-        staleFramesRendered: Int,
+        staleFramesRendered: Int?,
         audioHoldEvents: Int
     ) {
         self.selectionPolicy = selectionPolicy
@@ -260,10 +271,10 @@ public struct IntegratedVideoRenderSync: Codable, Equatable, Sendable {
 public struct IntegratedVideoMetrics: Codable, Equatable, Sendable {
     public var source: VideoSourceDescription
     public var format: VideoCaptureFormat
-    public var captureFrameAge: UdpPcmPacketAgeMetrics
+    public var captureFrameAge: UdpPcmPacketAgeMetrics?
     public var captureDroppedFrames: Int
     public var transportMode: VideoTransportMode
-    public var transportFrameAge: UdpPcmPacketAgeMetrics
+    public var transportFrameAge: UdpPcmPacketAgeMetrics?
     public var receiverDroppedFrames: Int
     public var receiverLateFrames: Int
     public var frameTiming: IntegratedVideoFrameTiming
@@ -273,13 +284,13 @@ public struct IntegratedVideoMetrics: Codable, Equatable, Sendable {
     public struct Capture: Equatable, Sendable {
         public var source: VideoSourceDescription
         public var format: VideoCaptureFormat
-        public var frameAge: UdpPcmPacketAgeMetrics
+        public var frameAge: UdpPcmPacketAgeMetrics?
         public var droppedFrames: Int
 
         public init(
             source: VideoSourceDescription,
             format: VideoCaptureFormat,
-            frameAge: UdpPcmPacketAgeMetrics,
+            frameAge: UdpPcmPacketAgeMetrics?,
             droppedFrames: Int
         ) {
             self.source = source
@@ -291,13 +302,13 @@ public struct IntegratedVideoMetrics: Codable, Equatable, Sendable {
 
     public struct Transport: Equatable, Sendable {
         public var mode: VideoTransportMode
-        public var frameAge: UdpPcmPacketAgeMetrics
+        public var frameAge: UdpPcmPacketAgeMetrics?
         public var receiverDroppedFrames: Int
         public var receiverLateFrames: Int
 
         public init(
             mode: VideoTransportMode,
-            frameAge: UdpPcmPacketAgeMetrics,
+            frameAge: UdpPcmPacketAgeMetrics?,
             receiverDroppedFrames: Int,
             receiverLateFrames: Int
         ) {

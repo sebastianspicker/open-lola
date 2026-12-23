@@ -66,14 +66,19 @@ pub fn load_ximea_colors(path: impl AsRef<Path>) -> Result<ColorSettings, Colors
         v.parse::<i32>()
             .map_err(|_| ColorsError::BadInt(key.to_string()))
     };
+    // Accepted from LoLa's file format but not applied to the picture.
+    let unused = |key: &str| match c.contains_key(key) {
+        true => req(key),
+        false => Ok(0),
+    };
     Ok(ColorSettings {
         red_gain: req("m_RedGain")?,
         green_gain: req("m_GreenGain")?,
         blue_gain: req("m_BlueGain")?,
-        gain_all: req("m_GainAll")?,
-        luminosity: req("m_Luminosity")?,
-        chromaticity: req("m_Chromaticity")?,
-        bad_pixels_correction: req("m_BadPixelsCorrection")?,
-        raw_color_correction: req("m_RawColorCorrection")?,
+        gain_all: unused("m_GainAll")?,
+        luminosity: unused("m_Luminosity")?,
+        chromaticity: unused("m_Chromaticity")?,
+        bad_pixels_correction: unused("m_BadPixelsCorrection")?,
+        raw_color_correction: unused("m_RawColorCorrection")?,
     })
 }

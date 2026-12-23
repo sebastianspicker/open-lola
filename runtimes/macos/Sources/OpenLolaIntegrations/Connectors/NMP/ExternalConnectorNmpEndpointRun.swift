@@ -56,7 +56,13 @@ public struct ExternalConnectorNmpEndpointRunResult: Codable, Equatable, Sendabl
     public var direction: ExternalConnectorConnectionDirection
     public var role: ExternalConnectorSessionRole
     public var command: [String]
-    public var report: ExternalConnectorSessionReport
+    public var report: ExternalConnectorSessionReport?
+    /// Why there is no report: the endpoint failed before its session could end.
+    public var error: String?
+    /// True for an endpoint that a stop kept from running; it has neither report nor error.
+    public var notStarted: Bool?
+
+    var failed: Bool { error != nil || report?.verdict == .fail }
 }
 
 /// Records the evidence and outcome for external connector NMP endpoint run report.
@@ -109,6 +115,20 @@ private func validateNmpEndpointRunResult(
     try requireExternalConnectorSessionNonEmpty(result.endpointID, "results.endpointID")
     try requireExternalConnectorSessionNonEmptyList(result.command, "results.command")
     try validateNmpEndpointRunResultSide(result.side, reportSide: reportSide)
+    if result.notStarted == true {
+        guard result.report == nil, result.error == nil else {
+            throw ExternalConnectorSessionError.emptyField("results.notStarted")
+        }
+        return
+    }
+    // A failed endpoint may have failed because its command does not parse.
+    if let error = result.error {
+        try requireExternalConnectorSessionNonEmpty(error, "results.error")
+        guard result.report == nil else {
+            throw ExternalConnectorSessionError.emptyField("results.report")
+        }
+        return
+    }
     try validateNmpEndpointRunResultCommand(result)
     try validateNmpEndpointRunResultReport(result)
 }
@@ -133,8 +153,11 @@ private func validateNmpEndpointRunResultCommand(_ result: ExternalConnectorNmpE
 }
 
 private func validateNmpEndpointRunResultReport(_ result: ExternalConnectorNmpEndpointRunResult) throws {
-    try result.report.validate()
-    guard result.report.connector == result.connector, result.report.role == result.role else {
+    guard let report = result.report else {
+        throw ExternalConnectorSessionError.emptyField("results.report")
+    }
+    try report.validate()
+    guard report.connector == result.connector, report.role == result.role else {
         throw ExternalConnectorSessionError.emptyField("results.report")
     }
 }
@@ -143,7 +166,7 @@ private func validateNmpEndpointRunVerdict(_ report: ExternalConnectorNmpEndpoin
     guard report.verdict != .pass else {
         throw ExternalConnectorValidationError.realWorldPassNotAllowed
     }
-    if report.verdict == .fail, !report.results.contains(where: { $0.report.verdict == .fail }) {
+    if report.verdict == .fail, !report.results.contains(where: \.failed) {
         throw ExternalConnectorExecutablePreflightError.failWithoutFailingProbe
     }
 }
@@ -153,11 +176,15 @@ public enum ExternalConnectorNmpEndpointRunRunner {
     public static func run(
         configuration: ExternalConnectorNmpEndpointRunConfiguration,
         plan: ExternalConnectorNmpPlanReport,
-        preflight: ExternalConnectorNmpPreflightReport?
+        preflight: ExternalConnectorNmpPreflightReport?,
+        cancellation: LoLaSessionCancellation = LoLaSessionCancellation()
     ) throws -> ExternalConnectorNmpEndpointRunReport {
         try plan.validate()
         try preflight?.validate()
-        try validateNmpEndpointPreflight(configuration: configuration, plan: plan, preflight: preflight)
+        // Nothing is started after a stop, so a preflight that the stop cut short is not judged.
+        if !cancellation.isCancelled {
+            try validateNmpEndpointPreflight(configuration: configuration, plan: plan, preflight: preflight)
+        }
         let endpoints = selectedNmpEndpoints(plan: plan, side: configuration.side)
         guard !endpoints.isEmpty else {
             throw ExternalConnectorSessionError.emptyField("endpoints")
@@ -165,7 +192,8 @@ public enum ExternalConnectorNmpEndpointRunRunner {
         let results = try runEndpointsConcurrently(
             endpoints,
             dryRunOverride: configuration.dryRunOverride,
-            preflight: preflight
+            preflight: preflight,
+            cancellation: cancellation
         )
         return ExternalConnectorNmpEndpointRunReport(
             id: "external-connector-nmp-\(configuration.side.rawValue)-endpoint-run",

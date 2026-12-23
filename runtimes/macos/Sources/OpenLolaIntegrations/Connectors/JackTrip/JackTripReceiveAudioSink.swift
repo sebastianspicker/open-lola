@@ -15,6 +15,14 @@ protocol JackTripReceiveAudioPlayout: AnyObject, Sendable {
     ) throws -> DecodedAudioPlayoutEnqueueOutcome
 }
 
+/// What the sink of one session played and what the numbers of its blocks showed.
+struct JackTripReceiveSinkSummary: Sendable {
+    var report: ExternalConnectorMediaSinkReport
+    var analysis: JackTripReceiveAnalysis
+    var expectedBlocks: Int
+    var usableBlocks: Int
+}
+
 /// Decodes accepted JackTrip media and optionally enqueues it for live CoreAudio playout.
 public final class JackTripReceiveAudioSink: @unchecked Sendable {
     private let payloadEncoding: JackTripPayloadEncoding
@@ -26,14 +34,21 @@ public final class JackTripReceiveAudioSink: @unchecked Sendable {
     private var audioPacketCount = 0
     private var audioPayloadByteCount = 0
     private var rejectedMediaCount = 0
+    private var sequencer = JackTripReceiveSequencer()
+    private var decodedBlockCount = 0
+    private var playoutQueuedCount = 0
+    private var playoutDroppedCount = 0
 
-    init(configuration: ExternalConnectorSessionConfiguration) throws {
+    init(
+        configuration: ExternalConnectorSessionConfiguration,
+        playout: (any JackTripReceiveAudioPlayout)? = nil
+    ) throws {
         payloadEncoding = configuration.jackTrip.payloadEncoding
         channels = configuration.channels
         opusDecoder = configuration.jackTrip.payloadEncoding == .opusCELTLowDelay
             ? try OpusCELTLowDelayDecoder(channelCount: configuration.channels)
             : nil
-        coreAudioPlayout = try Self.coreAudioPlayout(configuration)
+        coreAudioPlayout = try playout ?? Self.coreAudioPlayout(configuration)
     }
 
     func start() throws {
@@ -48,18 +63,21 @@ public final class JackTripReceiveAudioSink: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         acceptedDatagramCount += 1
-        for packet in datagram.packets {
+        let now = DispatchTime.now().uptimeNanoseconds
+        for packet in sequencer.blocksToPlay(datagram, nowNanoseconds: now) {
             do {
                 let block = try decodedBlock(packet)
                 if let playout = coreAudioPlayout {
-                    let outcome = try playout.enqueue(
-                        block,
-                        hostTimeNanoseconds: DispatchTime.now().uptimeNanoseconds
-                    )
+                    let outcome = try playout.enqueue(block, hostTimeNanoseconds: now)
+                    decodedBlockCount += 1
+                    playoutQueuedCount += outcome.queuedBlocks
+                    playoutDroppedCount += outcome.droppedBlocks
                     rejectedMediaCount += outcome.droppedBlocks
                     guard !outcome.wasEntirelyDropped else {
                         continue
                     }
+                } else {
+                    decodedBlockCount += 1
                 }
                 audioPacketCount += 1
                 audioPayloadByteCount += block.payload.count
@@ -67,6 +85,27 @@ public final class JackTripReceiveAudioSink: @unchecked Sendable {
                 rejectedMediaCount += 1
             }
         }
+    }
+
+    /// Another sender has taken over; its numbers have nothing to do with the ones before.
+    func senderChanged() {
+        lock.lock()
+        defer { lock.unlock() }
+        sequencer.startNumbering()
+    }
+
+    func summary() -> JackTripReceiveSinkSummary {
+        let report = report()
+        lock.lock()
+        defer { lock.unlock() }
+        return JackTripReceiveSinkSummary(
+            report: report,
+            analysis: sequencer.analysis,
+            expectedBlocks: sequencer.expectedBlockCount,
+            usableBlocks: ExternalConnectorReceiveJudgement.usableBlocks(
+                decoded: decodedBlockCount, queued: playoutQueuedCount, dropped: playoutDroppedCount
+            )
+        )
     }
 
     func report() -> ExternalConnectorMediaSinkReport {

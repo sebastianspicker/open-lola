@@ -1,33 +1,32 @@
-use super::audio::send_recv_audio_frame;
+use super::audio::{send_recv_audio_frame, AudioSender};
 use super::audio_receive::AudioReceiveQueue;
 use super::backends::{SessionAudioBackend, SessionCameraBackend};
 use super::capture::CaptureWorker;
 use super::client_cleanup::{finalize_client_session, ClientDisconnectGuard};
 use super::client_media::prepare_client_media;
 use super::colors::{load_shipped_colors, session_color_settings};
-use super::control::{
-    build_session_control, pump_control, resolve_peer_ipv4, send_control_datagram,
-    send_queued_controls,
-};
+use super::control::{pump_control, resolve_peer_ipv4, send_queued_controls};
 use super::lifecycle::{record_cached_transport_stats, record_transport_monitor};
 use super::media::{should_stream_more, SessionMediaTransport};
 use super::preflight::{check_video_fragment_limit, preflight_devices};
+use super::recording_clock::RecordingClock;
 use super::stream::run_interleaved_stream;
-use super::types::{now_us, session_cancelled, stream_dims};
+use super::stream_start::record_stream_start;
+use super::types::{session_cancelled, stream_dims};
 use super::video::{send_recv_video_frame, VideoReceiveQueue};
 use super::PeerRole;
 use super::{SessionOptions, SessionPhase, SessionResult};
 use crate::config::{ColorSettings, MediaTransportKind, StationSettings};
 use crate::net::Udp;
-use crate::protocol::{FrameReassembler, MESG_CHAT, MESG_SEND_AUDIO_SIGNAL, MESG_SWITCH_ON_BB};
+use crate::protocol::FrameReassembler;
 use crate::station::monitor::NetworkMonitor;
 use crate::station::recording_worker::SessionRecorder as DualStreamRecorder;
 use crate::station::SessionError;
 use crate::video::BayerPattern;
 use std::net::SocketAddr;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
+mod extras;
 mod negotiation;
 
 #[allow(clippy::too_many_arguments)]
@@ -42,7 +41,6 @@ pub(super) fn client_session(
     peer_host: &str,
 ) -> Result<(), SessionError> {
     let mut monitor = NetworkMonitor::new();
-    monitor.local_fps_settings = settings.video.fps as f64;
     let bind = &settings.network.bind_ip;
     let fixed_media_ports = !options.is_loopback();
     let control_bind_port = settings.network.control_port * u16::from(fixed_media_ports);
@@ -78,22 +76,22 @@ pub(super) fn client_session(
         control.set_activity(result);
     }
     let colors: Option<ColorSettings> = session_color_settings(options, load_shipped_colors);
-    let negotiation::ClientNegotiation::Accepted {
-        remote_video_bpp,
-        capabilities,
-    } = negotiation::negotiate_client(
+    let mut disconnect_guard = ClientDisconnectGuard::new(&client_ctrl, peer_addr, settings)?;
+    let negotiated = negotiation::negotiate_client(
         settings,
         options,
         result,
-        &client_ctrl,
-        peer_addr,
+        &mut disconnect_guard,
         timeout,
         &mut monitor,
-    )?
+    );
+    let negotiation::ClientNegotiation::Accepted {
+        remote_video_bpp,
+        capabilities,
+    } = negotiated.inspect_err(|_| disconnect_guard.release(&mut result.messages_sent))?
     else {
         return Ok(());
     };
-    let mut disconnect_guard = ClientDisconnectGuard::new(&client_ctrl, peer_addr, settings)?;
     // The peer has accepted QUICKCONN. Acquire the media plane now, keeping
     // the ACK-to-first-media interval limited to socket/adapter setup and the
     // audio start. Before this point the client owns control only.
@@ -118,6 +116,7 @@ pub(super) fn client_session(
                 &mut dual,
                 &mut record_paths,
                 &mut preview_paths,
+                &mut result.recording,
                 &mut capture_worker,
                 &mut direct_camera,
                 &mut prepared.audio,
@@ -143,30 +142,29 @@ pub(super) fn client_session(
         .take()
         .expect("successful media preparation opens transport");
     result.audio_backend = audio.name().into();
-    result.media_transport = if requested_npcap { "npcap" } else { "udp" }.into();
-    result.raw_plane_used = requested_npcap;
+    record_stream_start(result, &mut monitor, settings, options, requested_npcap);
     result.capabilities = capabilities;
     result.states.push("STREAMING".into());
-    if let Some(control) = options.runtime_control.as_ref() {
-        control.set_phase(SessionPhase::Streaming);
-    }
 
     let mut resources = ClientStreamResources::default();
-    let primary = run_client_stream(
-        settings,
-        options,
-        result,
-        &client_ctrl,
-        peer_addr,
-        peer_audio_addr,
-        peer_video_addr,
-        remote_video_bpp,
-        colors,
-        &mut audio,
-        &mut media_transport,
-        &mut monitor,
-        &mut resources,
-    );
+    let primary = extras::request_control_extras(settings, options, result, &mut disconnect_guard)
+        .and_then(|()| {
+            run_client_stream(
+                settings,
+                options,
+                result,
+                &client_ctrl,
+                peer_addr,
+                peer_audio_addr,
+                peer_video_addr,
+                remote_video_bpp,
+                colors,
+                &mut audio,
+                &mut media_transport,
+                &mut monitor,
+                &mut resources,
+            )
+        });
 
     result.audio_device_xruns = audio.xruns();
     let mut record_paths = Vec::new();
@@ -177,6 +175,7 @@ pub(super) fn client_session(
         &mut resources.dual,
         &mut record_paths,
         &mut result.preview_paths,
+        &mut result.recording,
         &mut resources.capture_worker,
         &mut resources.direct_camera,
         &mut audio,
@@ -217,12 +216,6 @@ fn run_client_stream(
     monitor: &mut NetworkMonitor,
     resources: &mut ClientStreamResources,
 ) -> Result<(), SessionError> {
-    if session_cancelled(options) {
-        return Err(SessionError::PeerDisconnect(
-            "session cancelled after media acquisition".into(),
-        ));
-    }
-    send_client_control_extras(settings, options, result, control_socket, peer)?;
     control_socket
         .set_timeout(0.001)
         .map_err(|error| SessionError::Transport(error.to_string()))?;
@@ -238,10 +231,7 @@ fn run_client_stream(
     result.stream_frames = n_frames;
     let (stream_w, stream_h) = stream_dims(settings.video.width, settings.video.height, options);
     let packet_size = settings.network.video_packet_size as usize;
-    let sid = settings.network.session_id as u32;
-    let t0 = now_us();
     resources.dual = DualStreamRecorder::for_session(settings, options);
-    let mut previews = Vec::new();
     let scheduled = options.interleaved_av
         || options.persistent
         || matches!(
@@ -257,11 +247,10 @@ fn run_client_stream(
         stream_h,
         colors.clone(),
         use_jpeg,
-        sid,
-        t0,
         scheduled,
         resources,
     )?;
+    audio.start_with_empty_capture()?;
     let mut video_reassembler = FrameReassembler::strict_video();
     let mut audio_queue = AudioReceiveQueue::new(settings);
     let mut video_queue = VideoReceiveQueue::new(
@@ -272,7 +261,8 @@ fn run_client_stream(
         video_queue = video_queue.with_decoder(stream_w, stream_h, remote_video_bpp);
     }
     let started = Instant::now();
-    if scheduled {
+    // The report facts below are recorded however the stream ended.
+    let stream = if scheduled {
         run_interleaved_stream(
             resources.capture_worker.as_mut(),
             Some(audio),
@@ -286,21 +276,17 @@ fn run_client_stream(
             peer_video,
             control_socket,
             peer,
-            packet_size,
             use_jpeg,
             remote_video_bpp,
             stream_w,
             stream_h,
-            sid,
-            t0,
             &mut resources.dual,
-            &mut previews,
             monitor,
             &mut audio_queue,
             &mut video_reassembler,
             &mut video_queue,
             None,
-        )?;
+        )
     } else {
         run_sequential_client_stream(
             settings,
@@ -322,56 +308,18 @@ fn run_client_stream(
             stream_w,
             stream_h,
             use_jpeg,
-            sid,
-            t0,
             &mut audio_queue,
             &mut video_reassembler,
             &mut video_queue,
-            &mut previews,
-        )?;
-    }
-    result.preview_paths = previews;
-    record_transport_monitor(result, monitor, transport)?;
-    negotiation::set_client_phase(options, SessionPhase::Stopping);
-    Ok(())
-}
-
-fn send_client_control_extras(
-    settings: &StationSettings,
-    options: &SessionOptions,
-    result: &mut SessionResult,
-    socket: &Udp,
-    peer: SocketAddr,
-) -> Result<(), SessionError> {
-    if !options.control_extras {
-        return Ok(());
-    }
-    for (kind, text) in [
-        (MESG_SWITCH_ON_BB, ""),
-        (MESG_CHAT, options.chat_text.as_str()),
-        (MESG_SEND_AUDIO_SIGNAL, ""),
-    ] {
-        let message = build_session_control(
-            settings,
-            kind,
-            &settings.network.local_ip,
-            &settings.network.remote_ip,
-            text,
-            None,
         )
-        .map_err(|error| SessionError::ControlHandshake(error.to_string()))?;
-        send_control_datagram(socket, &message, peer)?;
+    };
+    if let Err(error) = record_transport_monitor(result, monitor, transport) {
+        result
+            .cleanup_warnings
+            .push(format!("transport statistics: {error}"));
     }
-    result.messages_sent.extend([
-        "/MESG_SWITCH_ON_BB".into(),
-        "/MESG_CHAT".into(),
-        "/MESG_SEND_AUDIO_SIGNAL".into(),
-    ]);
-    result.bounce_back = Some(true);
-    result.chat_messages.push(options.chat_text.clone());
-    result.audio_signal_active = Some(true);
-    thread::sleep(Duration::from_millis(20));
-    Ok(())
+    negotiation::set_client_phase(options, SessionPhase::Stopping);
+    stream
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -384,8 +332,6 @@ fn configure_client_capture(
     height: u32,
     colors: Option<ColorSettings>,
     use_jpeg: bool,
-    sid: u32,
-    t0: u64,
     scheduled: bool,
     resources: &mut ClientStreamResources,
 ) -> Result<(), SessionError> {
@@ -404,14 +350,14 @@ fn configure_client_capture(
             colors,
             BayerPattern::parse(&options.bayer_pattern).unwrap_or(BayerPattern::Bggr),
             use_jpeg,
-            sid,
-            t0,
         )?;
         result.camera_backend = worker.name().into();
+        result.camera_frame_rate = worker.frame_rate();
         resources.capture_worker = Some(worker);
     } else {
         let camera = SessionCameraBackend::open(settings, options, &mode)?;
         result.camera_backend = camera.name().into();
+        result.camera_frame_rate = camera.frame_rate();
         resources.direct_camera = Some(camera);
     }
     if let Some(control) = options.runtime_control.as_ref() {
@@ -441,14 +387,11 @@ fn run_sequential_client_stream(
     stream_w: u32,
     stream_h: u32,
     use_jpeg: bool,
-    sid: u32,
-    t0: u64,
     audio_queue: &mut AudioReceiveQueue,
     video_reassembler: &mut FrameReassembler,
     video_queue: &mut VideoReceiveQueue,
-    previews: &mut Vec<String>,
 ) -> Result<(), SessionError> {
-    let mut audio_writer = crate::protocol::AudioDatagramWriter::new();
+    let mut audio_sender = AudioSender::new();
     let mut frames = 0;
     if (options.stream_tx_video || options.stream_rx_video) && !options.audio_only {
         while should_stream_more(frames, n_frames, started, options.duration_sec, options) {
@@ -472,12 +415,9 @@ fn run_sequential_client_stream(
                 colors,
                 BayerPattern::parse(&options.bayer_pattern).unwrap_or(BayerPattern::Bggr),
                 use_jpeg,
-                sid,
                 frames,
-                t0,
                 result,
                 &mut resources.dual,
-                previews,
                 monitor,
                 control,
                 peer,
@@ -491,6 +431,7 @@ fn run_sequential_client_stream(
         }
     }
     if options.stream_tx_audio || options.stream_rx_audio {
+        let mut recording_clock = RecordingClock::new(super::stream::audio_period(settings));
         for sequence in 0..frames.max(n_frames) {
             if client_control_disconnect(control, peer, settings, options, result)? {
                 break;
@@ -499,21 +440,19 @@ fn run_sequential_client_stream(
                 audio,
                 transport,
                 peer_audio,
-                packet_size,
                 settings.audio.channels,
                 settings.audio.sample_rate,
                 settings.audio.bits_per_sample,
                 options,
                 options.stream_tx_audio,
                 options.stream_rx_audio,
-                sid,
                 sequence,
-                t0,
+                &mut recording_clock,
                 result,
                 &mut resources.dual,
                 monitor,
                 audio_queue,
-                &mut audio_writer,
+                &mut audio_sender,
             )?;
             if result.peer_disconnected() {
                 break;

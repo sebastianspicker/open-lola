@@ -18,8 +18,7 @@ func handleLatencyProfileCommand(_ arguments: [String]) throws -> Bool {
         print("rx-buffer-profile: \(report.sessionProfileMetrics?.rxBufferProfile.rawValue ?? "unknown")")
         printVerdict(report.verdict)
     case let args where args.first == "rx-buffer-benchmark-run":
-        let outputPath = try rxBufferBenchmarkOutputPath(args)
-        let packetCount = try rxBufferBenchmarkPacketCount(args)
+        let (outputPath, packetCount) = try rxBufferBenchmarkRequest(Array(args.dropFirst()))
         let report = try RxBufferBenchmarkRunner.runLocal(packetCount: packetCount)
         try writeJSONData(try report.prettyJSONData(), to: outputPath)
         print("RX buffer benchmark report written: \(outputPath)")
@@ -45,22 +44,13 @@ private func latencyProfileBenchmarkSyntheticSmokeReport() throws -> LatencyBenc
     }
 }
 
-private func rxBufferBenchmarkOutputPath(_ arguments: [String]) throws -> String {
-    guard let outputIndex = arguments.firstIndex(of: "--output"),
-          outputIndex + 1 < arguments.count else {
+private func rxBufferBenchmarkRequest(_ arguments: [String]) throws -> (outputPath: String, packetCount: Int) {
+    let values = try parseDirectP2PArguments(arguments, allowed: ["--output", "--packets"])
+    guard let outputPath = values["--output"], !outputPath.isEmpty else {
         throw CommandError.invalidArgument("missing --output")
     }
-    return arguments[outputIndex + 1]
-}
-
-private func rxBufferBenchmarkPacketCount(_ arguments: [String]) throws -> Int {
-    guard let packetsIndex = arguments.firstIndex(of: "--packets") else {
-        return 48
-    }
-    guard packetsIndex + 1 < arguments.count,
-          let count = Int(arguments[packetsIndex + 1]),
-          count > 0 else {
+    guard let count = Int(values["--packets"] ?? "48"), (1...1_000_000).contains(count) else {
         throw CommandError.invalidArgument("invalid --packets")
     }
-    return count
+    return (outputPath, count)
 }

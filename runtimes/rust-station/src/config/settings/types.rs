@@ -213,8 +213,10 @@ pub struct VideoSettings {
     pub audio_only: bool,
     #[serde(default)]
     pub local_camera_index: u32,
-    #[serde(default)]
-    pub incomplete_frame_threshold_pct: f64,
+    /// Read from older settings files and ignored.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing)]
+    pub incomplete_frame_threshold_pct: serde::de::IgnoredAny,
 }
 
 fn default_bayer_pat() -> String {
@@ -268,7 +270,7 @@ impl Default for VideoSettings {
             auto_bayer: true,
             audio_only: false,
             local_camera_index: 0,
-            incomplete_frame_threshold_pct: 0.0,
+            incomplete_frame_threshold_pct: serde::de::IgnoredAny,
         }
     }
 }

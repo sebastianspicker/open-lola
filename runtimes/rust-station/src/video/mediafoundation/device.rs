@@ -72,10 +72,23 @@ impl MediaSource {
     }
 }
 
-impl Drop for MediaSource {
-    fn drop(&mut self) {
+// SAFETY: a Media Foundation media source is free-threaded; Media Foundation
+// calls it from its own work queue threads without marshalling. Besides the
+// capture thread, another thread only calls `shutdown`, under the mutex that
+// also guards its release.
+unsafe impl Send for MediaSource {}
+
+impl MediaSource {
+    /// `IMFMediaSource::Shutdown`; a second call only returns an error.
+    pub(super) fn shutdown(&self) {
         // SAFETY: Shutdown takes only `this`, valid while `source` holds its reference.
         let _ = unsafe { (self.source.vtbl().shutdown)(self.source.as_raw()) };
+    }
+}
+
+impl Drop for MediaSource {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 

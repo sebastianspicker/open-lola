@@ -72,9 +72,9 @@ public struct PerformanceCounterSummary: Codable, Equatable, Sendable, LatencyPe
         }
         return PerformanceCounterSummary(
             sampleCount: sorted.count,
-            p50Microseconds: performancePercentile(sorted, 0.50),
-            p95Microseconds: performancePercentile(sorted, 0.95),
-            p99Microseconds: performancePercentile(sorted, 0.99),
+            p50Microseconds: percentile(sorted, 0.50, rank: .ceilingIndex),
+            p95Microseconds: percentile(sorted, 0.95, rank: .ceilingIndex),
+            p99Microseconds: percentile(sorted, 0.99, rank: .ceilingIndex),
             maxMicroseconds: sorted.last ?? 0,
             invalidSampleCount: invalidSampleCount
         )
@@ -116,13 +116,4 @@ public struct PerformanceCounterSummary: Codable, Equatable, Sendable, LatencyPe
             && lhs.maxMicroseconds == rhs.maxMicroseconds
             && lhs.invalidSampleCount == rhs.invalidSampleCount
     }
-}
-
-private func performancePercentile(_ sorted: [Double], _ fraction: Double) -> Double {
-    guard !sorted.isEmpty else {
-        return 0
-    }
-    let bounded = min(1, max(0, fraction))
-    let index = Int((Double(sorted.count - 1) * bounded).rounded(.up))
-    return sorted[min(sorted.count - 1, max(0, index))]
 }

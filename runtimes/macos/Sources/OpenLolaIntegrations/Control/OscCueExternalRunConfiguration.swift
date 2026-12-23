@@ -46,35 +46,16 @@ public struct OscCueExternalRunConfiguration: Codable, Equatable, Sendable {
     }
 
     public static func parse(_ arguments: [String]) throws -> OscCueExternalRunConfiguration {
-        let allowed = [
-            "--audio-baseline",
-            "--port",
-            "--count",
-            "--first-external-peer",
-            "--external-host",
-            "--external-port",
-            "--external-available",
-            "--external-unavailable-reason",
-            "--output"
-        ]
-        var values: [String: String] = [:]
-        var index = 0
-
-        while index < arguments.count {
-            let argument = arguments[index]
-            guard allowed.contains(argument) else {
-                throw OscCueExternalRunConfigurationError.unknownArgument(argument)
-            }
-            guard values[argument] == nil else {
-                throw OscCueExternalRunConfigurationError.duplicateArgument(argument)
-            }
-            let valueIndex = index + 1
-            guard valueIndex < arguments.count, !arguments[valueIndex].hasPrefix("--") else {
-                throw OscCueExternalRunConfigurationError.missingValue(argument)
-            }
-            values[argument] = arguments[valueIndex]
-            index += 2
-        }
+        let values = try KeyValueArgumentParser.parseValuesCheckingDuplicatesFirst(
+            arguments,
+            allowed: [
+                "--audio-baseline", "--port", "--count", "--first-external-peer", "--external-host",
+                "--external-port", "--external-available", "--external-unavailable-reason", "--output"
+            ],
+            unknown: OscCueExternalRunConfigurationError.unknownArgument,
+            duplicate: OscCueExternalRunConfigurationError.duplicateArgument,
+            missingValue: OscCueExternalRunConfigurationError.missingValue
+        )
 
         let externalAvailable = try requiredOscExternalRunBoolean("--external-available", values)
         let unavailableReason = values["--external-unavailable-reason"]

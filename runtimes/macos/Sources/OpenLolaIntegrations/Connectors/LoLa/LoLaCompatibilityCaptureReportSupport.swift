@@ -69,6 +69,8 @@ struct LoLaMediaPayloadClassification {
 struct LoLaPacketCaptureParseResult {
     var format: LoLaCompatibilityCaptureFormat
     var packets: [LoLaCapturedPacket]
+    /// Packets of interfaces that are not Ethernet, which LoLa media cannot be read from.
+    var skippedPackets = 0
 }
 
 struct LoLaPcapngBlock {

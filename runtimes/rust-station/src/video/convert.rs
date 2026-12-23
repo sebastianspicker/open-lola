@@ -3,6 +3,7 @@
 use super::jpeg::{clamp_jpeg_quality, encode_jpeg};
 use image::{DynamicImage, ImageFormat, RgbImage};
 use std::fs;
+use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -68,22 +69,18 @@ pub enum ConvertError {
     BadMode,
     #[error("unknown Bayer pattern")]
     BadPattern,
-}
-
-fn sample(src: &[u8], width: u32, height: u32, xx: i32, yy: i32) -> u8 {
-    let xx = xx.clamp(0, width as i32 - 1) as u32;
-    let yy = yy.clamp(0, height as i32 - 1) as u32;
-    src[(yy * width + xx) as usize]
-}
-
-fn avg(vals: &[u8]) -> u8 {
-    if vals.is_empty() {
-        return 0;
-    }
-    (vals.iter().map(|&v| v as u32).sum::<u32>() / vals.len() as u32) as u8
+    #[error("{0} already exists; pass --overwrite to replace it")]
+    Exists(PathBuf),
+    #[error("input {0} does not exist")]
+    MissingInput(PathBuf),
+    #[error("no picture to convert in {0}")]
+    NoPicture(PathBuf),
+    #[error("{0}: {1}")]
+    File(PathBuf, Box<ConvertError>),
 }
 
 /// Demosaic packed Mono8 Bayer to packed RGB24 (bilinear-style neighbour sampling).
+/// At the borders a missing neighbour is mirrored two pixels inwards, which keeps its filter colour.
 pub fn demosaic_mono8(
     pixels: &[u8],
     width: u32,
@@ -97,81 +94,110 @@ pub fn demosaic_mono8(
     if pixels.len() < expected {
         return Err(ConvertError::Short(pixels.len(), expected));
     }
-    let src = &pixels[..expected];
+    let (width, height) = (width as usize, height as usize);
+    let row = |y: usize| &pixels[y * width..][..width];
     let mut out = vec![0u8; expected * 3];
-    for y in 0..height {
-        for x in 0..width {
-            let (r, g, b) = demosaic_pixel(src, width, height, pattern, x, y);
-            let i = ((y * width + x) * 3) as usize;
-            out[i] = r;
-            out[i + 1] = g;
-            out[i + 2] = b;
-        }
+    for (y, out_row) in out.chunks_exact_mut(width * 3).enumerate() {
+        let (above, below) = neighbours(y, height);
+        let first = pattern.color_at(0, y as u32);
+        let second = pattern.color_at(1, y as u32);
+        demosaic_row(
+            [row(above), row(y), row(below)],
+            out_row,
+            first == 'G',
+            first == 'R' || second == 'R',
+        );
     }
     Ok(out)
 }
 
-fn demosaic_pixel(
-    src: &[u8],
-    width: u32,
-    height: u32,
-    pattern: BayerPattern,
-    x: u32,
-    y: u32,
-) -> (u8, u8, u8) {
-    let current = sample(src, width, height, x as i32, y as i32);
-    let cardinal = cardinal_average(src, width, height, x, y);
-    let diagonal = diagonal_average(src, width, height, x, y);
-    match pattern.color_at(x, y) {
-        'R' => (current, cardinal, diagonal),
-        'B' => (diagonal, cardinal, current),
-        _ => green_pixel(src, width, height, pattern, x, y, current),
-    }
-}
-
-fn cardinal_average(src: &[u8], width: u32, height: u32, x: u32, y: u32) -> u8 {
-    avg(&[
-        sample(src, width, height, x as i32 - 1, y as i32),
-        sample(src, width, height, x as i32 + 1, y as i32),
-        sample(src, width, height, x as i32, y as i32 - 1),
-        sample(src, width, height, x as i32, y as i32 + 1),
-    ])
-}
-
-fn diagonal_average(src: &[u8], width: u32, height: u32, x: u32, y: u32) -> u8 {
-    avg(&[
-        sample(src, width, height, x as i32 - 1, y as i32 - 1),
-        sample(src, width, height, x as i32 + 1, y as i32 - 1),
-        sample(src, width, height, x as i32 - 1, y as i32 + 1),
-        sample(src, width, height, x as i32 + 1, y as i32 + 1),
-    ])
-}
-
-fn green_pixel(
-    src: &[u8],
-    width: u32,
-    height: u32,
-    pattern: BayerPattern,
-    x: u32,
-    y: u32,
-    green: u8,
-) -> (u8, u8, u8) {
-    let horizontal = avg(&[
-        sample(src, width, height, x as i32 - 1, y as i32),
-        sample(src, width, height, x as i32 + 1, y as i32),
-    ]);
-    let vertical = avg(&[
-        sample(src, width, height, x as i32, y as i32 - 1),
-        sample(src, width, height, x as i32, y as i32 + 1),
-    ]);
-    if (x & 1) == 0 && (y & 1) == 0 {
-        match pattern {
-            BayerPattern::Bggr | BayerPattern::Rggb => (vertical, green, horizontal),
-            BayerPattern::Gbrg | BayerPattern::Grbg => (horizontal, green, vertical),
-        }
+/// The indices before and after `index`, mirrored back inside `0..len`.
+fn neighbours(index: usize, len: usize) -> (usize, usize) {
+    let last = len - 1;
+    let before = if index == 0 { last.min(1) } else { index - 1 };
+    let after = if index == last {
+        last.saturating_sub(1)
     } else {
-        (horizontal, green, vertical)
+        index + 1
+    };
+    (before, after)
+}
+
+/// One output row from the mosaic rows above, at and below it. Green sites alternate with
+/// red sites on a `red_row` and with blue sites otherwise.
+fn demosaic_row(rows: [&[u8]; 3], out: &mut [u8], first_green: bool, red_row: bool) {
+    // The interior starts at column 1, so its first site is the opposite of column 0.
+    let done = if first_green {
+        demosaic_pairs::<false>(rows, out, red_row)
+    } else {
+        demosaic_pairs::<true>(rows, out, red_row)
+    };
+    let width = rows[1].len();
+    for x in std::iter::once(0).chain(done..width) {
+        let (left, right) = neighbours(x, width);
+        let [above, row, below] = rows.map(|line| [line[left], line[x], line[right]]);
+        let green = (x & 1 == 0) == first_green;
+        put_pixel(
+            &mut out[x * 3..][..3],
+            site(above, row, below, green),
+            red_row,
+        );
     }
+}
+
+/// Fills the interior two columns at a time and returns the first column left over.
+fn demosaic_pairs<const GREEN_FIRST: bool>(
+    [above, row, below]: [&[u8]; 3],
+    out: &mut [u8],
+    red_row: bool,
+) -> usize {
+    let columns = |line: &[u8], from: usize| [line[from], line[from + 1], line[from + 2]];
+    let mut done = 1;
+    let windows = above
+        .windows(4)
+        .step_by(2)
+        .zip(row.windows(4).step_by(2))
+        .zip(below.windows(4).step_by(2));
+    for (((above, row), below), pair) in windows.zip(out[3..].as_chunks_mut::<6>().0) {
+        let (first, second) = pair.split_at_mut(3);
+        let value = site(
+            columns(above, 0),
+            columns(row, 0),
+            columns(below, 0),
+            GREEN_FIRST,
+        );
+        put_pixel(first, value, red_row);
+        let value = site(
+            columns(above, 1),
+            columns(row, 1),
+            columns(below, 1),
+            !GREEN_FIRST,
+        );
+        put_pixel(second, value, red_row);
+        done += 2;
+    }
+    done
+}
+
+/// The row's own colour, green and the other colour at the centre of a 3x3 neighbourhood.
+#[inline(always)]
+fn site(above: [u8; 3], row: [u8; 3], below: [u8; 3], green: bool) -> [u8; 3] {
+    let horizontal = u16::from(row[0]) + u16::from(row[2]);
+    let vertical = u16::from(above[1]) + u16::from(below[1]);
+    if green {
+        return [(horizontal / 2) as u8, row[1], (vertical / 2) as u8];
+    }
+    let diagonal =
+        u16::from(above[0]) + u16::from(above[2]) + u16::from(below[0]) + u16::from(below[2]);
+    let cardinal = (horizontal + vertical) / 4;
+    [row[1], cardinal as u8, (diagonal / 4) as u8]
+}
+
+/// Writes a site as RGB: the row's own colour is red on a red row and blue otherwise.
+#[inline(always)]
+fn put_pixel(pixel: &mut [u8], [own, green, other]: [u8; 3], red_row: bool) {
+    let (red, blue) = if red_row { (own, other) } else { (other, own) };
+    pixel.copy_from_slice(&[red, green, blue]);
 }
 
 pub fn bgr_to_rgb(pixels: &[u8]) -> Vec<u8> {
@@ -243,18 +269,20 @@ pub(crate) fn yuv_to_rgb(y: i32, u: i32, v: i32, profile: YuyvColorProfile) -> [
 }
 
 /// Convert a single image file according to mode; writes into out_dir.
+/// An existing output file is replaced only with `overwrite`.
 pub fn convert_image_file(
     path: &Path,
     out_dir: &Path,
     mode: ConvertMode,
     pattern: BayerPattern,
     jpeg_quality: u8,
+    overwrite: bool,
 ) -> Result<PathBuf, ConvertError> {
     fs::create_dir_all(out_dir)?;
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("frame");
-    match mode {
+    let img = image::open(path).map_err(|e| ConvertError::Image(e.to_string()))?;
+    let (name, bytes) = match mode {
         ConvertMode::Bmp2Jpeg => {
-            let img = image::open(path).map_err(|e| ConvertError::Image(e.to_string()))?;
             let rgb = img.to_rgb8();
             let jpeg = encode_jpeg(
                 rgb.as_raw(),
@@ -264,34 +292,56 @@ pub fn convert_image_file(
                 clamp_jpeg_quality(jpeg_quality),
             )
             .map_err(|e| ConvertError::Image(e.to_string()))?;
-            let out = out_dir.join(format!("{stem}.jpg"));
-            fs::write(&out, jpeg)?;
-            Ok(out)
+            (format!("{stem}.jpg"), jpeg)
         }
         ConvertMode::Bgr2Rgb => {
-            let img = image::open(path).map_err(|e| ConvertError::Image(e.to_string()))?;
             let rgb = img.to_rgb8();
             let swapped = bgr_to_rgb(rgb.as_raw());
-            let out_img =
-                RgbImage::from_raw(rgb.width(), rgb.height(), swapped).ok_or(ConvertError::Dims)?;
-            let out = out_dir.join(format!("{stem}_rgb.png"));
-            DynamicImage::ImageRgb8(out_img)
-                .save_with_format(&out, ImageFormat::Png)
-                .map_err(|e| ConvertError::Image(e.to_string()))?;
-            Ok(out)
+            let png = encode_png(rgb.width(), rgb.height(), swapped)?;
+            (format!("{stem}_rgb.png"), png)
         }
         ConvertMode::Debayer => {
-            let img = image::open(path).map_err(|e| ConvertError::Image(e.to_string()))?;
             let gray = img.to_luma8();
             let rgb = demosaic_mono8(gray.as_raw(), gray.width(), gray.height(), pattern)?;
-            let out_img =
-                RgbImage::from_raw(gray.width(), gray.height(), rgb).ok_or(ConvertError::Dims)?;
-            let out = out_dir.join(format!("{stem}_debayer.png"));
-            DynamicImage::ImageRgb8(out_img)
-                .save_with_format(&out, ImageFormat::Png)
-                .map_err(|e| ConvertError::Image(e.to_string()))?;
-            Ok(out)
+            let png = encode_png(gray.width(), gray.height(), rgb)?;
+            (format!("{stem}_debayer.png"), png)
         }
+    };
+    let out = out_dir.join(name);
+    write_output(&out, &bytes, overwrite)?;
+    Ok(out)
+}
+
+fn encode_png(width: u32, height: u32, rgb: Vec<u8>) -> Result<Vec<u8>, ConvertError> {
+    let image = RgbImage::from_raw(width, height, rgb).ok_or(ConvertError::Dims)?;
+    let mut png = Cursor::new(Vec::new());
+    DynamicImage::ImageRgb8(image)
+        .write_to(&mut png, ImageFormat::Png)
+        .map_err(|e| ConvertError::Image(e.to_string()))?;
+    Ok(png.into_inner())
+}
+
+fn write_output(path: &Path, bytes: &[u8], overwrite: bool) -> Result<(), ConvertError> {
+    if overwrite {
+        return Ok(fs::write(path, bytes)?);
+    }
+    let mut file = fs::File::create_new(path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::AlreadyExists => ConvertError::Exists(path.to_path_buf()),
+        _ => error.into(),
+    })?;
+    Ok(file.write_all(bytes)?)
+}
+
+/// Whether `path` has a picture extension that `mode` reads.
+fn is_input_picture(path: &Path, mode: ConvertMode) -> bool {
+    let Some(extension) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    match extension.to_ascii_lowercase().as_str() {
+        "bmp" | "png" => true,
+        // `bmp2jpeg` writes JPEG files, so it never reads them.
+        "jpg" | "jpeg" => mode != ConvertMode::Bmp2Jpeg,
+        _ => false,
     }
 }
 
@@ -302,37 +352,32 @@ pub fn convert_path(
     mode: ConvertMode,
     pattern: BayerPattern,
     jpeg_quality: u8,
+    overwrite: bool,
 ) -> Result<Vec<PathBuf>, ConvertError> {
     let input = input.as_ref();
     let out_dir = out_dir.as_ref();
-    fs::create_dir_all(out_dir)?;
     let mut paths = Vec::new();
-    if input.is_file() {
-        paths.push(input.to_path_buf());
-    } else if input.is_dir() {
+    if input.is_dir() {
         for e in fs::read_dir(input)? {
-            let p = e?.path();
-            if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
-                let ext = ext.to_ascii_lowercase();
-                if matches!(
-                    ext.as_str(),
-                    "bmp" | "png" | "jpg" | "jpeg" | "tif" | "tiff"
-                ) {
-                    paths.push(p);
-                }
-            }
+            paths.push(e?.path());
         }
         paths.sort();
+    } else if input.is_file() {
+        paths.push(input.to_path_buf());
+    } else {
+        return Err(ConvertError::MissingInput(input.to_path_buf()));
+    }
+    paths.retain(|path| is_input_picture(path, mode));
+    if paths.is_empty() {
+        return Err(ConvertError::NoPicture(input.to_path_buf()));
     }
     let mut written = Vec::new();
     for p in paths {
-        written.push(convert_image_file(
-            &p,
-            out_dir,
-            mode,
-            pattern,
-            jpeg_quality,
-        )?);
+        let converted = convert_image_file(&p, out_dir, mode, pattern, jpeg_quality, overwrite);
+        written.push(converted.map_err(|error| match error {
+            ConvertError::Exists(_) => error,
+            error => ConvertError::File(p.clone(), Box::new(error)),
+        })?);
     }
     Ok(written)
 }
@@ -346,7 +391,7 @@ mod tests {
         assert_eq!(
             demosaic_mono8(&[10, 20, 30, 40], 2, 2, BayerPattern::Bggr)
                 .expect("valid Bayer buffer"),
-            vec![25, 17, 10, 15, 20, 30, 35, 30, 20, 40, 32, 25]
+            vec![40, 25, 10, 40, 20, 10, 40, 30, 10, 40, 25, 10]
         );
     }
 }

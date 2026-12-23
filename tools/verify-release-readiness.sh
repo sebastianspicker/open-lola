@@ -12,7 +12,7 @@ export PYTHONDONTWRITEBYTECODE=1
 # shellcheck disable=SC1091
 . "$repo_root/tools/lib/common.sh"
 
-tmp_dir="$(mktemp -d)"
+tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/open-lola-readiness.XXXXXX")"
 unset OPEN_LOLA_RELEASE_CANDIDATE
 OPEN_LOLA_SWIFT_BUILD_PATH="$(open_lola_swift_build_path)"
 OPEN_LOLA_TEST_OPEN_LOLA_CLI="${OPEN_LOLA_TEST_OPEN_LOLA_CLI:-}"

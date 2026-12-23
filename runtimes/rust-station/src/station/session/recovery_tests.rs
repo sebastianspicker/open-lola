@@ -39,6 +39,7 @@ fn malformed_audio_then_valid_and_reordered_packets_preserve_session() {
         while transport.stats().received_datagrams == before && Instant::now() < deadline {
             super::audio::receive_audio_datagram_step(
                 &mut audio,
+                0,
                 &mut transport,
                 peer,
                 &mut result,
@@ -52,7 +53,9 @@ fn malformed_audio_then_valid_and_reordered_packets_preserve_session() {
     }
     assert_eq!(result.audio_frames_received, 2);
     assert_eq!(result.audio_malformed_drops, 2);
-    assert_eq!(monitor.drops, 3);
+    // Only the refused older block is network loss; the unusable ones are local.
+    assert_eq!(monitor.drops, 1);
+    assert_eq!(monitor.local_discards, 2);
     audio.stop().unwrap();
 }
 
@@ -85,6 +88,7 @@ fn audio_arrival_burst_is_absorbed_by_the_bounded_queue() {
     while result.audio_frames_received < 3 && Instant::now() < deadline {
         super::audio::receive_audio_datagram_step(
             &mut audio,
+            0,
             &mut transport,
             peer,
             &mut result,

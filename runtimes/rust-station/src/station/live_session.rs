@@ -5,7 +5,7 @@
 //! of mutable UI-thread state.
 
 use crate::config::{default_settings, StationSettings, VideoBackend};
-use crate::station::bounded::push_unique_bounded;
+use crate::station::bounded::push_bounded;
 use crate::station::runtime::{
     EvidenceClassification, SessionConfig, SessionHandle, SessionRuntime, SessionSnapshot,
     SessionState,
@@ -83,18 +83,37 @@ impl LiveStationService {
         lock_unpoison(&self.config).test_signal_mode = "none".into();
     }
 
-    pub fn send_chat(&self, text: &str) {
+    /// Queue a chat for the running session; only a queued one is remembered.
+    pub fn send_chat(&self, text: &str) -> Result<(), String> {
         let text = text.trim();
-        if text.is_empty() {
-            return;
-        }
+        lock_unpoison(&self.handle)
+            .as_ref()
+            .ok_or_else(|| crate::station::SessionError::NotActive.to_string())?
+            .send_control(format!("chat:{text}"))
+            .map_err(|error| error.to_string())?;
         let mut config = lock_unpoison(&self.config);
         config.pending_chat = text.into();
-        push_unique_bounded(&mut config.chat_history, text.into());
-        drop(config);
-        if let Some(handle) = lock_unpoison(&self.handle).as_ref() {
-            let _ = handle.send_control(format!("chat:{text}"));
-        }
+        push_bounded(&mut config.chat_history, text.into());
+        Ok(())
+    }
+
+    /// Chat that the ended session never sent.
+    pub(crate) fn take_unsent_chat(&self) -> Vec<String> {
+        lock_unpoison(&self.handle)
+            .as_ref()
+            .map_or_else(Vec::new, SessionHandle::take_unsent_chat)
+    }
+
+    /// Chat received from the peer since the last call.
+    pub(crate) fn take_received_chat(&self) -> Vec<String> {
+        lock_unpoison(&self.handle)
+            .as_ref()
+            .map_or_else(Vec::new, SessionHandle::take_received_chat)
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn enable_preview(&self) {
+        self.runtime.enable_preview();
     }
 
     #[cfg(feature = "gui")]

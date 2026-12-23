@@ -12,6 +12,8 @@ package final class BoundedPipeCapture: @unchecked Sendable {
     private let limit: Int
     private let mode: LimitMode
     private let lock = NSLock()
+    /// Held from reading a chunk until it is captured, and while the handle is drained and closed.
+    private let readLock = NSLock()
     private var prefixData = Data()
     private var didFinish = false
     private var failure: String?
@@ -23,12 +25,31 @@ package final class BoundedPipeCapture: @unchecked Sendable {
         self.limit = limit
         self.mode = mode
         readHandle.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            if data.isEmpty {
-                handle.readabilityHandler = nil  // EOF: stop the handler spinning on empty reads
+            guard let self else {
+                Self.consume(handle)  // keeps the child from blocking on a full pipe
+                return
             }
-            self?.capture(data)
+            self.readLock.lock()
+            defer { self.readLock.unlock() }
+            if !self.isFinished {
+                self.capture(Self.consume(handle))
+            }
         }
+    }
+
+    @discardableResult
+    private static func consume(_ handle: FileHandle) -> Data {
+        let data = handle.availableData
+        if data.isEmpty {
+            handle.readabilityHandler = nil  // EOF: stop the handler spinning on empty reads
+        }
+        return data
+    }
+
+    private var isFinished: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return didFinish
     }
 
     package func closeWriteHandle() {
@@ -42,13 +63,14 @@ package final class BoundedPipeCapture: @unchecked Sendable {
         return failure
     }
 
-    package func prefix(drainToEnd: Bool = true) -> String {
-        if drainToEnd {
-            finish()
-        } else {
-            readHandle.readabilityHandler = nil
-            try? readHandle.close()
-        }
+    /// With a `drainDeadline`, draining gives up then even though a writer still holds the pipe open.
+    package func prefix(drainToEnd: Bool = true, drainDeadline: DispatchTime? = nil) -> String {
+        finish(drainToEnd: drainToEnd, deadline: drainDeadline)
+        return captured()
+    }
+
+    /// What has been captured so far; capturing goes on.
+    package func captured() -> String {
         lock.lock()
         let data = prefixData
         let readFailure = failure
@@ -63,7 +85,7 @@ package final class BoundedPipeCapture: @unchecked Sendable {
         return bounded + "\n[output capture stopped early: \(readFailure)]"
     }
 
-    private func finish() {
+    private func finish(drainToEnd: Bool, deadline: DispatchTime?) {
         let shouldDrain: Bool
         lock.lock()
         if didFinish {
@@ -78,8 +100,40 @@ package final class BoundedPipeCapture: @unchecked Sendable {
             return
         }
         readHandle.readabilityHandler = nil
-        drain { try readHandle.read(upToCount: 64 * 1024) ?? Data() }
+        // Waits for a handler call that already runs; a later one sees that the capture is finished.
+        readLock.lock()
+        defer { readLock.unlock() }
+        if drainToEnd, let deadline {
+            drain(until: deadline)
+        } else if drainToEnd {
+            drain { try readHandle.read(upToCount: 64 * 1024) ?? Data() }
+        }
         try? readHandle.close()
+    }
+
+    /// Reads what is there and waits for more until `deadline`; a few chunks that are already waiting are
+    /// still read after it, so that a capture drained later loses nothing.
+    private func drain(until deadline: DispatchTime) {
+        var lateChunks = 16
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while lateChunks > 0 {
+            let now = DispatchTime.now().uptimeNanoseconds
+            let remaining = deadline.uptimeNanoseconds > now ? deadline.uptimeNanoseconds - now : 0
+            if remaining == 0 { lateChunks -= 1 }
+            var descriptor = pollfd(fd: readHandle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&descriptor, 1, Int32(min(remaining / 1_000_000, UInt64(Int32.max))))
+            if ready == -1, errno == EINTR { continue }
+            guard ready > 0 else { break }
+            let count = read(readHandle.fileDescriptor, &buffer, buffer.count)
+            if count == 0 { return }
+            guard count > 0 else {
+                if errno == EINTR || errno == EAGAIN { continue }
+                recordFailure("errno \(errno)")
+                return
+            }
+            capture(Data(buffer[0..<count]))
+        }
+        recordFailure("the pipe was still open after the children had ended")
     }
 
     /// Reads until an empty chunk, retrying EINTR and EAGAIN; any other error is recorded in `readError`.

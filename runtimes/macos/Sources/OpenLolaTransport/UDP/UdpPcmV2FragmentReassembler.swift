@@ -6,7 +6,6 @@ import Foundation
 
 /// Enumerates failures that callers must handle when working with UDP media transport.
 public enum UdpPcmV2FragmentReassemblyError: Error, Equatable, Sendable {
-    case emptyFragments
     case inconsistentDeadline(String)
     case fragmentCountExceedsLimit(actual: UInt16, max: UInt16)
     case destinationBufferUnavailable

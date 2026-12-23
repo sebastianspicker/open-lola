@@ -66,7 +66,7 @@ pub(super) fn run_peer_relay(
     let cleanup = media_transport.shutdown();
     record_final_transport_stats(relay.shared, media_transport);
     record_transport_cleanup_error(relay.shared, &cleanup);
-    primary.and(cleanup)
+    primary
 }
 
 fn record_final_transport_stats(
@@ -205,7 +205,6 @@ fn relay_audio_frame(
         reassembler,
         relay.expected_audio_peer,
         true,
-        0.0,
         relay.options.runtime_control.as_ref(),
         Some(&mut control_pump),
         &mut malformed,
@@ -242,7 +241,6 @@ fn relay_video_frame(
         reassembler,
         relay.expected_video_peer,
         false,
-        relay.options.incomplete_frame_threshold_pct,
         relay.options.runtime_control.as_ref(),
         Some(&mut control_pump),
         &mut malformed,

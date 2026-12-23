@@ -8,6 +8,8 @@ enum RealtimeAudioCaptureCopyKind: Sendable {
     case direct
     case remapped
     case invalid
+    /// The ring was full, so nothing was copied and nothing is wrong with the input.
+    case none
 }
 
 struct RealtimeAudioCapturePushResult: Sendable {
@@ -224,7 +226,7 @@ struct RealtimeAudioPayloadCaptureRing: Sendable {
     }
 
     private mutating func droppedFull() -> RealtimeAudioCapturePushResult {
-        RealtimeAudioCapturePushResult(result: .droppedFull, copyKind: .invalid)
+        RealtimeAudioCapturePushResult(result: .droppedFull, copyKind: .none)
     }
 
     private func invalidDrop() -> RealtimeAudioCapturePushResult {

@@ -7,6 +7,8 @@ mod npcap;
 mod types;
 mod udp_media;
 
+#[doc(hidden)]
+pub use npcap::CapturePlane;
 pub use npcap::NpcapMediaTransport;
 pub use types::{
     DatagramPoll, MediaKind, MediaTransport, ReceivedDatagram, TransportError, TransportStats,

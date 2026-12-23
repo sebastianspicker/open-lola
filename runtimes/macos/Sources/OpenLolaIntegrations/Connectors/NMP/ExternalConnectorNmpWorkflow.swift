@@ -20,12 +20,12 @@ public struct ExternalConnectorNmpWorkflowConfiguration: Equatable, Sendable {
     public static func parse(_ arguments: [String]) throws -> ExternalConnectorNmpWorkflowConfiguration {
         let values = try parseExternalConnectorKeyValueArguments(arguments, allowed: nmpWorkflowArguments)
         let outputPath = try requiredExternalConnectorValue("--output", values)
-        let runDirectory = values["--run-dir"] ?? nmpWorkflowDefaultRunDirectory(forOutputPath: outputPath)
-        let normalizedRunDirectory = nmpWorkflowNormalizedRunDirectory(runDirectory)
+        let runDirectory = values["--run-dir"] ?? defaultRunDirectory(forOutputPath: outputPath)
+        let directory = normalizedRunDirectory(runDirectory)
         let side = try nmpWorkflowSide(values)
-        let planPath = "\(normalizedRunDirectory)/nmp-plan.json"
-        let preflightPath = "\(normalizedRunDirectory)/nmp-preflight.json"
-        let endpointRunPath = "\(normalizedRunDirectory)/nmp-\(side.rawValue)-endpoint-run.json"
+        let planPath = "\(directory)/nmp-plan.json"
+        let preflightPath = "\(directory)/nmp-preflight.json"
+        let endpointRunPath = "\(directory)/nmp-\(side.rawValue)-endpoint-run.json"
         return try ExternalConnectorNmpWorkflowConfiguration(
             outputPath: outputPath,
             planPath: planPath,
@@ -96,8 +96,13 @@ public struct ExternalConnectorNmpWorkflowReport: ReportValidatingArtifact, Pret
 
 /// Coordinates NMP plan, preflight, and endpoint-run artifacts into one workflow report.
 public enum ExternalConnectorNmpWorkflowRunner {
+    /// `willRunEndpoints` is called before the first endpoint starts, so plan and preflight can be kept
+    /// even when the endpoint run does not finish.
     public static func run(
-        configuration: ExternalConnectorNmpWorkflowConfiguration
+        configuration: ExternalConnectorNmpWorkflowConfiguration,
+        willRunEndpoints: (ExternalConnectorNmpPlanReport, ExternalConnectorNmpPreflightReport) throws -> Void
+            = { _, _ in },
+        cancellation: LoLaSessionCancellation = LoLaSessionCancellation()
     ) throws -> ExternalConnectorNmpWorkflowReport {
         let plan = try ExternalConnectorNmpPlanRunner.run(configuration: configuration.planConfiguration)
         let preflight = try ExternalConnectorNmpPreflightRunner.run(
@@ -105,8 +110,10 @@ public enum ExternalConnectorNmpWorkflowRunner {
                 planPath: configuration.planPath,
                 outputPath: configuration.preflightPath
             ),
-            plan: plan
+            plan: plan,
+            cancellation: cancellation
         )
+        try willRunEndpoints(plan, preflight)
         let endpointRun = try ExternalConnectorNmpEndpointRunRunner.run(
             configuration: ExternalConnectorNmpEndpointRunConfiguration(
                 planPath: configuration.planPath,
@@ -115,7 +122,8 @@ public enum ExternalConnectorNmpWorkflowRunner {
                 dryRunOverride: configuration.dryRunOverride
             ),
             plan: plan,
-            preflight: preflight
+            preflight: preflight,
+            cancellation: cancellation
         )
         return ExternalConnectorNmpWorkflowReport(
             id: "external-connector-nmp-\(configuration.side.rawValue)-workflow",
@@ -150,8 +158,7 @@ private func nmpWorkflowPlanArguments(
         "--duration-seconds", "--channels", "--sample-rate", "--frames",
         "--video-width", "--video-height", "--video-fps", "--video-bpp",
         "--audio-capture", "--audio-playback", "--video-capture",
-        "--video-display", "--session-id", "--local-raw-link-interface",
-        "--remote-raw-link-interface", "--local-mac", "--remote-mac",
+        "--video-display", "--session-id",
         "--media-packets"
     ]
     for key in optionalKeys {
@@ -180,21 +187,4 @@ private func aggregateNmpWorkflowVerdict(
         return .fail
     }
     return .partial
-}
-
-private func nmpWorkflowDefaultRunDirectory(forOutputPath outputPath: String) -> String {
-    guard let slash = outputPath.lastIndex(of: "/") else {
-        return "."
-    }
-    if slash == outputPath.startIndex {
-        return "/"
-    }
-    return String(outputPath[..<slash])
-}
-
-private func nmpWorkflowNormalizedRunDirectory(_ runDirectory: String) -> String {
-    guard runDirectory.count > 1, runDirectory.hasSuffix("/") else {
-        return runDirectory
-    }
-    return String(runDirectory.dropLast())
 }

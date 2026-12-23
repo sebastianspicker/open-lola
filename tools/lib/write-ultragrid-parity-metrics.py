@@ -157,6 +157,16 @@ def require_endpoint_health(endpoints: EndpointMap) -> list[str]:
     return errors
 
 
+def all_packet_totals_measured(endpoints: EndpointMap) -> bool:
+    """Tell whether every endpoint reported audio and video packet totals."""
+    return all({"audio", "video"} <= metrics["packetTotals"].keys() for metrics in endpoints.values())
+
+
+def all_decode_measured(endpoints: EndpointMap, key: str) -> bool:
+    """Tell whether every endpoint reported the named decode statistics."""
+    return all(metrics[key] is not None for metrics in endpoints.values())
+
+
 def min_packet_percent(endpoints: EndpointMap, prefix: str) -> float:
     """Return the worst packet-receipt percentage for endpoints with a label prefix."""
     return min(
@@ -346,9 +356,15 @@ def comparison_values(
     display_fps_delta = direct_min_display_fps - managed_min_display_fps
     return {
         "comparisons": {
-            "managedPacketReceiptNoWorseThanDirect": (managed_min_packet_percent >= direct_min_packet_percent),
-            "managedAudioDecodeNoWorseThanDirect": managed_audio_losses <= direct_audio_losses,
-            "managedVideoDecodeNoWorseThanDirect": managed_video_losses <= direct_video_losses,
+            "managedPacketReceiptNoWorseThanDirect": (
+                all_packet_totals_measured(endpoints) and managed_min_packet_percent >= direct_min_packet_percent
+            ),
+            "managedAudioDecodeNoWorseThanDirect": (
+                all_decode_measured(endpoints, "audioDecode") and managed_audio_losses <= direct_audio_losses
+            ),
+            "managedVideoDecodeNoWorseThanDirect": (
+                all_decode_measured(endpoints, "videoDecode") and managed_video_losses <= direct_video_losses
+            ),
             "mediaFormatsMatch": len(audio_formats) == 1 and len(video_formats) == 1,
             "managedConnectionSetupWithinDelta": (
                 connection_delta_ms is not None and connection_delta_ms <= args.max_managed_connection_delta_ms

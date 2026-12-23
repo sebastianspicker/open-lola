@@ -79,14 +79,37 @@ struct LoLaPacketCaptureParser {
         let endian = try pcapngEndian()
         var packets: [LoLaCapturedPacket] = []
         var offset = 0
+        var linkTypes: [UInt32] = []
+        var skipped: [UInt32] = []
         while offset < data.count {
             let block = try pcapngBlock(at: offset, endian: endian, packetCount: packets.count)
+            if block.type == 0x0a0d_0d0a {
+                linkTypes = []
+            } else if block.type == 0x0000_0001 {
+                linkTypes.append(try linkType(block, endian: endian, packetCount: packets.count))
+            } else if block.type == 0x0000_0006, block.length >= 32 {
+                let interface = Int(readUInt32(data, offset: block.offset + 8, endian: endian))
+                guard interface < linkTypes.count else {
+                    throw LoLaCompatibilityCaptureDecodeError.malformedPcapngBlock(packets.count)
+                }
+                guard linkTypes[interface] == 1 else {
+                    skipped.append(linkTypes[interface])
+                    offset += block.length
+                    continue
+                }
+            }
             if let packet = try pcapngEnhancedPacket(block, endian: endian, packetCount: packets.count) {
                 packets.append(packet)
             }
             offset += block.length
         }
-        return LoLaPacketCaptureParseResult(format: .pcapng, packets: packets)
+        // A recording of several interfaces is read as far as it can be; one without any Ethernet packet cannot.
+        if packets.isEmpty, let linkType = skipped.first ?? linkTypes.first(where: { $0 != 1 }) {
+            throw LoLaCompatibilityCaptureDecodeError.unsupportedPcapngLinkType(
+                linkType, name: loLaCaptureLinkTypeName(linkType)
+            )
+        }
+        return LoLaPacketCaptureParseResult(format: .pcapng, packets: packets, skippedPackets: skipped.count)
     }
 
     private func pcapngEndian() throws -> LoLaCaptureEndian {
@@ -119,6 +142,19 @@ struct LoLaPacketCaptureParser {
         return block
     }
 
+    private func linkType(
+        _ block: LoLaPcapngBlock,
+        endian: LoLaCaptureEndian,
+        packetCount: Int
+    ) throws -> UInt32 {
+        guard block.length >= 20 else {
+            throw LoLaCompatibilityCaptureDecodeError.malformedPcapngBlock(packetCount)
+        }
+        // The link type is the first 16-bit field of the block body.
+        let word = readUInt32(data, offset: block.offset + 8, endian: endian)
+        return endian == .little ? word & 0xffff : word >> 16
+    }
+
     private func pcapngEnhancedPacket(
         _ block: LoLaPcapngBlock,
         endian: LoLaCaptureEndian,
@@ -148,6 +184,17 @@ struct LoLaPacketCaptureParser {
         guard capturedLength <= LoLaCompatibilityCaptureDecoder.maxPacketByteCount else {
             throw LoLaCompatibilityCaptureDecodeError.payloadTooLarge(capturedLength)
         }
+    }
+}
+
+private func loLaCaptureLinkTypeName(_ linkType: UInt32) -> String {
+    switch linkType {
+    case 0: "BSD loopback"
+    case 101, 228, 229: "raw IP"
+    case 105: "IEEE 802.11"
+    case 113, 276: "Linux cooked capture"
+    case 127: "IEEE 802.11 with radiotap header"
+    default: "unknown link type"
     }
 }
 

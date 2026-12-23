@@ -20,6 +20,8 @@ public struct MadiFullDuplexMetrics: Codable, Equatable, Sendable {
     public var underruns: Int
     public var overruns: Int
     public var lateDrops: Int
+    /// Times playout moved to a stream that had stayed too late or too far ahead; nil in older reports.
+    public var playoutReanchors: Int?
     public var recoveryEvents: Int
     public var txSenderFrameEnd: UInt64
     public var rxPlayoutFrameEnd: UInt64
@@ -46,6 +48,7 @@ public struct MadiFullDuplexMetrics: Codable, Equatable, Sendable {
         self.underruns = 0
         self.overruns = 0
         self.lateDrops = 0
+        self.playoutReanchors = 0
         self.recoveryEvents = 0
         self.txSenderFrameEnd = 0
         self.rxPlayoutFrameEnd = 0
@@ -201,6 +204,13 @@ public struct MadiFullDuplexSession: Sendable {
         metrics.malformedDatagrams = (metrics.malformedDatagrams ?? 0) + 1
     }
 
+    var hasBufferedRemoteBlocks: Bool { receiver.readyBlocks.count > 0 }
+
+    /// Whether the packet has the stream and format this session receives.
+    func acceptsRemoteFormat(_ packet: UdpPcmV2Packet) -> Bool {
+        (try? receiver.validate(packet)) != nil
+    }
+
     public mutating func receiveRemotePackets(
         _ packets: [UdpPcmV2Packet],
         receivedAtHostTimeNanoseconds: UInt64
@@ -217,7 +227,8 @@ public struct MadiFullDuplexSession: Sendable {
         try requireRunning()
         let result = receiver.renderCallback()
         if case .played(let block) = result {
-            metrics.rxPlayoutFrameEnd = block.startFrame + UInt64(block.frameCount)
+            let end = block.startFrame.addingReportingOverflow(UInt64(block.frameCount))
+            metrics.rxPlayoutFrameEnd = end.overflow ? UInt64.max : end.partialValue
             lastReceiverMixRevision = block.mixRevision
             lastReceiverOutputChannelCount = block.outputChannelCount
         }
@@ -242,6 +253,7 @@ public struct MadiFullDuplexSession: Sendable {
         metrics.underruns = receiver.metrics.underruns
         metrics.overruns = receiver.metrics.overruns
         metrics.lateDrops = receiver.metrics.latePackets
+        metrics.playoutReanchors = receiver.metrics.playoutReanchors
         metrics.recoveryEvents = receiver.metrics.sameDeadlineRecoveries
         metrics.rxBuffer = receiver.metrics.rxBuffer
         metrics.hiddenPlayoutGrowthDetected = receiver.metrics.rxBuffer.hiddenGrowthDetected

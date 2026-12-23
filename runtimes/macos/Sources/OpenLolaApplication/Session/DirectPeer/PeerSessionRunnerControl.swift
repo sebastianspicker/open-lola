@@ -52,6 +52,13 @@ extension PeerSessionRunner {
     }
 
     mutating func receiveHello(_ message: SessionControlMessage) throws {
+        let peer = try validatedHelloPeer(message)
+        try applyControlTransition(message)
+        remoteHelloPeer = peer
+        state = .handshaking
+    }
+
+    func validatedHelloPeer(_ message: SessionControlMessage) throws -> PeerIdentity {
         guard let peer = message.peer,
               let supportedControlVersions = message.supportedControlVersions else {
             throw PeerSessionRunnerError.unsupportedControlMessage(message.type)
@@ -63,13 +70,17 @@ extension PeerSessionRunner {
                 SessionControlProtocol.currentVersion
             )
         }
-        try applyControlTransition(message)
-        remoteHelloPeer = peer
-        state = .handshaking
+        return peer
     }
 
     mutating func receiveCapabilities(_ message: SessionControlMessage) throws {
         try requireControlTransition(message)
+        let capabilities = try validatedPeerCapabilities(message)
+        try applyControlTransition(message)
+        remoteCapabilities = capabilities
+    }
+
+    func validatedPeerCapabilities(_ message: SessionControlMessage) throws -> CapabilitySet {
         guard let capabilities = message.capabilities else {
             throw PeerSessionRunnerError.unsupportedControlMessage(message.type)
         }
@@ -78,8 +89,7 @@ extension PeerSessionRunner {
         guard capabilities.peer == remoteHelloPeer else {
             throw PeerSessionRunnerError.unsupportedControlMessage(message.type)
         }
-        try applyControlTransition(message)
-        remoteCapabilities = capabilities
+        return capabilities
     }
 
     mutating func receiveSessionAccept(_ message: SessionControlMessage) throws {
@@ -162,6 +172,7 @@ extension PeerSessionRunner {
         }
         try applyControlTransition(message)
         if error.fatal {
+            peerReportedError = error
             peerMediaStarted = false
             closeMediaTransportsForStopBoundary()
         }
@@ -333,7 +344,7 @@ extension PeerSessionRunner {
         remoteHelloPeer = nil
         remoteCapabilities = nil
         remoteAudioMetadata = nil
-        audioRouter = nil
+        audioReceiveReady = false
         peerMediaStarted = false
         lastSentProposal = nil
         controlStateMachine = SessionStateMachine()
@@ -346,12 +357,12 @@ extension PeerSessionRunner {
         metrics.mediaStopBoundaries = mediaStopBoundaries
     }
 
-    mutating func resetMediaReceiveContinuity() throws {
+    mutating func resetMediaReceiveContinuity(drainLimit: Int = 256) throws {
         let maxByteCount = peerSessionMediaReceiveByteBudget(acceptedConfiguration: acceptedConfiguration)
-        try audioTransport?.resetReceiveContinuity(maxByteCount: maxByteCount, drainLimit: 256)
-        try videoTransport?.resetReceiveContinuity(maxByteCount: maxByteCount, drainLimit: 256)
-        try metricsTransport?.resetReceiveContinuity(maxByteCount: maxByteCount, drainLimit: 256)
-        audioRouter = nil
+        try audioTransport?.resetReceiveContinuity(maxByteCount: maxByteCount, drainLimit: drainLimit)
+        try videoTransport?.resetReceiveContinuity(maxByteCount: maxByteCount, drainLimit: drainLimit)
+        try metricsTransport?.resetReceiveContinuity(maxByteCount: maxByteCount, drainLimit: drainLimit)
+        audioReceiveReady = false
     }
 
     mutating func recordSent(_ messages: [SessionControlMessage]) {

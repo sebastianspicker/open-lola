@@ -61,6 +61,7 @@ private func handleMilestoneLoLaRawUdpCommand(_ arguments: [String]) throws -> B
 
 private func runLoLaPacketFixtureCommand(_ args: [String]) throws {
     let configuration = try LoLaPacketFixtureRunConfiguration.parse(Array(args.dropFirst()))
+    printNotices(LoLaPacketFixtureRunConfiguration.ignoredOptionNotices(Array(args.dropFirst())))
     let report = try LoLaCompatibilityPacketFixtureRunner.run(configuration: configuration)
     try writeValidatedReport(report, to: configuration.outputPath)
     print("LoLa packet fixture report written: \(configuration.outputPath)")
@@ -91,6 +92,7 @@ private func runLoLaMediaReportCommand(outputPath: String) throws {
 
 private func runLoLaRawLinkTransmitCommand(_ args: [String]) throws {
     let configuration = try LoLaRawLinkTransmitRunConfiguration.parse(Array(args.dropFirst()))
+    printNotices(LoLaRawLinkTransmitRunConfiguration.ignoredOptionNotices(Array(args.dropFirst())))
     let report = try LoLaRawLinkTransmitRunner.run(configuration: configuration)
     try writeValidatedReport(report, to: configuration.outputPath)
     print("LoLa raw-link TX report written: \(configuration.outputPath)")
@@ -102,6 +104,7 @@ private func runLoLaRawLinkTransmitCommand(_ args: [String]) throws {
 
 private func runLoLaRawLinkReceiveCommand(_ args: [String]) throws {
     let configuration = try LoLaRawLinkReceiveRunConfiguration.parse(Array(args.dropFirst()))
+    printNotices(LoLaRawLinkReceiveRunConfiguration.ignoredOptionNotices(Array(args.dropFirst())))
     let report = try LoLaRawLinkReceiveRunner.run(configuration: configuration)
     try writeValidatedReport(report, to: configuration.outputPath)
     print("LoLa raw-link RX report written: \(configuration.outputPath)")
@@ -112,6 +115,7 @@ private func runLoLaRawLinkReceiveCommand(_ args: [String]) throws {
 
 private func runLoLaUdpMediaTransmitCommand(_ args: [String]) throws {
     let configuration = try LoLaUdpMediaTransmitRunConfiguration.parse(Array(args.dropFirst()))
+    printNotices(LoLaUdpMediaTransmitRunConfiguration.ignoredOptionNotices(Array(args.dropFirst())))
     let report = try LoLaUdpMediaTransmitRunner.run(configuration: configuration)
     try writeValidatedReport(report, to: configuration.outputPath)
     print("LoLa UDP media TX report written: \(configuration.outputPath)")
@@ -123,6 +127,7 @@ private func runLoLaUdpMediaTransmitCommand(_ args: [String]) throws {
 
 private func runLoLaUdpMediaReceiveCommand(_ args: [String]) throws {
     let configuration = try LoLaUdpMediaReceiveRunConfiguration.parse(Array(args.dropFirst()))
+    printNotices(LoLaUdpMediaReceiveRunConfiguration.ignoredOptionNotices(Array(args.dropFirst())))
     let report = try LoLaUdpMediaReceiveRunner.run(configuration: configuration)
     try writeValidatedReport(report, to: configuration.outputPath)
     print("LoLa UDP media RX report written: \(configuration.outputPath)")
@@ -130,4 +135,10 @@ private func runLoLaUdpMediaReceiveCommand(_ args: [String]) throws {
     print("frames: \(report.frames.count)")
     print("real-link-transmitted: \(report.realLinkTransmitted)")
     printVerdict(report.verdict)
+}
+
+private func printNotices(_ notices: [String]) {
+    for notice in notices {
+        FileHandle.standardError.write(Data((notice + "\n").utf8))
+    }
 }

@@ -3,8 +3,7 @@ import OpenLolaSessionDomain
 import OpenLolaEvidenceModels
 import OpenLolaTransport
 import OpenLolaMediaPlatform
-// Parses bounded recording arguments and writes audio, video, and metadata artifacts through one path that reports every output result.
-import CryptoKit
+// Parses bounded recording arguments for the recording-session command and rejects unusable combinations.
 import Foundation
 
 enum RecordingSessionRunArgument {
@@ -193,110 +192,4 @@ func optionalRecordingChannelMap(
         )
     }
     return parsed
-}
-
-struct RecordingSessionArtifactPayload: Sendable {
-    var kind: RecordingArtifactKind
-    var relativePath: String
-    var data: Data
-}
-
-struct RecordingSessionArtifactWriteResult: Sendable {
-    var manifest: RecordingArtifactManifest
-    var writerPressure: RecordingWriterPressureMetrics
-}
-
-/// Top-level names the recording writer creates; a folder holding anything else is not ours to replace.
-let recordingOutputTopLevelNames: Set<String> = ["manifest.json", "audio", "logs", "reports", "video", ".DS_Store"]
-
-private struct RecordingOutputManifestSchema: Decodable {
-    let schema: String
-}
-
-/// An existing output folder may be replaced only when it is empty, or holds this writer's manifest and
-/// nothing but the files and folders the writer creates.
-func requireReplaceableRecordingOutput(at outputURL: URL) throws {
-    let fileManager = FileManager.default
-    var isDirectory: ObjCBool = false
-    guard fileManager.fileExists(atPath: outputURL.path, isDirectory: &isDirectory) else {
-        return
-    }
-    let attributes = try fileManager.attributesOfItem(atPath: outputURL.path)
-    guard isDirectory.boolValue, attributes[.type] as? FileAttributeType == .typeDirectory else {
-        throw RecordingSessionRunConfigurationError.unsafeOutputDirectory(outputURL.path)
-    }
-    let contents = try fileManager.contentsOfDirectory(atPath: outputURL.path)
-    if contents.isEmpty {
-        return
-    }
-    let manifestPath = outputURL.appendingPathComponent("manifest.json").path
-    guard Set(contents).isSubset(of: recordingOutputTopLevelNames),
-          let manifest = try? BoundedFileReader.data(atPath: manifestPath, maxBytes: 64 * 1024),
-          (try? JSONDecoder().decode(RecordingOutputManifestSchema.self, from: manifest))?.schema
-            == "open-lola-recording-session-artifacts" else {
-        throw RecordingSessionRunConfigurationError.unsafeOutputDirectory(outputURL.path)
-    }
-}
-
-func writeRecordingSessionArtifacts(
-    outputDirectory: String,
-    artifacts: [RecordingSessionArtifactPayload]
-) throws -> RecordingSessionArtifactWriteResult {
-    let outputURL = URL(fileURLWithPath: outputDirectory, isDirectory: true)
-    let parentURL = outputURL.deletingLastPathComponent()
-    try requireReplaceableRecordingOutput(at: outputURL)
-    let stagingURL = parentURL.appendingPathComponent(
-        ".\(outputURL.lastPathComponent).staging-\(UUID().uuidString)",
-        isDirectory: true
-    )
-    try FileManager.default.createDirectory(at: stagingURL, withIntermediateDirectories: true)
-    var committed = false
-    defer {
-        if !committed {
-            try? FileManager.default.removeItem(at: stagingURL)
-        }
-    }
-
-    let entries = try artifacts.map { artifact in
-        let artifactURL = stagingURL.appendingPathComponent(artifact.relativePath)
-        let parent = artifactURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-        try artifact.data.write(to: artifactURL)
-        return RecordingArtifactEntry(
-            kind: artifact.kind,
-            relativePath: artifact.relativePath,
-            byteCount: artifact.data.count,
-            checksum: recordingSessionChecksum(artifact.data)
-        )
-    }
-    if FileManager.default.fileExists(atPath: outputURL.path) {
-        // The old folder goes away only after the new one is in place.
-        _ = try FileManager.default.replaceItemAt(outputURL, withItemAt: stagingURL)
-    } else {
-        try FileManager.default.moveItem(at: stagingURL, to: outputURL)
-    }
-    committed = true
-
-    return RecordingSessionArtifactWriteResult(
-        manifest: RecordingArtifactManifest(
-            rootDirectory: outputDirectory,
-            includesConfigurationMetadata: true,
-            includesVerdictMetadata: true,
-            entries: entries
-        ),
-        // Files are written one after another once capture ends, so nothing queues, drops or stalls.
-        writerPressure: RecordingWriterPressureMetrics(
-            simulatedSlowWriter: false,
-            producedChunkCount: entries.count,
-            writtenChunkCount: entries.count,
-            droppedChunkCount: 0,
-            gapMarkerCount: 0,
-            maxQueuedChunks: 0,
-            writerStallCount: 0
-        )
-    )
-}
-
-func recordingSessionChecksum(_ data: Data) -> String {
-    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }

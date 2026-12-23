@@ -20,6 +20,11 @@ public enum SessionControlMessageType: String, Codable, Equatable, Sendable {
 public struct SessionRejection: Codable, Equatable, Sendable {
     public var reason: String
     public var recoverable: Bool
+
+    public init(reason: String, recoverable: Bool) {
+        self.reason = reason
+        self.recoverable = recoverable
+    }
 }
 
 /// Targets a negotiated session and supplies the host time for a media start or pause.
@@ -102,6 +107,13 @@ public struct SessionErrorMessage: Codable, Equatable, Sendable {
     public var code: String
     public var message: String
     public var fatal: Bool
+
+    public init(sessionID: String?, code: String, message: String, fatal: Bool) {
+        self.sessionID = sessionID
+        self.code = code
+        self.message = message
+        self.fatal = fatal
+    }
 }
 
 /// Requests session termination with an optional session identifier and human-readable reason.
@@ -205,6 +217,10 @@ public struct SessionControlMessage: PrettyJSONCodable, Equatable, Sendable {
         SessionControlMessage(type: .sessionAccept, handshake: .init(configuration: configuration))
     }
 
+    public static func sessionReject(_ rejection: SessionRejection) -> SessionControlMessage {
+        SessionControlMessage(type: .sessionReject, handshake: .init(rejection: rejection))
+    }
+
     public static func audioMetadata(_ snapshot: RmeMatrixMetadataSnapshot) -> SessionControlMessage {
         SessionControlMessage(type: .audioMetadata, media: .init(audioMetadata: snapshot))
     }
@@ -221,6 +237,10 @@ public struct SessionControlMessage: PrettyJSONCodable, Equatable, Sendable {
         SessionControlMessage(type: .metrics, media: .init(metrics: metrics))
     }
 
+    public static func error(_ error: SessionErrorMessage) -> SessionControlMessage {
+        SessionControlMessage(type: .error, media: .init(error: error))
+    }
+
     public static func shutdown(_ shutdown: SessionShutdown) -> SessionControlMessage {
         SessionControlMessage(type: .shutdown, media: .init(shutdown: shutdown))
     }
@@ -230,7 +250,8 @@ public struct SessionControlMessage: PrettyJSONCodable, Equatable, Sendable {
 public enum SessionControlCodec {
     public static func encode(_ message: SessionControlMessage) throws -> Data {
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        // Compact: a message carries one object per channel and has to fit into one datagram.
+        encoder.outputFormatting = [.sortedKeys]
         return try encoder.encode(message)
     }
 

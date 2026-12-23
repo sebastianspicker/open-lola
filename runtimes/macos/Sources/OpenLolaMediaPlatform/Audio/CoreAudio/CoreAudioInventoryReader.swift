@@ -50,7 +50,8 @@ public struct CoreAudioInventoryReader: Sendable {
             &devices
         )
         try throwIfNeeded(status, "read Core Audio device list")
-        return devices
+        // A device removed between the two calls leaves unused entries at the end.
+        return Array(devices.prefix(Int(dataSize) / MemoryLayout<AudioObjectID>.size))
     }
 
     private func deviceInventory(for deviceID: AudioObjectID) -> CoreAudioDeviceInventory {

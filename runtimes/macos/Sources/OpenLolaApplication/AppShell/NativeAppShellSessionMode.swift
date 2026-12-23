@@ -62,7 +62,7 @@ public extension NativeAppShellSessionMode {
     var displayName: String {
         switch self {
         case .directMacPeer:
-            return "Mac-to-Mac"
+            return "Local rehearsal"
         case .windowsLoLa:
             return "Windows LoLa"
         case .jackTrip:
@@ -75,7 +75,7 @@ public extension NativeAppShellSessionMode {
     var appStatusLabel: String {
         switch self {
         case .directMacPeer:
-            return "IP/NAT preflight first"
+            return "Both peers on this Mac"
         case .windowsLoLa:
             return "Windows LoLa connector"
         case .jackTrip:
@@ -88,9 +88,9 @@ public extension NativeAppShellSessionMode {
     var appModeSummary: String {
         switch self {
         case .directMacPeer:
-            return "Default Mac-to-Mac flow: IP/NAT preflight first, direct P2P media after validated routing."
+            return "Local rehearsal: both peers run on this Mac."
         case .windowsLoLa:
-            return "Windows LoLa connector flow. It remains separate from the default Mac-to-Mac path."
+            return "Windows LoLa connector flow. It remains separate from the direct-peer path."
         case .jackTrip:
             return "JackTrip native connector flow. The app launches the Open LoLa "
                 + "external connector runner and validates its session report."
@@ -207,20 +207,17 @@ public struct NativeAppShellWindowsLoLaPeerFields: Codable, Equatable, Sendable 
         public let sampleRateHertz: Int
         public let framesPerPacket: Int
         public let channelCount: Int
-        public let compression: Int
         public let deviceMode: LoLaAudioDeviceMode
 
         public init(
             sampleRateHertz: Int,
             framesPerPacket: Int,
             channelCount: Int,
-            compression: Int,
             deviceMode: LoLaAudioDeviceMode = .generated
         ) {
             self.sampleRateHertz = sampleRateHertz
             self.framesPerPacket = framesPerPacket
             self.channelCount = channelCount
-            self.compression = compression
             self.deviceMode = deviceMode
         }
     }
@@ -257,7 +254,10 @@ public struct NativeAppShellWindowsLoLaPeerFields: Codable, Equatable, Sendable 
     public var sampleRateHertz: Int
     public var framesPerPacket: Int
     public var channelCount: Int
-    public var compression: Int
+    /// LoLa's COMP value follows from the payload: MJPEG is compressed, the raw payloads are not.
+    public var compression: Int {
+        payloadMode == .avFoundationMjpeg ? 1 : 0
+    }
     public var bayer: Int
     /// Optional preserves decoding of operator snapshots written before live Core Audio selection existed.
     public var audioDeviceMode: LoLaAudioDeviceMode?
@@ -282,13 +282,13 @@ public struct NativeAppShellWindowsLoLaPeerFields: Codable, Equatable, Sendable 
         sampleRateHertz = audio.sampleRateHertz
         framesPerPacket = audio.framesPerPacket
         channelCount = audio.channelCount
-        compression = audio.compression
         bayer = run.bayer
         audioDeviceMode = audio.deviceMode
     }
 
+    /// LoLa control is UDP, also for an operator snapshot that still names TCP.
     public var resolvedControlTransport: ExternalConnectorControlTransport {
-        controlTransport ?? .udp
+        .udp
     }
 
     public var resolvedAudioDeviceMode: LoLaAudioDeviceMode {
@@ -299,7 +299,7 @@ public struct NativeAppShellWindowsLoLaPeerFields: Codable, Equatable, Sendable 
         connection: .init(executablePath: ".build/debug/open-lola", localHost: "0.0.0.0", windowsHost: "192.0.2.30", role: .txRx),
         ports: .init(control: 7_000, audio: 19_788, video: 19_798),
         video: .init(mediaMode: .audioVideo, payloadMode: .generated, width: 640, height: 480, frameRate: 25, bitsPerPixel: 8),
-        audio: .init(sampleRateHertz: 44_100, framesPerPacket: 64, channelCount: 2, compression: 0),
+        audio: .init(sampleRateHertz: 44_100, framesPerPacket: 64, channelCount: 2),
         run: .init(
             durationSeconds: 20,
             outputPath: NativeAppShellExecutionPaths.defaultConnectorOutputPath(fileName: "windows-lola-session.json"),
@@ -329,9 +329,6 @@ public struct NativeAppShellWindowsLoLaPeerFields: Codable, Equatable, Sendable 
         try requirePositiveWindowsLoLaCommandValue(videoHeight, "videoHeight")
         try requirePositiveWindowsLoLaCommandValue(videoFrameRate, "videoFrameRate")
         try requirePositiveWindowsLoLaCommandValue(videoBitsPerPixel, "videoBitsPerPixel")
-        guard (0...1).contains(compression) else {
-            throw NativeAppShellSurfaceValidationError.invalidCommandField("compression")
-        }
         try requireNonNegativeWindowsLoLaCommandValue(bayer, "bayer")
         if resolvedAudioDeviceMode == .coreAudio && !mediaMode.hasAudio {
             throw NativeAppShellSurfaceValidationError.invalidCommandField("audioDeviceMode")
@@ -341,13 +338,11 @@ public struct NativeAppShellWindowsLoLaPeerFields: Codable, Equatable, Sendable 
         }
         switch payloadMode {
         case .generated, .avFoundationRaw8:
-            guard compression == 0, videoBitsPerPixel.isMultiple(of: 8) else {
+            guard videoBitsPerPixel.isMultiple(of: 8) else {
                 throw NativeAppShellSurfaceValidationError.invalidCommandField("payloadMode")
             }
         case .avFoundationMjpeg:
-            guard compression == 1 else {
-                throw NativeAppShellSurfaceValidationError.invalidCommandField("payloadMode")
-            }
+            break
         case .avFoundationJpegXS:
             throw NativeAppShellSurfaceValidationError.invalidCommandField("payloadMode")
         }

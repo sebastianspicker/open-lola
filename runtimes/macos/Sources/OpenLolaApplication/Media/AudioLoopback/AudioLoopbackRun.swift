@@ -4,10 +4,10 @@ import OpenLolaEvidenceModels
 import OpenLolaTransport
 import OpenLolaMediaPlatform
 // Executes an audio loopback run with device-state capture, bounded cleanup, and a report that exposes every restoration failure.
-import COpenLolaAtomics
 import CoreAudio
 import Darwin
 import Foundation
+import os
 
 /// Executes a bounded audio loopback kind run and returns accountable CoreAudio loopback routing evidence.
 public enum AudioLoopbackRunnerKind: String, Codable, Equatable, Sendable {
@@ -24,73 +24,46 @@ public enum AudioLoopbackRunState: String, Codable, Equatable, Sendable {
 struct AudioLoopbackSavedDeviceSettings {
     let sampleRate: Double?
     let frames: UInt32?
-
-    init(deviceID: AudioObjectID) {
-        self.sampleRate = doubleProperty(
-            deviceID,
-            kAudioDevicePropertyNominalSampleRate,
-            kAudioObjectPropertyScopeGlobal
-        )
-        self.frames = uint32Property(
-            deviceID,
-            kAudioDevicePropertyBufferFrameSize,
-            kAudioObjectPropertyScopeGlobal
-        )
-    }
 }
 
-/// Reports `coreAudioStatus`, `deviceNotRunnable`, and `callbackIntervalBufferAllocationFailed` failures that stop invalid CoreAudio loopback routing work before it reaches a live path.
+/// Reports device, format, channel and allocation failures that stop a loopback run before or while it uses the device.
 public enum AudioLoopbackRunError: Error, Equatable, Sendable {
     case coreAudioStatus(OSStatus, String)
     case deviceNotRunnable
     case callbackIntervalBufferAllocationFailed(Int)
+    case unsupportedSampleFormat(String)
+    case deviceFormatUnsupported(String)
+    case channelNotOnDevice(String)
+}
+
+/// A HAL that could not destroy the IOProc may still call it, so its state is released only on success and is
+/// otherwise kept for the life of the process.
+func releaseAudioIOProcState<State: AnyObject>(_ retained: Unmanaged<State>, destroyStatus: OSStatus) {
+    guard destroyStatus == noErr else {
+        os_log(
+            .error,
+            "AudioDeviceDestroyIOProcID failed with status %{public}d; its callback storage is kept",
+            destroyStatus
+        )
+        return
+    }
+    retained.release()
 }
 
 /// Executes a bounded Core Audio loopback run and returns accountable routing evidence.
 public struct CoreAudioLoopbackRunner: Sendable {
-    private let destroyIOProc: @Sendable (AudioObjectID, AudioDeviceIOProcID) -> OSStatus
-    private let restoreDoubleProperty: @Sendable (
-        AudioObjectID,
-        AudioObjectPropertySelector,
-        AudioObjectPropertyScope,
-        Double
-    ) throws -> Void
-    private let restoreUInt32Property: @Sendable (
-        AudioObjectID,
-        AudioObjectPropertySelector,
-        AudioObjectPropertyScope,
-        UInt32
-    ) throws -> Void
+    private let hardware: AudioLoopbackHardware
 
     public init() {
-        self.init(
-            destroyIOProc: AudioDeviceDestroyIOProcID,
-            restoreDoubleProperty: setDoubleProperty,
-            restoreUInt32Property: setUInt32Property
-        )
+        self.init(hardware: .live)
     }
 
-    init(
-        destroyIOProc: @escaping @Sendable (AudioObjectID, AudioDeviceIOProcID) -> OSStatus,
-        restoreDoubleProperty: @escaping @Sendable (
-            AudioObjectID,
-            AudioObjectPropertySelector,
-            AudioObjectPropertyScope,
-            Double
-        ) throws -> Void,
-        restoreUInt32Property: @escaping @Sendable (
-            AudioObjectID,
-            AudioObjectPropertySelector,
-            AudioObjectPropertyScope,
-            UInt32
-        ) throws -> Void
-    ) {
-        self.destroyIOProc = destroyIOProc
-        self.restoreDoubleProperty = restoreDoubleProperty
-        self.restoreUInt32Property = restoreUInt32Property
+    init(hardware: AudioLoopbackHardware) {
+        self.hardware = hardware
     }
 
     public func run(configuration: AudioLoopbackRunConfiguration) throws -> AudioLoopbackRunReport {
+        try requireLiveConfiguration(configuration)
         let inventory = try CoreAudioInventoryReader().capture()
         let preflight = AudioLoopbackPreflight.evaluate(
             configuration: configuration,
@@ -114,6 +87,11 @@ public struct CoreAudioLoopbackRunner: Sendable {
             deviceID: AudioObjectID(deviceID),
             configuration: configuration
         )
+        var notes = "Single Core Audio IOProc run completed. This is not an M03 PASS report until "
+            + "analog loopback full 16/32/64/128 matrix are measured."
+        if result.callback.underruns > 0 {
+            notes += " \(result.callback.underruns) callbacks could not copy the audio and played silence."
+        }
         return makeRunReport(
             configuration: configuration,
             inventory: inventory,
@@ -121,82 +99,135 @@ public struct CoreAudioLoopbackRunner: Sendable {
                 preflight: preflight,
                 state: .completed,
                 ioProcResult: result,
-                notes: audioLoopbackCompletionNotes(
- base: "Single Core Audio IOProc run completed. This is not an M03 PASS report until "
-     + "analog loopback full 16/32/64/128 matrix are measured.",
-                    cleanup: result.cleanup
-                )
+                notes: audioLoopbackCompletionNotes(base: notes, cleanup: result.cleanup)
             )
         )
     }
 
-    private func runIOProc(
+    /// What can be judged without a device, before anything about one is changed.
+    private func requireLiveConfiguration(_ configuration: AudioLoopbackRunConfiguration) throws {
+        guard configuration.sampleFormat == .float32LittleEndian else {
+            throw AudioLoopbackRunError.unsupportedSampleFormat(
+                "int16 cannot be used for a live loopback run, because Core Audio delivers float32: "
+                    + "use --sample-format float32"
+            )
+        }
+        try configuration.requireUniqueChannelMaps()
+    }
+
+    func runIOProc(
         deviceID: AudioObjectID,
         configuration: AudioLoopbackRunConfiguration
     ) throws -> AudioLoopbackIOProcResult {
-        let savedSettings = AudioLoopbackSavedDeviceSettings(deviceID: deviceID)
+        let savedSettings = try requireSavedSettings(deviceID: deviceID)
+        let state = try AudioLoopbackIOProcState(configuration: configuration)
         var ioProcID: AudioDeviceIOProcID?
+        var retainedState: Unmanaged<AudioLoopbackIOProcState>?
         var cleanupPerformed = false
         defer {
             if !cleanupPerformed {
                 _ = cleanupIOProc(
                     deviceID: deviceID,
                     ioProcID: ioProcID,
-                    savedSettings: savedSettings
+                    savedSettings: savedSettings,
+                    retainedState: retainedState
                 )
             }
         }
 
-        try applyLoopbackDeviceSettings(deviceID: deviceID, configuration: configuration)
-        let state = try AudioLoopbackIOProcState(configuration: configuration)
-        ioProcID = try createLoopbackIOProc(deviceID: deviceID, state: state)
+        let deviceMode = try prepareDevice(deviceID: deviceID, configuration: configuration, state: state)
+        (ioProcID, retainedState) = try createLoopbackIOProc(deviceID: deviceID, state: state)
         try runLoopbackIOProc(deviceID: deviceID, ioProcID: ioProcID, durationSeconds: configuration.durationSeconds)
         state.markStopped()
         let cleanup = cleanupIOProc(
             deviceID: deviceID,
             ioProcID: ioProcID,
-            savedSettings: savedSettings
+            savedSettings: savedSettings,
+            retainedState: retainedState
         )
         cleanupPerformed = true
 
-        return makeIOProcResult(state: state, cleanup: cleanup)
+        return AudioLoopbackIOProcResult(
+            callback: state.callbackMetrics(),
+            handoff: state.handoffMetrics(),
+            cleanup: cleanup,
+            deviceMode: deviceMode
+        )
     }
 
-    private func applyLoopbackDeviceSettings(
+    /// Without the original values the device could not be restored, so refuse before any set call.
+    private func requireSavedSettings(deviceID: AudioObjectID) throws -> AudioLoopbackSavedDeviceSettings {
+        let saved = AudioLoopbackSavedDeviceSettings(
+            sampleRate: hardware.mode.double(
+                deviceID, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal
+            ),
+            frames: hardware.mode.uint32(
+                deviceID, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal
+            )
+        )
+        guard saved.sampleRate != nil, saved.frames != nil else {
+            throw AudioLoopbackRunError.coreAudioStatus(
+                kAudioHardwareUnspecifiedError, "read original device sample rate and buffer size"
+            )
+        }
+        return saved
+    }
+
+    /// Sets rate and buffer size, then reads what the device delivers in that mode and plans the copy for it.
+    private func prepareDevice(
         deviceID: AudioObjectID,
-        configuration: AudioLoopbackRunConfiguration
+        configuration: AudioLoopbackRunConfiguration,
+        state: AudioLoopbackIOProcState
+    ) throws -> AudioLoopbackDeviceMode {
+        let actual = try configureCoreAudioDevice(
+            deviceID,
+            sampleRateHertz: configuration.sampleRateHertz,
+            framesPerBuffer: configuration.framesPerBuffer,
+            access: hardware.mode
+        )
+        try requireFloat32Stream(deviceID: deviceID, scope: kAudioDevicePropertyScopeInput, direction: "input")
+        try requireFloat32Stream(deviceID: deviceID, scope: kAudioDevicePropertyScopeOutput, direction: "output")
+        let inputChannels = hardware.channelsPerBuffer(deviceID, kAudioDevicePropertyScopeInput)
+        let outputChannels = hardware.channelsPerBuffer(deviceID, kAudioDevicePropertyScopeOutput)
+        try state.prepare(inputChannelsPerBuffer: inputChannels, outputChannelsPerBuffer: outputChannels)
+        return AudioLoopbackDeviceMode(
+            sampleRateHertz: actual.sampleRateHertz,
+            framesPerBuffer: Int(actual.framesPerBuffer),
+            sampleFormat: .float32LittleEndian,
+            inputChannelsPerBuffer: inputChannels,
+            outputChannelsPerBuffer: outputChannels
+        )
+    }
+
+    private func requireFloat32Stream(
+        deviceID: AudioObjectID,
+        scope: AudioObjectPropertyScope,
+        direction: String
     ) throws {
-        try setDoubleProperty(
-            deviceID,
-            kAudioDevicePropertyNominalSampleRate,
-            kAudioObjectPropertyScopeGlobal,
-            Double(configuration.sampleRateHertz)
-        )
-        try setUInt32Property(
-            deviceID,
-            kAudioDevicePropertyBufferFrameSize,
-            kAudioObjectPropertyScopeGlobal,
-            UInt32(configuration.framesPerBuffer)
-        )
+        let (status, format) = hardware.streamFormat(deviceID, scope)
+        guard status == noErr else {
+            throw AudioLoopbackRunError.coreAudioStatus(status, "read \(direction) stream format")
+        }
+        guard recordingInputFormatIsFloat32(format) else {
+            throw AudioLoopbackRunError.deviceFormatUnsupported(
+                "\(direction) stream is \(format.mBitsPerChannel)-bit, format flags \(format.mFormatFlags); "
+                    + "a loopback run needs 32-bit float linear PCM"
+            )
+        }
     }
 
     private func createLoopbackIOProc(
         deviceID: AudioObjectID,
         state: AudioLoopbackIOProcState
-    ) throws -> AudioDeviceIOProcID {
-        let clientData = Unmanaged.passUnretained(state).toOpaque()
-        var ioProcID: AudioDeviceIOProcID?
-        let status = AudioDeviceCreateIOProcID(
-            deviceID,
-            audioLoopbackIOProc,
-            clientData,
-            &ioProcID
-        )
-        try throwLoopbackIfNeeded(status, "create AudioDeviceIOProcID")
-        guard let ioProcID else {
+    ) throws -> (AudioDeviceIOProcID, Unmanaged<AudioLoopbackIOProcState>) {
+        let retainedState = Unmanaged.passRetained(state)
+        let (status, ioProcID) = hardware.createIOProc(deviceID, retainedState.toOpaque())
+        guard status == noErr, let ioProcID else {
+            retainedState.release()
+            try throwLoopbackIfNeeded(status, "create AudioDeviceIOProcID")
             throw AudioLoopbackRunError.deviceNotRunnable
         }
-        return ioProcID
+        return (ioProcID, retainedState)
     }
 
     private func runLoopbackIOProc(
@@ -207,44 +238,33 @@ public struct CoreAudioLoopbackRunner: Sendable {
         guard let ioProcID else {
             throw AudioLoopbackRunError.deviceNotRunnable
         }
-        var status = AudioDeviceStart(deviceID, ioProcID)
-        try throwLoopbackIfNeeded(status, "start AudioDeviceIOProc")
-        _ = DispatchSemaphore(value: 0).wait(
-            timeout: .now() + .seconds(durationSeconds)
-        )
-        status = AudioDeviceStop(deviceID, ioProcID)
-        try throwLoopbackIfNeeded(status, "stop AudioDeviceIOProc")
-    }
-
-    private func makeIOProcResult(
-        state: AudioLoopbackIOProcState,
-        cleanup: AudioLoopbackRunCleanupResult
-    ) -> AudioLoopbackIOProcResult {
-        AudioLoopbackIOProcResult(
-            callback: state.callbackMetrics(),
-            handoff: state.handoffMetrics(),
-            cleanup: cleanup
-        )
+        try throwLoopbackIfNeeded(hardware.startIOProc(deviceID, ioProcID), "start AudioDeviceIOProc")
+        hardware.wait(durationSeconds)
+        try throwLoopbackIfNeeded(hardware.stopIOProc(deviceID, ioProcID), "stop AudioDeviceIOProc")
     }
 
     func cleanupIOProc(
         deviceID: AudioObjectID,
         ioProcID: AudioDeviceIOProcID?,
-        savedSettings: AudioLoopbackSavedDeviceSettings
+        savedSettings: AudioLoopbackSavedDeviceSettings,
+        retainedState: Unmanaged<AudioLoopbackIOProcState>?
     ) -> AudioLoopbackRunCleanupResult {
         var failures: [AudioLoopbackRunCleanupFailure] = []
         if let ioProcID {
-            let destroyStatus = destroyIOProc(deviceID, ioProcID)
+            let destroyStatus = hardware.destroyIOProc(deviceID, ioProcID)
             if destroyStatus != noErr {
                 failures.append(.init(
                     operation: "destroy AudioDeviceIOProcID",
                     status: destroyStatus
                 ))
             }
+            if let retainedState {
+                releaseAudioIOProcState(retainedState, destroyStatus: destroyStatus)
+            }
         }
         if let originalSampleRate = savedSettings.sampleRate {
             do {
-                try restoreDoubleProperty(
+                try hardware.mode.setDouble(
                     deviceID,
                     kAudioDevicePropertyNominalSampleRate,
                     kAudioObjectPropertyScopeGlobal,
@@ -261,7 +281,7 @@ public struct CoreAudioLoopbackRunner: Sendable {
         }
         if let originalFrames = savedSettings.frames {
             do {
-                try restoreUInt32Property(
+                try hardware.mode.setUInt32(
                     deviceID,
                     kAudioDevicePropertyBufferFrameSize,
                     kAudioObjectPropertyScopeGlobal,

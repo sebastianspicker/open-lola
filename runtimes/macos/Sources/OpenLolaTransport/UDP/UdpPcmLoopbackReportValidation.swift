@@ -48,6 +48,7 @@ extension UdpPcmLoopbackReport {
         try requireLoopbackNonNegative(metrics.malformedEchoPackets, "metrics.malformedEchoPackets")
         try requireLoopbackNonNegative(metrics.wrongSizeEchoPackets, "metrics.wrongSizeEchoPackets")
         try requireLoopbackNonNegative(metrics.fatalReceiveErrors, "metrics.fatalReceiveErrors")
+        try requireLoopbackNonNegative(metrics.lateEchoPackets ?? 0, "metrics.lateEchoPackets")
     }
 
     private func validateSessionConsistency() throws {
@@ -68,7 +69,8 @@ extension UdpPcmLoopbackReport {
               metrics.rtt.p99Microseconds <= metrics.rtt.maxMicroseconds else {
             throw UdpPcmLoopbackValidationError.unorderedTiming
         }
-        let expectedLost = max(0, metrics.packetsSent - metrics.packetsEchoed)
+        let uniqueEchoes = max(0, metrics.packetsEchoed - metrics.duplicatePackets)
+        let expectedLost = max(0, metrics.packetsSent - uniqueEchoes)
         if metrics.lostPackets != expectedLost {
             throw UdpPcmLoopbackValidationError.packetAccountingMismatch(
                 expectedLost: expectedLost,
@@ -91,7 +93,8 @@ extension UdpPcmLoopbackReport {
     }
 
     private func validatePassPacketIntegrity() throws {
-        if metrics.duplicatePackets > 0 || metrics.outOfOrderPackets > 0 {
+        // A late echo may be a second copy that arrived after its probe left the window.
+        if metrics.duplicatePackets > 0 || metrics.outOfOrderPackets > 0 || (metrics.lateEchoPackets ?? 0) > 0 {
             throw UdpPcmLoopbackValidationError.passWithDuplicateOrOutOfOrderPackets
         }
         if metrics.malformedEchoPackets > 0

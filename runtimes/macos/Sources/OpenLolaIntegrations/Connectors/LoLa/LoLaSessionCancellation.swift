@@ -3,30 +3,48 @@ import OpenLolaSessionDomain
 import OpenLolaEvidenceModels
 import OpenLolaTransport
 import OpenLolaMediaPlatform
-// Shares a peer-initiated LoLa session end between the control retry responder and the media loop.
+// Shares the one signal that ends a connector session early: an operator stop or the peer's own end.
 import Foundation
 
 /// Longest a cancellable media receive waits on its sockets before it checks
 /// the cancellation flag again.
 let lolaSessionCancellationPollSeconds: TimeInterval = 0.05
 
-/// Set once by the control retry responder thread and read by the media loop
-/// thread; every access goes through `lock`.
-final class LoLaSessionCancellation: @unchecked Sendable {
+/// The reason of a session that SIGINT or SIGTERM ended.
+public let externalConnectorOperatorStopReason = "stopped by operator"
+
+/// Thrown out of a wait that an operator stop or the peer ended; the loop around it ends as it does at its deadline.
+struct ExternalConnectorSessionStopped: Error, CustomStringConvertible {
+    var description: String { externalConnectorOperatorStopReason }
+}
+
+/// Every wait, media loop and child process of a connector session polls one of these;
+/// every access goes through `lock`.
+public final class LoLaSessionCancellation: @unchecked Sendable {
+    private let parent: LoLaSessionCancellation?
     private let lock = NSLock()
     private var storedReason: String?
     private var storedPeerMessage: String?
 
-    var isCancelled: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return storedReason != nil
+    public init() {
+        parent = nil
     }
 
-    var reason: String? {
+    private init(parent: LoLaSessionCancellation) {
+        self.parent = parent
+    }
+
+    /// A cancellation for one session: it also ends when this one ends, and ending it leaves this one alone.
+    func makeChild() -> LoLaSessionCancellation {
+        LoLaSessionCancellation(parent: self)
+    }
+
+    public var isCancelled: Bool { reason != nil }
+
+    public var reason: String? {
         lock.lock()
         defer { lock.unlock() }
-        return storedReason
+        return storedReason ?? parent?.reason
     }
 
     /// The validated control message that ended the session, for the report.
@@ -37,13 +55,26 @@ final class LoLaSessionCancellation: @unchecked Sendable {
     }
 
     /// The first cancellation wins; later calls keep the original reason.
-    func cancel(reason: String, peerMessage: String? = nil) {
+    public func cancel(reason: String) {
+        cancel(reason: reason, peerMessage: nil)
+    }
+
+    func cancel(reason: String, peerMessage: String?) {
         lock.lock()
         defer { lock.unlock() }
-        guard storedReason == nil else { return }
+        guard storedReason == nil, parent?.isCancelled != true else { return }
         storedReason = reason
         storedPeerMessage = peerMessage
     }
+}
+
+/// `deadline` to wait for, cut into slices so that a stop ends the wait; nil once the session is stopped.
+func externalConnectorWaitSlice(
+    until deadline: DispatchTime,
+    cancellation: LoLaSessionCancellation?
+) -> DispatchTime? {
+    guard let cancellation else { return deadline }
+    return cancellation.isCancelled ? nil : loLaCancellationWaitDeadline(deadline)
 }
 
 /// Cancels the session when the pinned peer sends `/MESG_DISCONNECT` from its

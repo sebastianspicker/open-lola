@@ -8,7 +8,10 @@ import Foundation
 
 /// Labels whether a receive-buffer benchmark row came from synthetic, modeled, or measured evidence.
 public enum RxBufferBenchmarkEvidenceKind: String, Codable, Equatable, Sendable {
+    /// Older reports of the generated benchmark carry this; nothing writes it now.
     case localRuntime
+    /// Values come from a seeded model; no packet was sent or received.
+    case modelled
     case physicalReferenceRig
 }
 
@@ -31,6 +34,8 @@ public enum RxBufferBenchmarkValidationError: Error, Equatable, Sendable,
     case unorderedJitter(String)
     case oneWayExceedsRoundTrip(row: RxBufferProfile)
     case passWithoutPhysicalReferenceRig
+    case passRequiresMeasuredField(String)
+    case passContradiction(PassContradiction)
     case passWithNonPhysicalRow(RxBufferProfile)
 // swiftlint:disable:next identifier_name
 case passWithAdaptiveTargetChangeInsideCallback(RxBufferProfile)
@@ -92,7 +97,8 @@ public struct RxBufferBenchmarkRow: Codable, Equatable, Sendable {
         self.loss = measurements.loss
         self.faults = measurements.faults
         self.addedLatencyFrames = measurements.benchmark.addedLatencyFrames
-        self.addedLatencyPackets = measurements.benchmark.profile.latencyCostPackets
+        self.addedLatencyPackets = measurements.benchmark.addedLatencyFrames
+            / max(1, measurements.benchmark.profile.framesPerPacket)
         self.addedLatencyMicroseconds = measurements.benchmark.addedLatencyMicroseconds
         self.physicalEvidence = evidence.physicalEvidence
         self.fastestPassEligible = evidence.fastestPassEligible
@@ -242,7 +248,78 @@ public struct RxBufferBenchmarkReport: ReportValidatingArtifact, PrettyJSONCodab
                     row.profile
                 )
             }
+            try validateRxBenchmarkPassAddedLatency(row)
+            // Adaptive and stable rows buy latency to absorb faults; direct and small rows may have none.
+            if row.profile == .direct || row.profile == .small {
+                try validateRxBenchmarkPassFaults(row)
+                try validateRxBenchmarkPassLoss(row)
+            }
         }
+    }
+}
+
+private func validateRxBenchmarkPassAddedLatency(_ row: RxBufferBenchmarkRow) throws {
+    let frames = row.benchmark.addedLatencyFrames
+    let packets = frames / max(1, row.benchmark.profile.framesPerPacket)
+    let microseconds = row.benchmark.addedLatencyMicroseconds
+    // Hand-written reports round the microseconds.
+    let fields = [
+        ("addedLatencyFrames", "\(row.addedLatencyFrames)", "\(frames)", row.addedLatencyFrames == frames),
+        ("addedLatencyPackets", "\(row.addedLatencyPackets)", "\(packets)", row.addedLatencyPackets == packets),
+        (
+            "addedLatencyMicroseconds",
+            "\(row.addedLatencyMicroseconds)",
+            "\(microseconds)",
+            abs(row.addedLatencyMicroseconds - microseconds) <= 0.001
+        )
+    ]
+    for (name, found, expected, matches) in fields where !matches {
+        throw RxBufferBenchmarkValidationError.passContradiction(PassContradiction(
+            field: "rows[\(row.profile.rawValue)].\(name)",
+            found: found,
+            needed: "\(expected), as its benchmark says"
+        ))
+    }
+}
+
+private func validateRxBenchmarkPassFaults(_ row: RxBufferBenchmarkRow) throws {
+    let prefix = "rows[\(row.profile.rawValue)].faults"
+    guard let underruns = row.faults.underruns else {
+        throw RxBufferBenchmarkValidationError.passRequiresMeasuredField("\(prefix).underruns")
+    }
+    if let fault = PassContradiction.nonZero([
+        ("\(prefix).underruns", underruns),
+        ("\(prefix).missedDeadlines", row.faults.missedDeadlines),
+        ("\(prefix).overruns", row.faults.overruns),
+        ("\(prefix).droppedFrames", row.faults.droppedFrames),
+        ("rows[\(row.profile.rawValue)].loss.latePackets", row.loss.latePackets)
+    ]) {
+        throw RxBufferBenchmarkValidationError.passContradiction(fault)
+    }
+}
+
+/// A row may lose no more than its own impairment injected.
+private func validateRxBenchmarkPassLoss(_ row: RxBufferBenchmarkRow) throws {
+    let summary = row.benchmark.impairmentSummary
+    let injected = summary.map { $0.wholePacketLosses + $0.fragmentLosses } ?? 0
+    let sent = summary?.sentPackets ?? 0
+    let injectedPercent = sent > 0 ? Double(injected) / Double(sent) * 100 : 0
+    let prefix = "rows[\(row.profile.rawValue)].loss"
+    let fields = [
+        ("lostPackets", "\(row.loss.lostPackets)", "\(injected)", row.loss.lostPackets <= injected),
+        (
+            "lossPercent",
+            "\(row.loss.lossPercent)",
+            "\(injectedPercent)",
+            row.loss.lossPercent <= injectedPercent + 1e-9
+        )
+    ]
+    for (name, found, allowed, fits) in fields where !fits {
+        throw RxBufferBenchmarkValidationError.passContradiction(PassContradiction(
+            field: "\(prefix).\(name)",
+            found: found,
+            needed: "at most \(allowed), what the row's impairment injected"
+        ))
     }
 }
 
@@ -288,7 +365,7 @@ private func validateRxBenchmarkLoss(_ loss: LatencyBenchmarkLossMetrics, _ fiel
 
 private func validateRxBenchmarkFaults(_ faults: LatencyBenchmarkFaultMetrics, _ field: String)
     throws {
-    try RxBufferBenchmarkValidator.requireNonNegative(faults.underruns, "\(field).underruns")
+    try RxBufferBenchmarkValidator.requireNonNegative(faults.underruns ?? 0, "\(field).underruns")
     try RxBufferBenchmarkValidator.requireNonNegative(faults.overruns, "\(field).overruns")
     try RxBufferBenchmarkValidator.requireNonNegative(faults.missedDeadlines, "\(field).missedDeadlines")
     try RxBufferBenchmarkValidator.requireNonNegative(faults.droppedFrames, "\(field).droppedFrames")

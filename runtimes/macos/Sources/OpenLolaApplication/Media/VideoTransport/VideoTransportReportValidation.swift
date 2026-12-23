@@ -156,10 +156,14 @@ renderOutput.observedQueueDepth,
         try VideoTransportValidator.requireNonNegative(receiver.lateFrames, "receiver.lateFrames")
         try VideoTransportValidator.requireNonNegative(receiver.observedQueueDepth, "receiver.observedQueueDepth")
 
-        let expectedReceived = transmitted.framesSent
-        if receiver.receivedFrames != expectedReceived {
+        if let rejectedDatagrams = receiver.rejectedDatagrams {
+            try VideoTransportValidator.requireNonNegative(rejectedDatagrams, "receiver.rejectedDatagrams")
+        }
+
+        // Fewer frames than were sent is loss, which a report records; only PASS demands all of them.
+        if receiver.receivedFrames > transmitted.framesSent {
             throw VideoTransportValidationError.packetAccountingMismatch(
-                expectedReceived: expectedReceived,
+                expectedReceived: transmitted.framesSent,
                 actualReceived: receiver.receivedFrames
             )
         }
@@ -173,6 +177,15 @@ renderOutput.observedQueueDepth,
             )
         }
 
+        if let frameAge {
+            try validateFrameAge(frameAge)
+        }
+        guard !degradation.actions.isEmpty else {
+            throw VideoTransportValidationError.emptyList("degradation.actions")
+        }
+    }
+
+    private func validateFrameAge(_ frameAge: UdpPcmPacketAgeMetrics) throws {
         try VideoTransportValidator.requireNonNegative(frameAge.p50Microseconds, "frameAge.p50Microseconds")
         try VideoTransportValidator.requireNonNegative(frameAge.p95Microseconds, "frameAge.p95Microseconds")
         try VideoTransportValidator.requireNonNegative(frameAge.p99Microseconds, "frameAge.p99Microseconds")
@@ -181,9 +194,6 @@ renderOutput.observedQueueDepth,
               frameAge.p95Microseconds <= frameAge.p99Microseconds,
               frameAge.p99Microseconds <= frameAge.maxMicroseconds else {
             throw VideoTransportValidationError.unorderedFrameAge
-        }
-        guard !degradation.actions.isEmpty else {
-            throw VideoTransportValidationError.emptyList("degradation.actions")
         }
     }
 
@@ -199,7 +209,9 @@ renderOutput.observedQueueDepth,
             performanceCounters.reassemblyDuration,
             "performanceCounters.reassemblyDuration"
         )
-        try validatePacketAge(performanceCounters.frameAge, "performanceCounters.frameAge")
+        if let frameAge = performanceCounters.frameAge {
+            try validatePacketAge(frameAge, "performanceCounters.frameAge")
+        }
         try VideoTransportValidator.requireNonNegative(
             performanceCounters.queueDepthFrames,
             "performanceCounters.queueDepthFrames"

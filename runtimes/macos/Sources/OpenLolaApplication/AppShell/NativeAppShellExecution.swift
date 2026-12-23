@@ -75,7 +75,8 @@ public struct NativeAppShellExecutionSettings: Codable, Equatable, Sendable {
     public var connectionPreflightReportPath: String
     public var sshFallbackExplicitlySelected: Bool
     public var sshFallbackReason: String
-    public var readinessDelayMilliseconds: Int
+    /// nil uses the supervisor's default for the execution mode.
+    public var readinessDelayMilliseconds: Int?
     public var macASSH: String
     public var macBSSH: String
     public var macAWorkingDirectory: String
@@ -92,7 +93,7 @@ public struct NativeAppShellExecutionSettings: Codable, Equatable, Sendable {
         connectionPreflightReportPath = NativeAppShellExecutionPaths.defaultConnectionPreflightReportPath()
         sshFallbackExplicitlySelected = false
         sshFallbackReason = ""
-        readinessDelayMilliseconds = 300
+        readinessDelayMilliseconds = nil
         macASSH = "mac-a.local"
         macBSSH = "mac-b.local"
         macAWorkingDirectory = ""
@@ -106,10 +107,17 @@ public struct NativeAppShellExecutionSettings: Codable, Equatable, Sendable {
         executionMode == .ssh
     }
 
+    private var effectiveReadinessDelayMilliseconds: Int {
+        readinessDelayMilliseconds
+            ?? DirectPeerTwoPeerRunPreflight.defaultReadinessDelayMilliseconds(executionMode: executionMode)
+    }
+
     public func validate() throws {
         try requireNativeAppExecutionNonEmpty(planPath, "planPath")
         try requireNativeAppExecutionNonEmpty(supervisorReportPath, "supervisorReportPath")
-        try requireNativeAppExecutionPositive(readinessDelayMilliseconds, "readinessDelayMilliseconds")
+        if let readinessDelayMilliseconds {
+            try requireNativeAppExecutionPositive(readinessDelayMilliseconds, "readinessDelayMilliseconds")
+        }
         if execute || effectiveRequirePreflight {
             guard !connectionPreflightReportPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw NativeAppShellExecutionValidationError.preflightReportMissing("connectionPreflightReportPath")
@@ -142,7 +150,7 @@ public struct NativeAppShellExecutionSettings: Codable, Equatable, Sendable {
             "--output", supervisorReportPath,
             "--execute", execute ? "true" : "false",
             "--execution-mode", executionMode.rawValue,
-            "--readiness-delay-ms", "\(readinessDelayMilliseconds)",
+            "--readiness-delay-ms", "\(effectiveReadinessDelayMilliseconds)",
             "--require-preflight", effectiveRequirePreflight ? "true" : "false"
         ]
         if execute || effectiveRequirePreflight {

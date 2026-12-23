@@ -372,6 +372,7 @@ package struct UdpMediaPreparedVideoFrame: Sendable {
 package struct UdpMediaPreparedVideoCursor: Sendable {
     private let prepared: UdpMediaPreparedVideoFrame
     package private(set) var nextFragmentIndex = 0
+    private var assignedSequenceNumber: UInt64?
 
     fileprivate init(prepared: UdpMediaPreparedVideoFrame) {
         self.prepared = prepared
@@ -380,6 +381,13 @@ package struct UdpMediaPreparedVideoCursor: Sendable {
     package var fragmentCount: Int { prepared.fragmentCount }
     package var isComplete: Bool { nextFragmentIndex >= fragmentCount }
     package var remainingFragmentCount: Int { max(0, fragmentCount - nextFragmentIndex) }
+
+    /// Replaces the frame's capture number with the number it carries on the wire. All fragments of a frame
+    /// carry one number, so this has no effect once the first fragment was encoded.
+    package mutating func assignSequenceNumber(_ sequenceNumber: UInt64) {
+        guard nextFragmentIndex == 0 else { return }
+        assignedSequenceNumber = sequenceNumber
+    }
 
     /// Steps back one fragment after a datagram was encoded but the socket refused it,
     /// so a retried frame sends that fragment instead of skipping it.
@@ -393,6 +401,7 @@ package struct UdpMediaPreparedVideoCursor: Sendable {
             return false
         }
         let metadata = prepared.rawFrame.metadata
+        let sequenceNumber = assignedSequenceNumber ?? metadata.sequenceNumber
         let payloadOffset = nextFragmentIndex * prepared.maxFragmentPayloadBytes
         let payloadByteCount = min(
             prepared.maxFragmentPayloadBytes,
@@ -408,7 +417,7 @@ package struct UdpMediaPreparedVideoCursor: Sendable {
         appendPreparedMediaHeader(
             payloadType: prepared.payloadType,
             streamID: metadata.streamID,
-            sequenceNumber: metadata.sequenceNumber,
+            sequenceNumber: sequenceNumber,
             timestampNanoseconds: metadata.timestampNanoseconds,
             payloadByteCount: nestedByteCount,
             to: &data
@@ -420,7 +429,7 @@ package struct UdpMediaPreparedVideoCursor: Sendable {
         appendUdpPcmUInt32LE(metadata.streamID, to: &data)
         appendUdpPcmUInt16LE(UInt16(prepared.sourceRoleBytes.count), to: &data)
         appendUdpPcmUInt16LE(UInt16(prepared.pixelFormatBytes.count), to: &data)
-        appendUdpPcmUInt64LE(metadata.sequenceNumber, to: &data)
+        appendUdpPcmUInt64LE(sequenceNumber, to: &data)
         appendUdpPcmUInt64LE(metadata.timestampNanoseconds, to: &data)
         appendUdpPcmUInt32LE(UInt32(prepared.rawFrame.payload.count), to: &data)
         appendUdpPcmUInt32LE(UInt32(nextFragmentIndex), to: &data)

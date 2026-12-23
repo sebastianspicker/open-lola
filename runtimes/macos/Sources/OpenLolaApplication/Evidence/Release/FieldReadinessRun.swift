@@ -210,7 +210,7 @@ public enum FieldReadinessRunner {
                 proof: configuration.proofReportPath
             ),
             outputDirectories: FieldReadinessRunResult.OutputDirectories(
-                recording: configuration.recordingOutputDirectory,
+                recording: reports.recording.manifest.rootDirectory,
                 packaging: configuration.packagingOutputDirectory
             ),
             verdict: reports.proof.verdict

@@ -30,6 +30,17 @@ extension AppShellStoredDefaults {
         }
     }
 
+    /// Stores one device the user picked; the other stored choices stay as they are.
+    static func storeLocalChoice(
+        _ slot: WritableKeyPath<NativeAppShellLocalMediaSelection, String?>,
+        _ identifier: String,
+        defaults: UserDefaults = .standard
+    ) {
+        var stored = localMediaSelection(defaults: defaults)
+        stored[keyPath: slot] = identifier
+        persistLocalMediaSelection(stored, defaults: defaults)
+    }
+
     /// Reads the persisted remote inventory, dropping selections that its own device list does not contain.
     static func remoteInventoryLoad(
         defaults: UserDefaults = .standard
@@ -72,7 +83,7 @@ extension AppShellStoredDefaults {
         defaults.set(text, forKey: AppStorageKeys.remoteInventory)
     }
 
-    /// Lists previously selected local devices that the refreshed inventory no longer offers.
+    /// Lists selected local devices that the refreshed inventory does not offer at the moment.
     static func droppedLocalSelectionNotices(
         previous: NativeAppShellLocalMediaSelection,
         refreshed: NativeAppShellLocalMediaInventory
@@ -81,14 +92,14 @@ extension AppShellStoredDefaults {
         var notices: [String] = []
         if let uid = previous.audioInputUID,
            !refreshed.audioDevices.contains(where: { $0.uid == uid && $0.supportsInput }) {
-            notices.append("Selected audio input \"\(uid)\" is not available; another device was selected.")
+            notices.append("Selected audio input \"\(uid)\" is not connected. It stays selected and is used again when it returns.")
         }
         if let uid = previous.audioOutputUID,
            !refreshed.audioDevices.contains(where: { $0.uid == uid && $0.supportsOutput }) {
-            notices.append("Selected audio output \"\(uid)\" is not available; another device was selected.")
+            notices.append("Selected audio output \"\(uid)\" is not connected. It stays selected and is used again when it returns.")
         }
         if let id = previous.videoDeviceID, !refreshed.videoDevices.contains(where: { $0.uniqueId == id }) {
-            notices.append("Selected video device \"\(id)\" is not available; another device was selected.")
+            notices.append("Selected video device \"\(id)\" is not connected. It stays selected and is used again when it returns.")
         }
         return notices
     }

@@ -1,11 +1,11 @@
 use super::client::client_session;
-use super::control::{
-    build_session_control, recv_valid_control_until, resolve_peer_ipv4, send_control_datagram,
-    STATUS_REPLY_KINDS,
-};
+use super::control::{build_session_control, resolve_peer_ipv4, STATUS_REPLY_KINDS};
+use super::outcome::{finish_media_outcome, media_shortfall};
 use super::peer::{peer_session_body, peer_thread, PeerPorts, PeerSockets};
+use super::preflight::check_backend_settings;
+use super::probe::send_control_with_retries;
 use super::types::{resolve_mode, session_lock};
-use super::{PeerRole, SessionOptions, SessionResult};
+use super::{PeerRole, SessionOptions, SessionResult, SessionRuntimeControl};
 use crate::config::StationSettings;
 use crate::net::{check_reachable, Udp};
 use crate::protocol::MESG_CHECKLOLASTATUS;
@@ -18,16 +18,6 @@ use std::time::{Duration, Instant};
 /// Run a station session (loopback / remote / listen). A failed result always
 /// carries a non-empty `error`.
 pub fn run_session(
-    settings: StationSettings,
-    timeout: f64,
-    options: SessionOptions,
-) -> SessionResult {
-    let mut result = run_session_body(settings, timeout, options);
-    result.ensure_failure_message();
-    result
-}
-
-fn run_session_body(
     mut settings: StationSettings,
     timeout: f64,
     options: SessionOptions,
@@ -47,6 +37,9 @@ fn run_session_body(
         Ok(role) => role,
         Err(result) => return *result,
     };
+    if let Err(error) = check_backend_settings(&settings, &options) {
+        return *failed_result(error);
+    }
     let _guard = if options.serialize_loopback && peer_role == PeerRole::Loopback {
         Some(lock_unpoison(session_lock()))
     } else {
@@ -98,7 +91,9 @@ fn initial_result(peer_role: PeerRole) -> SessionResult {
     result
 }
 
-fn configure_session_mode(
+/// Applies the camera catalog mode, if one is used, to the settings of a session.
+#[doc(hidden)]
+pub fn configure_session_mode(
     settings: &mut StationSettings,
     options: &SessionOptions,
     result: &mut SessionResult,
@@ -106,8 +101,27 @@ fn configure_session_mode(
     if let Some(mode) = resolve_mode(settings, options)? {
         settings.video.width = mode.width;
         settings.video.height = mode.height;
-        settings.video.fps = mode.max_fps;
-        settings.video.bpp = if mode.pixel_format == "RGB24" { 24 } else { 8 };
+        if let Some(fps) = options
+            .frame_rate
+            .filter(|fps| !(1..=mode.max_fps).contains(fps))
+        {
+            return Err(crate::station::SessionError::Configuration(format!(
+                "frame rate {fps} is outside 1..={} of camera mode {}",
+                mode.max_fps, mode.mode_id
+            )));
+        }
+        settings.video.fps = match options.frame_rate {
+            Some(fps) => fps,
+            None if settings.video.fps > mode.max_fps => {
+                eprintln!(
+                    "notice: camera mode {} runs at {} fps at most, not at {}",
+                    mode.mode_id, mode.max_fps, settings.video.fps
+                );
+                mode.max_fps
+            }
+            None => settings.video.fps,
+        };
+        settings.video.bpp = mode.bits_per_pixel();
         result.camera_mode_id = mode.mode_id;
     } else {
         result.camera_mode_id = settings.video.camera_mode_id.clone();
@@ -206,29 +220,27 @@ pub(super) fn finish_listener_outcome(
     options: &SessionOptions,
     outcome: Result<(), crate::station::SessionError>,
 ) {
-    match outcome {
-        Ok(()) if result.rejected => finish_rejection(result, options),
-        // The peer ended the session itself: a normal end, not a failure.
-        Ok(()) if result.peer_disconnected() && !media_stream_complete(result, options) => {
-            finish_listener_disconnect(result, options, None)
-        }
-        Ok(()) => {
-            result.ok = media_stream_complete(result, options);
-            result.states.push("STREAMING".into());
+    if !result.rejected {
+        let cut_short = result.peer_disconnected() && !media_shortfall(result, options).is_empty();
+        let end = match &outcome {
+            Err(crate::station::SessionError::PeerDisconnect(_)) => Some("STOPPED"),
+            Ok(()) if cut_short => Some("STOPPED"),
+            Ok(()) => Some("STREAMING"),
+            Err(_) => None,
+        };
+        if let Some(end) = end {
+            result.states.push(end.into());
             result.states.push("IDLE".into());
         }
-        Err(error @ crate::station::SessionError::PeerDisconnect(_)) => {
-            finish_listener_disconnect(result, options, Some(error))
-        }
-        Err(error) => {
-            if result.error.is_empty() {
-                result.error = error.to_string();
-            }
-            if result.failure.is_none() {
-                result.failure = Some(error);
-            }
-        }
     }
+    finish_media_outcome(result, options, outcome);
+}
+
+/// The diagnostic peer's thread, its view of the session and its own stop.
+struct LoopbackPeer {
+    handle: thread::JoinHandle<()>,
+    shared: Arc<Mutex<SessionResult>>,
+    control: SessionRuntimeControl,
 }
 
 struct InitiatorPeer {
@@ -236,16 +248,27 @@ struct InitiatorPeer {
     audio: u16,
     video: u16,
     host: String,
-    loopback: Option<(thread::JoinHandle<()>, Arc<Mutex<SessionResult>>)>,
+    loopback: Option<LoopbackPeer>,
 }
 
 fn run_initiator_session(
-    settings: StationSettings,
+    mut settings: StationSettings,
     timeout: f64,
     options: SessionOptions,
     peer_role: PeerRole,
     mut result: SessionResult,
 ) -> SessionResult {
+    // The diagnostic session never leaves the host, whatever the profile says.
+    if peer_role == PeerRole::Loopback {
+        let network = &mut settings.network;
+        for address in [
+            &mut network.local_ip,
+            &mut network.remote_ip,
+            &mut network.bind_ip,
+        ] {
+            *address = "127.0.0.1".into();
+        }
+    }
     let peer = match establish_initiator_peer(&settings, &options, timeout, peer_role) {
         Ok(peer) => peer,
         Err(error) => {
@@ -254,7 +277,7 @@ fn run_initiator_session(
             return result;
         }
     };
-    let client_outcome = client_session(
+    let mut outcome = client_session(
         &settings,
         &options,
         &mut result,
@@ -264,12 +287,19 @@ fn run_initiator_session(
         peer.video,
         &peer.host,
     );
-    apply_client_outcome(&mut result, client_outcome);
-    if let Some((handle, shared)) = peer.loopback {
-        let _ = handle.join();
-        merge_loopback_peer(&mut result, &lock_unpoison(&shared));
+    if let Some(loopback) = peer.loopback {
+        // A peer whose client gave up would otherwise wait out its own deadline.
+        if outcome.is_err() || result.rejected || super::types::session_cancelled(&options) {
+            loopback.control.cancel();
+        }
+        let _ = loopback.handle.join();
+        let peer_outcome = merge_loopback_peer(&mut result, &lock_unpoison(&loopback.shared));
+        outcome = outcome.and(peer_outcome);
     }
-    finish_initiator_result(&mut result, &options);
+    finish_media_outcome(&mut result, &options, outcome);
+    if result.ok && result.states.last().map(String::as_str) != Some("IDLE") {
+        result.states.push("IDLE".into());
+    }
     result
 }
 
@@ -288,11 +318,12 @@ fn establish_initiator_peer(
             loopback: None,
         });
     }
-    // The diagnostic peer never leaves the host, whatever `bind_ip` says.
     let (sockets, ports) = PeerSockets::bind_ephemeral("127.0.0.1")?;
     let shared = Arc::new(Mutex::new(SessionResult::default()));
     let thread_settings = settings.clone();
-    let thread_options = options.clone();
+    let control = SessionRuntimeControl::default();
+    let mut thread_options = options.clone();
+    thread_options.runtime_control = Some(control.clone());
     let thread_shared = shared.clone();
     let handle = thread::spawn(move || {
         peer_thread(
@@ -309,23 +340,19 @@ fn establish_initiator_peer(
         audio: ports.audio,
         video: ports.video,
         host,
-        loopback: Some((handle, shared)),
+        loopback: Some(LoopbackPeer {
+            handle,
+            shared,
+            control,
+        }),
     })
 }
 
-fn apply_client_outcome(
+/// Takes the diagnostic peer's view over; returns the failure it recorded.
+fn merge_loopback_peer(
     result: &mut SessionResult,
-    outcome: Result<(), crate::station::SessionError>,
-) {
-    if let Err(error) = outcome {
-        if result.error.is_empty() {
-            result.error = error.to_string();
-            result.failure = Some(error);
-        }
-    }
-}
-
-fn merge_loopback_peer(result: &mut SessionResult, peer: &SessionResult) {
+    peer: &SessionResult,
+) -> Result<(), crate::station::SessionError> {
     if result.bounce_back.is_none() {
         result.bounce_back = peer.bounce_back;
     }
@@ -339,89 +366,10 @@ fn merge_loopback_peer(result: &mut SessionResult, peer: &SessionResult) {
         result.rejected = true;
         result.reject_text = peer.reject_text.clone();
     }
-    if result.failure.is_none() {
-        if let Some(failure) = peer.failure.clone() {
-            result.error = peer.error.clone();
-            result.failure = Some(failure);
-        }
-    }
-}
-
-fn finish_initiator_result(result: &mut SessionResult, options: &SessionOptions) {
-    if result.rejected {
-        finish_rejection(result, options);
-        return;
-    }
-    if result.error.is_empty() && media_stream_complete(result, options) {
-        result.ok = true;
-    }
-    if result.ok && result.states.last().map(String::as_str) != Some("IDLE") {
-        result.states.push("IDLE".into());
-    }
-}
-
-/// End a listener session on a disconnect. `error` is the disconnect failure, absent when
-/// the listener returned normally after the peer's DISCONNECT. Both shapes agree: a
-/// complete stream, or a peer DISCONNECT after some media, is a normal end; a DISCONNECT
-/// before any media is a failure with a non-empty error.
-fn finish_listener_disconnect(
-    result: &mut SessionResult,
-    options: &SessionOptions,
-    error: Option<crate::station::SessionError>,
-) {
-    result.states.push("STOPPED".into());
-    result.states.push("IDLE".into());
-    let peer_ended = result.peer_disconnected();
-    if media_stream_complete(result, options) || (peer_ended && result.media_flowed()) {
-        result.ok = true;
-        return;
-    }
-    if peer_ended {
-        result.error = "peer disconnected before any media".into();
-        result.failure = Some(crate::station::SessionError::PeerDisconnect(
-            "before any media".into(),
-        ));
-        return;
-    }
-    if let Some(error) = error {
-        result.error = error.to_string();
-        result.failure = Some(error);
-    }
-}
-
-fn finish_rejection(result: &mut SessionResult, options: &SessionOptions) {
-    if !result.states.iter().any(|state| state == "REJECTED") {
-        result.states.push("REJECTED".into());
-    }
-    if options.expected_rejection {
-        result.ok = true;
-    } else {
-        result.ok = false;
-        result.error = if result.reject_text.is_empty() {
-            "peer rejected QUICKCONN".into()
-        } else {
-            format!("peer rejected QUICKCONN: {}", result.reject_text)
-        };
-        result.failure = Some(crate::station::SessionError::ControlHandshake(
-            result.error.clone(),
-        ));
-    }
-    if result.states.last().map(String::as_str) != Some("IDLE") {
-        result.states.push("IDLE".into());
-    }
-}
-
-fn media_stream_complete(result: &SessionResult, options: &SessionOptions) -> bool {
-    let expected_frames = u64::from(options.stream_frames.max(1));
-    let video_enabled = !options.audio_only;
-    let tx_complete =
-        (!options.stream_tx_video || !video_enabled || result.video_frames_sent >= expected_frames)
-            && (!options.stream_tx_audio || result.audio_frames_sent >= expected_frames);
-    let rx_complete = (!options.stream_rx_video
-        || !video_enabled
-        || result.video_frames_received >= expected_frames)
-        && (!options.stream_rx_audio || result.audio_frames_received >= expected_frames);
-    tx_complete && rx_complete
+    result
+        .cleanup_warnings
+        .extend(peer.cleanup_warnings.iter().cloned());
+    peer.failure.clone().map_or(Ok(()), Err)
 }
 
 /// Perform only the control-plane availability check. No media transport,
@@ -525,17 +473,17 @@ pub fn run_check_only(
     };
     result.states.push("WAITING_STATUS".into());
     let started = Instant::now();
-    let outcome = send_control_datagram(&socket, &check, peer).and_then(|()| {
-        result.messages_sent.push("/MESG_CHECKLOLASTATUS".into());
-        recv_valid_control_until(
-            &socket,
-            peer,
-            &settings,
-            started + Duration::from_secs_f64(timeout),
-            options.runtime_control.as_ref(),
-            STATUS_REPLY_KINDS,
-        )
-    });
+    let outcome = send_control_with_retries(
+        &socket,
+        &check,
+        peer,
+        &settings,
+        started + Duration::from_secs_f64(timeout),
+        options.runtime_control.as_ref(),
+        STATUS_REPLY_KINDS,
+        &mut result.messages_sent,
+        "/MESG_CHECKLOLASTATUS",
+    );
     match outcome {
         Ok(message) if message.name == "/MESG_CHECKLOLASTATUS_ACK" => {
             result.rtt_ms = Some(started.elapsed().as_secs_f64() * 1000.0);

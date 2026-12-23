@@ -10,30 +10,38 @@ typealias UltraGridProviderLifecycleLease = ExternalConnectorLifecycleLease
 
 /// Runs an UltraGrid compatibility exchange and assembles topology, control, media, and verdict evidence.
 public enum UltraGridCompatibilityRunner {
+    /// Sends and receives on the network. A dry run is refused here; the session runner reports one without
+    /// running media.
     public static func run(
-        configuration: ExternalConnectorSessionConfiguration
+        configuration: ExternalConnectorSessionConfiguration,
+        cancellation: LoLaSessionCancellation = LoLaSessionCancellation()
     ) throws -> UltraGridCompatibilityMediaReport {
-        let transmitter: any UltraGridCompatibilityMediaTransmitting = configuration.dryRun
-            ? UltraGridMemoryMediaTransmitter()
-            : UltraGridSocketMediaTransmitter()
-        let receiver: any UltraGridCompatibilityMediaReceiving = configuration.dryRun
-            ? UltraGridMemoryMediaReceiver(datagrams: [])
-            : UltraGridSocketMediaReceiver()
-        let mediaProvider: any UltraGridMediaProviding = configuration.role.transmits
-            ? try UltraGridSessionMediaProvider(configuration: transmitProviderConfiguration(for: configuration))
-            : UltraGridSyntheticMediaProvider()
-        let previewSink: (any RawBGRAPreviewSink)? = !configuration.dryRun
-            && configuration.role.receives
+        guard !configuration.dryRun else {
+            throw ExternalConnectorSessionError.unsupportedRuntimeMode("ultragrid-dry-run-without-media")
+        }
+        let configuration = try resolvingExternalConnectorPeer(configuration, cancellation: cancellation)
+        let mediaProvider: any UltraGridMediaProviding
+        if configuration.role.transmits {
+            let provider = try UltraGridSessionMediaProvider(
+                configuration: transmitProviderConfiguration(for: configuration)
+            )
+            provider.cancellation = cancellation
+            mediaProvider = provider
+        } else {
+            mediaProvider = UltraGridSyntheticMediaProvider()
+        }
+        let previewSink: (any RawBGRAPreviewSink)? = configuration.role.receives
             && configuration.mediaMode.hasVideo
             && configuration.videoDisplay == "appkit"
             ? RawBGRAAppKitPreviewWindow()
             : nil
         return try run(
             configuration: configuration,
-            transmitter: transmitter,
-            receiver: receiver,
+            transmitter: UltraGridSocketMediaTransmitter(),
+            receiver: UltraGridSocketMediaReceiver(),
             mediaProvider: mediaProvider,
-            previewSink: previewSink
+            previewSink: previewSink,
+            cancellation: cancellation
         )
     }
 
@@ -53,7 +61,8 @@ public enum UltraGridCompatibilityRunner {
         receiver: any UltraGridCompatibilityMediaReceiving,
         mediaProvider: any UltraGridMediaProviding,
         previewSink: (any RawBGRAPreviewSink)? = nil,
-        audioPlayout: (any UltraGridReceiveAudioPlayout)? = nil
+        audioPlayout: (any UltraGridReceiveAudioPlayout)? = nil,
+        cancellation: LoLaSessionCancellation = LoLaSessionCancellation()
     ) throws -> UltraGridCompatibilityMediaReport {
         let previewAdapter = previewSink.map(UltraGridRawVideoPreviewAdapter.init)
         defer { previewAdapter?.close() }
@@ -84,7 +93,8 @@ public enum UltraGridCompatibilityRunner {
             previewAdapter: previewAdapter,
             audioPlayout: audioPlayout,
             durationDeadline: nil,
-            clock: nil
+            clock: nil,
+            cancellation: cancellation
         ))
         return try runtimeMediaReport(
             configuration: configuration,
@@ -93,7 +103,8 @@ public enum UltraGridCompatibilityRunner {
             control: control,
             mediaProvider: mediaProvider,
             previewAdapter: previewAdapter,
-            audioPlayout: audioPlayout
+            audioPlayout: audioPlayout,
+            stopped: cancellation.isCancelled
         )
     }
 
@@ -104,16 +115,19 @@ public enum UltraGridCompatibilityRunner {
         control: UltraGridControlReport,
         mediaProvider: any UltraGridMediaProviding,
         previewAdapter: UltraGridRawVideoPreviewAdapter?,
-        audioPlayout: (any UltraGridReceiveAudioPlayout)?
+        audioPlayout: (any UltraGridReceiveAudioPlayout)?,
+        stopped: Bool
     ) throws -> UltraGridCompatibilityMediaReport {
-        let analysis = exchange.incrementalAnalysis ?? analyze(exchange.reportDatagrams)
-        var sink = try exchange.incrementalSink ?? UltraGridCompatibilityMediaSinkDecoder.consumeReceivedMedia(
-            configuration.role.receives ? exchange.receivedDatagrams : [],
-            encryptionConfiguration: try UltraGridCompatibilityRuntimeConfiguration.encryptionConfiguration(configuration),
+        let summary = try exchange.receiveSummary ?? observedReceive(
+            configuration: configuration,
+            datagrams: configuration.role.receives ? exchange.receivedDatagrams : [],
             previewAdapter: previewAdapter,
-            audioPlayout: audioPlayout
+            audioPlayout: audioPlayout,
+            stopped: stopped
         )
-        sink.rejectedMediaCount += exchange.rejectedDatagramCount
+        let analysis = summary.analysis
+        var sink = summary.sink
+        sink.rejectedMediaCount += exchange.refusals.total - exchange.refusals.foreign
         let evidence = runtimeEvidenceSummary(provider: mediaProvider.providerReport)
         return mediaReport(RuntimeMediaReportContext(
             configuration: configuration,
@@ -132,9 +146,38 @@ public enum UltraGridCompatibilityRunner {
                 expectedReceiveCount: exchange.expectedReceiveCount,
                 receivedDatagramCount: exchange.receivedDatagramCount,
                 analysis: analysis,
-                sink: sink
-            )
+                sink: sink,
+                stopped: stopped,
+                videoSendFailure: exchange.videoSendFailure,
+                tallies: summary.tallies,
+                refusals: exchange.refusals
+            ),
+            // Nothing was generated before the stop, so nothing failed to be sent.
+            stoppedBeforeTransmission: stopped && exchange.attemptedDatagramCount == 0,
+            refusals: exchange.refusals,
+            senderTakeoverCount: exchange.senderTakeoverCount,
+            totals: exchange.totals,
+            tallies: summary.tallies
         ))
+    }
+
+    /// For receivers that hand back every datagram instead of observing them as they arrive.
+    private static func observedReceive(
+        configuration: ExternalConnectorSessionConfiguration,
+        datagrams: [UltraGridCompatibilityDatagram],
+        previewAdapter: UltraGridRawVideoPreviewAdapter?,
+        audioPlayout: (any UltraGridReceiveAudioPlayout)?,
+        stopped: Bool
+    ) throws -> UltraGridIncrementalReceiveSummary {
+        let observer = UltraGridIncrementalReceiveObserver(
+            cipher: try UltraGridCompatibilityRuntimeConfiguration.encryptionConfiguration(configuration)
+                .map(UltraGridMediaCipher.init),
+            previewAdapter: previewAdapter,
+            audioPlayout: audioPlayout,
+            countsBoundaryFramesSeparately: configuration.usesDurationBoundedRuntime
+        )
+        for datagram in datagrams { observer.record(datagram) }
+        return observer.finish(stopped: stopped)
     }
 
 }

@@ -100,7 +100,8 @@ struct AppSessionSectionView: View {
         case .live:
             executionController.isRunning ? "Session in progress" : "Ready for a run"
         case .review:
-            executionController.lastExitCode == 0 ? "Run completed" : "Review the evidence"
+            executionController.lastRunEnding == .completed && !executionController.lastRunWasDryRun
+                ? "Run completed" : "Review the evidence"
         }
     }
 
@@ -175,7 +176,9 @@ struct AppSessionSectionView: View {
             VStack(alignment: .leading, spacing: AppSpacing.m) {
                 observationTable
                 if let message = executionController.lastLatencyMetrics?.evidenceStatusMessage {
-                    Text(message).font(.callout).foregroundStyle(AppDesignSystem.stateWarning)
+                    Text(message).font(.callout)
+                        .foregroundStyle(executionController.lastValidationResult == .partial
+                            ? .secondary : AppDesignSystem.stateWarning)
                 }
             }
         } aside: {
@@ -184,6 +187,9 @@ struct AppSessionSectionView: View {
                 Label(executionController.hasValidatedRuntimeEvidence ? "Runtime evidence validated" : "Runtime evidence incomplete",
                       systemImage: executionController.hasValidatedRuntimeEvidence ? "checkmark.seal" : "info.circle")
                     .foregroundStyle(executionController.hasValidatedRuntimeEvidence ? AppDesignSystem.stateLive : .secondary)
+                if executionController.lastValidationResult == .partial {
+                    Text(executionController.status).font(.callout).foregroundStyle(.secondary)
+                }
                 Text("A completed process does not establish physical performance. Validate the current report to inspect its evidence scope.")
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Reports and validation", systemImage: "doc.text.magnifyingglass") {

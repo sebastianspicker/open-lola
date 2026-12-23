@@ -72,6 +72,7 @@ private func applyLightingControlBenchmarkRow(
     to report: inout IntegratedProfileReport,
     lightingControl: LightingFixtureGateReport
 ) {
+    guard let lightingMetrics = integratedProfileMetrics(from: lightingControl) else { return }
     mutateBenchmarkRow(
         IntegratedProfileBenchmarkMutation(
             scenario: .audioControl,
@@ -80,7 +81,7 @@ private func applyLightingControlBenchmarkRow(
             measured: integratedProfileLightingEvidenceIsMeasured(lightingControl),
             physicalEvidence: lightingControl.verdict == .pass
                 && integratedProfileLightingEvidenceIsMeasured(lightingControl),
-            metrics: integratedProfileMetrics(from: lightingControl),
+            metrics: lightingMetrics,
             notes: "Audio-control matrix row derived from supplied lighting fixture gate report."
         ),
         in: &report
@@ -93,6 +94,7 @@ private func applyFullMatrixBenchmarkRow(
     integratedAv: IntegratedAvReport,
     lightingControl: LightingFixtureGateReport
 ) {
+    guard let lightingMetrics = integratedProfileMetrics(from: lightingControl) else { return }
     mutateBenchmarkRow(
         IntegratedProfileBenchmarkMutation(
             scenario: .audioVideoControl,
@@ -110,7 +112,7 @@ private func applyFullMatrixBenchmarkRow(
                 && integratedProfileLightingEvidenceIsMeasured(lightingControl),
             metrics: integratedProfileCombinedMetrics(
                 integratedProfileMetrics(from: integratedAv),
-                integratedProfileMetrics(from: lightingControl)
+                lightingMetrics
             ),
             notes: "Full matrix row derived from supplied integrated A/V and lighting reports."
         ),
@@ -150,11 +152,11 @@ private func integratedProfileMetrics(from report: IntegratedAvReport) -> Integr
         // Integrated A/V reports carry no memory, cue-timing, allocation, or thread-scheduling samples, and
         // packet health or CPU load may be unmeasured upstream; those metrics stay nil instead of zero.
         audio: IntegratedProfileBenchmarkMetrics.Audio(
-            latencyP99Microseconds: max(
-                report.audio.integratedCallbackP99Microseconds,
-                report.audio.packetAge?.p99Microseconds ?? 0
-            ),
-            jitterP99Microseconds: report.audio.packetAge?.p99Microseconds,
+            latencyP99Microseconds: report.audio.integratedCallbackP99Microseconds.map {
+                max($0, report.audio.packetAge?.p99Microseconds ?? 0)
+            },
+            // The integrated report records no jitter; packet age is not jitter.
+            jitterP99Microseconds: nil,
             lostPackets: report.audio.lostPackets,
             latePackets: report.audio.latePackets,
             underruns: report.audio.underruns
@@ -176,19 +178,17 @@ private func integratedProfileMetrics(from report: IntegratedAvReport) -> Integr
     )
 }
 
-private func integratedProfileMetrics(from report: LightingFixtureGateReport) -> IntegratedProfileBenchmarkMetrics {
-    IntegratedProfileBenchmarkMetrics(
+private func integratedProfileMetrics(from report: LightingFixtureGateReport) -> IntegratedProfileBenchmarkMetrics? {
+    guard let audioImpact = report.audioImpact else { return nil }
+    return IntegratedProfileBenchmarkMetrics(
         audio: IntegratedProfileBenchmarkMetrics.Audio(
-            latencyP99Microseconds: report.audioImpact.lightingCallbackP99Microseconds,
-            jitterP99Microseconds: max(
-                0,
-                report.audioImpact.lightingCallbackMaxMicroseconds
-                    - report.audioImpact.lightingCallbackP99Microseconds
-            ),
+            latencyP99Microseconds: audioImpact.lightingCallbackP99Microseconds,
+            // The lighting gate measures no jitter.
+            jitterP99Microseconds: nil,
             // The lighting gate measures callback impact only; packet, cue, and resource metrics stay nil.
             lostPackets: nil,
             latePackets: nil,
-            underruns: report.audioImpact.underruns
+            underruns: audioImpact.underruns
         ),
         videoControl: IntegratedProfileBenchmarkMetrics.VideoControl(
             droppedVideoFrames: 0,
@@ -200,7 +200,7 @@ private func integratedProfileMetrics(from report: LightingFixtureGateReport) ->
             measurementDurationSeconds: report.probe.durationSeconds
         ),
         warnings: IntegratedProfileBenchmarkMetrics.Warnings(
-            callbackDeadlines: report.audioImpact.hiddenAudioImpactDetected ? 1 : 0,
+            callbackDeadlines: audioImpact.hiddenAudioImpactDetected ? 1 : 0,
             allocations: nil,
             threadScheduling: nil
         )
@@ -267,10 +267,6 @@ private func integratedProfileCombinedWarnings(
             second.threadSchedulingWarnings
         )
     )
-}
-
-private func integratedProfileWorstCaseMetric(_ first: Double, _ second: Double) -> Double {
-    max(first, second)
 }
 
 // A combined metric is measured only when both lanes measured it; one unmeasured lane leaves it nil.

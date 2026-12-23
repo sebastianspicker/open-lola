@@ -25,10 +25,6 @@ extension AppShellStoredDefaults {
             rawValue: defaults.string(forKey: AppStorageKeys.windowsLoLaRole) ?? ""
         )
             ?? fields.role
-        fields.controlTransport = ExternalConnectorControlTransport(
-            rawValue: defaults.string(forKey: AppStorageKeys.windowsLoLaControlTransport) ?? ""
-        )
-            ?? fields.controlTransport
         fields.controlPort = uint16Default(
             AppStorageKeys.windowsLoLaControlPort,
             fallback: fields.controlPort,
@@ -101,11 +97,6 @@ extension AppShellStoredDefaults {
         fields.channelCount = intDefault(
             AppStorageKeys.windowsLoLaChannelCount,
             fallback: fields.channelCount,
-            defaults: defaults
-        )
-        fields.compression = intDefault(
-            AppStorageKeys.windowsLoLaCompression,
-            fallback: fields.compression,
             defaults: defaults
         )
         fields.bayer = intDefault(AppStorageKeys.windowsLoLaBayer, fallback: fields.bayer, defaults: defaults)

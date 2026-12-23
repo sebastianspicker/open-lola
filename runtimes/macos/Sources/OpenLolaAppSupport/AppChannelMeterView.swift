@@ -4,12 +4,10 @@ import SwiftUI
 // MARK: - Channel Meter View
 
 /// Broadcast-style vertical VU meters rendered via Canvas.
-/// Supports up to 64 channels with three color zones and peak-hold.
+/// One bar per level with three color zones and peak-hold.
 struct AppChannelMeterView: View {
-    /// Current RMS levels, each in 0…1 range (linear amplitude).
+    /// Current true peak levels, each in 0…1 range (linear amplitude).
     let levels: [Double]
-    /// How many channels to display (clamped to levels.count).
-    var visibleChannels: Int = 8
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var peakState = PeakHoldState.empty
@@ -18,29 +16,19 @@ struct AppChannelMeterView: View {
     private enum Layout {
         static let meterWidth: CGFloat = 6
         static let meterGap: CGFloat = 2
-        static let peakHoldDuration: Double = 2.0
-        static let peakFallRate: Double = 0.008
-        static let decayInterval: Duration = .nanoseconds(33_333_333)
-    }
-
-    private var levelSnapshot: ChannelMeterLevelSnapshot {
-        ChannelMeterLevelSnapshot(levels: levels, visibleChannels: visibleChannels)
-    }
-
-    private var channelCount: Int {
-        levelSnapshot.values.count
     }
 
     var body: some View {
-        let snapshot = levelSnapshot
+        let levels = levels
         Canvas { context, size in
-            let channelCount = snapshot.values.count
+            let channelCount = levels.count
             let totalWidth = CGFloat(channelCount) * (Layout.meterWidth + Layout.meterGap) - Layout.meterGap
             let startX = (size.width - totalWidth) / 2
 
             // swiftlint:disable:next identifier_name
-            for (i, level) in snapshot.values.enumerated() {
-                let peak = i < peakState.holds.count ? peakState.holds[i] : 0
+            for (i, level) in levels.enumerated() {
+                // A steady level changes nothing that would lift its line again, so the line never lies below it.
+                let peak = max(level, i < peakState.holds.count ? peakState.holds[i] : 0)
                 // swiftlint:disable:next identifier_name
                 let x = startX + CGFloat(i) * (Layout.meterWidth + Layout.meterGap)
                 drawBar(context: context, x: x, height: size.height, level: level, peak: peak)
@@ -48,31 +36,25 @@ struct AppChannelMeterView: View {
         }
         .frame(minHeight: 120)
         .onAppear {
-            initPeakHolds(channelCapacity: snapshot.values.count)
-            startPeakDecay()
+            startPeakDecay(reduceMotion: reduceMotion)
         }
         .onDisappear {
             peakDecayTask.cancel()
         }
-        .onChange(of: snapshot) { _, newSnapshot in updatePeaks(newSnapshot) }
+        .onChange(of: levels) { _, newLevels in updatePeaks(newLevels) }
         .onChange(of: reduceMotion) { _, reduceMotionEnabled in
-            if reduceMotionEnabled {
-                peakDecayTask.cancel()
-            } else {
-                startPeakDecay()
+            startPeakDecay(reduceMotion: reduceMotionEnabled)
+        }
+        .accessibilityChildren {
+            HStack {
+                ForEach(levels.indices, id: \.self) { index in
+                    Rectangle()
+                        .accessibilityLabel(AppChannelMeterAccessibilityPolicy.label(channel: index))
+                        .accessibilityValue(AppChannelMeterAccessibilityPolicy.value(level: levels[index]))
+                }
             }
         }
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel("Audio level meters")
-        .accessibilityValue(meterAccessibilityValue)
-        .accessibilityHint(AppChannelMeterAccessibilityPolicy.scopeHint)
-    }
-
-    private var meterAccessibilityValue: String {
-        AppChannelMeterAccessibilityPolicy.value(
-            channelCount: channelCount,
-            peak: levelSnapshot.values.max()
-        )
     }
 
     // MARK: - Drawing
@@ -179,58 +161,27 @@ struct AppChannelMeterView: View {
 
     // MARK: - Peak hold logic
 
-    private func initPeakHolds(channelCapacity: Int? = nil) {
-        let capacity = max(channelCapacity ?? channelCount, 64)
-        if peakState.holds.count != capacity {
-            peakState = PeakHoldState(capacity: capacity)
-        }
-    }
-
-    private func updatePeaks(_ snapshot: ChannelMeterLevelSnapshot) {
-        let newLevels = snapshot.values
-        initPeakHolds(channelCapacity: newLevels.count)
+    private func updatePeaks(_ newLevels: [Double]) {
         var nextState = peakState
-        // swiftlint:disable:next identifier_name
-        for i in 0..<min(newLevels.count, nextState.holds.count) where newLevels[i] > nextState.holds[i] {
-            nextState.holds[i] = newLevels[i]
-            nextState.timers[i] = Layout.peakHoldDuration
-        }
+        nextState.hold(newLevels)
         if nextState != peakState {
             peakState = nextState
         }
     }
 
-    private func startPeakDecay() {
-        guard !reduceMotion else {
-            peakDecayTask.cancel()
-            return
-        }
-        peakDecayTask.start(interval: Layout.decayInterval) {
-            decayPeaks()
+    private func startPeakDecay(reduceMotion: Bool) {
+        let interval = PeakHoldState.decayInterval(reduceMotion: reduceMotion)
+        peakDecayTask.start(interval: interval) {
+            decayPeaks(after: interval)
         }
     }
 
-    private func decayPeaks() {
+    private func decayPeaks(after interval: Duration) {
         var nextState = peakState
-        // swiftlint:disable:next identifier_name
-        for i in 0..<nextState.holds.count {
-            if nextState.timers[i] > 0 {
-                nextState.timers[i] -= 1.0 / 30.0
-            } else if nextState.holds[i] > 0 {
-                nextState.holds[i] = max(0, nextState.holds[i] - Layout.peakFallRate)
-            }
-        }
+        nextState.decay(after: interval)
         if nextState != peakState {
             peakState = nextState
         }
-    }
-}
-
-struct ChannelMeterLevelSnapshot: Equatable, Sendable {
-    let values: [Double]
-
-    init(levels: [Double], visibleChannels: Int) {
-        values = Array(levels.prefix(max(0, visibleChannels)))
     }
 }
 
@@ -274,6 +225,8 @@ private final class PeakDecayTaskOwner: ObservableObject {
 
 struct PeakHoldState: Equatable {
     static let empty = PeakHoldState(capacity: 0)
+    private static let holdSeconds = 2.0
+    private static let fallPerSecond = 0.24
 
     var holds: [Double]
     var timers: [Double]
@@ -282,18 +235,58 @@ struct PeakHoldState: Equatable {
         holds = Array(repeating: 0, count: capacity)
         timers = Array(repeating: 0, count: capacity)
     }
-}
 
-enum AppChannelMeterAccessibilityPolicy {
-    static let scopeHint = "Compact overview only; this meter does not expose per-channel diagnostic readings."
+    /// With Reduce Motion the lines fall in steps instead of moving; the speed is the same.
+    static func decayInterval(reduceMotion: Bool) -> Duration {
+        reduceMotion ? .milliseconds(500) : .nanoseconds(33_333_333)
+    }
 
-    static func value(channelCount: Int, peak: Double?) -> String {
-        guard channelCount > 0 else {
-            return "Overview only. No channels visible"
+    mutating func hold(_ levels: [Double]) {
+        while holds.count < levels.count {
+            holds.append(0)
+            timers.append(0)
         }
-        let clampedPeak = min(1.0, max(0.0, peak ?? 0))
-        return "Overview only. \(channelCount) channels, peak \(Int((clampedPeak * 100).rounded())) percent"
+        for (index, level) in levels.enumerated() where level > holds[index] {
+            holds[index] = level
+            timers[index] = Self.holdSeconds
+        }
+    }
+
+    mutating func decay(after interval: Duration) {
+        let seconds = interval / .seconds(1)
+        for index in holds.indices {
+            if timers[index] > 0 {
+                timers[index] -= seconds
+            } else if holds[index] > 0 {
+                holds[index] = max(0, holds[index] - Self.fallPerSecond * seconds)
+            }
+        }
     }
 }
 
-// MARK: - Compact meter strip
+enum AppChannelMeterAccessibilityPolicy {
+    /// A peak this close to full scale is called clipping.
+    static let clippingLevel = 0.999
+
+    static func label(channel index: Int) -> String {
+        "Channel \(index + 1)"
+    }
+
+    static func value(level: Double) -> String {
+        if level >= clippingLevel {
+            return "0 dB, clipping"
+        }
+        guard level >= 0.001 else {
+            return "below -60 dB"
+        }
+        return "\(Int((20 * log10(level)).rounded())) dB"
+    }
+
+    static func channelCountText(_ channelCount: Int) -> String {
+        let shown = AppCoreAudioInputMeterCallbackState.levelChannelCount
+        if channelCount > shown {
+            return "First \(shown) of \(channelCount) channels"
+        }
+        return channelCount == 1 ? "1 channel" : "\(channelCount) channels"
+    }
+}

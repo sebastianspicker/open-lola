@@ -36,7 +36,7 @@ struct AppQuietSessionSummary {
 
     var remoteHost: String {
         surface.sessionMode == .directMacPeer
-            ? nonempty(surface.directPeerCommandFields.remoteHost) : nonempty(plan.topologyRemoteHost)
+            ? nonempty(surface.localRehearsal.directPeerCommandFields.remoteHost) : nonempty(plan.topologyRemoteHost)
     }
 
     var rows: [AppQuietConfigurationRow] {

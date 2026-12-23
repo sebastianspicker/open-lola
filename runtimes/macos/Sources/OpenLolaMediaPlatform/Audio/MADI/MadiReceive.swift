@@ -10,7 +10,13 @@ struct MadiReceiveInitializationState {
 
 struct MadiReceivePacketTiming {
     var playoutFrame: UInt64
-    var packetAgeMicroseconds: Double?
+    var clock: MadiReceivePacketClock
+}
+
+/// The two time stamps of a packet. They come from different hosts' clocks and must not be subtracted as an age.
+struct MadiReceivePacketClock {
+    var senderHostTimeNanoseconds: UInt64
+    var receivedAtHostTimeNanoseconds: UInt64
 }
 
 enum MadiReceivePacketReception {
@@ -51,6 +57,7 @@ public struct MadiReceiveEngine: Sendable {
     let rxBufferPolicy: RxBufferPolicy
     var currentTargetFrames: Int
     var adaptiveRxBufferController: RxBufferAdaptiveController?
+    var interarrivalJitter = RealtimeAudioInterarrivalJitter()
     let mixStore: ReceiverMixSnapshotStore
     let mixExecutionPlan: MadiReceiverMixExecutionPlan
     let outputChannelCount: Int
@@ -63,6 +70,7 @@ public struct MadiReceiveEngine: Sendable {
     var nextDueFrame: UInt64 = 0
     var highestReceivedSequenceNumber: UInt64?
     var warmupComplete = false
+    var missedBlocks = MadiReceiveMissedBlockRun()
 
     public internal(set) var metrics: MadiReceiveMetrics
 
@@ -140,7 +148,7 @@ public struct MadiReceiveEngine: Sendable {
         if let result = storeReadyBlock(
             block,
             sequenceNumber: packet.header.sequenceNumber,
-            packetAgeMicroseconds: timing.packetAgeMicroseconds
+            clock: timing.clock
         ) {
             return result
         }

@@ -6,9 +6,12 @@
 //! Blocking compatibility calls remain available to headless callers. Egui uses
 //! explicit asynchronous Check, Connect, Listen, and Stop commands.
 
+use crate::config::StationSettings;
+use crate::station::recording_worker::FINALIZE_BOUND;
 use crate::ui::controller::{DeskSection, StationUIController};
 use eframe::egui;
 use eframe::egui::TextureHandle;
+use std::path::PathBuf;
 
 mod controls;
 mod model;
@@ -18,7 +21,12 @@ mod workflow;
 
 /// Launch interactive station window. Blocks until closed. The window closes (and the
 /// live session stops cleanly) once `is_interrupted` reports a Ctrl-C.
-pub fn run_interactive_ui(is_interrupted: fn() -> bool) -> Result<(), String> {
+/// `settings_path` names the file `settings` came from.
+pub fn run_interactive_ui(
+    settings: StationSettings,
+    settings_path: Option<PathBuf>,
+    is_interrupted: fn() -> bool,
+) -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
@@ -29,7 +37,7 @@ pub fn run_interactive_ui(is_interrupted: fn() -> bool) -> Result<(), String> {
         "rusty-lola",
         options,
         Box::new(move |_cc| {
-            let mut app = StationApp::new();
+            let mut app = StationApp::new(settings, settings_path);
             app.is_interrupted = is_interrupted;
             Ok(Box::new(app))
         }),
@@ -48,27 +56,16 @@ enum PreviewSource {
     Synthetic { test_signal: bool },
 }
 
+/// Only what is not a setting; settings live in the controller.
 struct StationApp {
     controller: StationUIController,
-    remote_ip: String,
-    local_ip: String,
     chat_input: String,
-    last_status: String,
+    /// The settings file field of the Setup page.
+    settings_path: String,
     log: Vec<String>,
     show_settings: bool,
-    record_enabled: bool,
     timeout: f32,
-    frames: u32,
-    continuous: bool,
-    tx_level: u8,
-    camera_index: i32,
-    layout_mode: String,
     bw_mbps: f64,
-    // Stream toggles (bound to controller)
-    tx_video: bool,
-    tx_audio: bool,
-    rx_video: bool,
-    rx_audio: bool,
     // Preview texture (software / SMPTE when test signals active)
     preview_tex: Option<TextureHandle>,
     preview_is_live: bool,
@@ -76,19 +73,25 @@ struct StationApp {
     preview_generation: Option<u64>,
     preview_w: u32,
     preview_h: u32,
-    process_priority: String,
-    record_path: String,
     section: DeskSection,
     is_interrupted: fn() -> bool,
 }
 
-/// Longest the window close waits for the session to disconnect and finish recordings;
-/// it must exceed the capture join (2 s) plus the recorder finalize (0.5 s) bounds.
-const EXIT_STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Longest the window close waits for the session to disconnect and finish recordings:
+/// the recorder's finalize bound plus the capture join (2 s) and a second to disconnect.
+const EXIT_STOP_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(FINALIZE_BOUND.as_secs() + 3);
 
 impl eframe::App for StationApp {
     fn on_exit(&mut self) {
-        self.controller.stop_and_wait(EXIT_STOP_TIMEOUT);
+        // Asked first: afterwards no session is running.
+        let folder = self.controller.recording_folder();
+        if !self.controller.stop_and_wait(EXIT_STOP_TIMEOUT) {
+            let recording = folder.map_or_else(String::new, |folder| {
+                format!("; the recording in {} may be incomplete", folder.display())
+            });
+            eprintln!("warning: the session did not stop in time{recording}");
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

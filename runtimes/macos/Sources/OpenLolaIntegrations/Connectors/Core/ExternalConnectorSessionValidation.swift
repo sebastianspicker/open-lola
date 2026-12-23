@@ -4,6 +4,44 @@ import OpenLolaEvidenceModels
 import OpenLolaTransport
 import OpenLolaMediaPlatform
 // Validates ExternalConnectorSessionValidation acceptance rules, keeping failure policy close to its contract rather than the runtime path.
+/// Longest connector session; larger values overflow the nanosecond deadlines of the media loops.
+let maxExternalConnectorDurationSeconds = 30 * 86_400
+let maxLoLaHandshakeTimeoutSeconds = 3_600
+/// Largest `--media-packets`; far larger values overflow the datagram counts derived from it.
+let maxExternalConnectorMediaPackets = 1_000_000_000
+/// Largest `--jacktrip-queue-depth`, in blocks.
+let maxJackTripQueueDepth = 64
+
+private func validateLoLaControlInputs(_ configuration: ExternalConnectorSessionConfiguration) throws {
+    guard configuration.controlTransport != .tcp else {
+        throw ExternalConnectorSessionError.invalidControlTransport(externalConnectorTcpControlRefusal)
+    }
+    if let timeout = configuration.handshakeTimeoutSeconds,
+       !(1...maxLoLaHandshakeTimeoutSeconds).contains(timeout) {
+        throw ExternalConnectorSessionError.invalidPositiveInteger(
+            "--handshake-timeout",
+            "\(timeout) is outside 1 to \(maxLoLaHandshakeTimeoutSeconds) seconds"
+        )
+    }
+}
+
+/// Checked while parsing and again before a run, which takes configurations that were not parsed.
+func validateExternalConnectorRunLimits(_ configuration: ExternalConnectorSessionConfiguration) throws {
+    guard configuration.durationSeconds <= maxExternalConnectorDurationSeconds else {
+        throw ExternalConnectorSessionError.invalidPositiveInteger(
+            "--duration-seconds",
+            "\(configuration.durationSeconds) is above the maximum of "
+                + "\(maxExternalConnectorDurationSeconds) seconds (30 days)"
+        )
+    }
+    guard configuration.mediaPacketCount <= maxExternalConnectorMediaPackets else {
+        throw ExternalConnectorSessionError.invalidPositiveInteger(
+            "--media-packets",
+            "\(configuration.mediaPacketCount) is above the maximum of \(maxExternalConnectorMediaPackets)"
+        )
+    }
+}
+
 func validateExternalConnectorRuntimeInputs(
     _ configuration: ExternalConnectorSessionConfiguration
 ) throws {
@@ -13,7 +51,9 @@ func validateExternalConnectorRuntimeInputs(
             String(configuration.durationSeconds)
         )
     }
+    try validateExternalConnectorRunLimits(configuration)
     if configuration.connector == .lola {
+        try validateLoLaControlInputs(configuration)
         try validateExternalConnectorPort(configuration.controlPort, "controlPort")
         try LoLaVideoPayloadProvider.validateConfiguration(configuration)
     }
@@ -33,6 +73,12 @@ func validateExternalConnectorRuntimeInputs(
         for command in configuration.ultraGridControlCommands {
             _ = try command.encodedLine()
         }
+        // The control connection is modeled only.
+        guard configuration.dryRun || configuration.ultraGridControlMode == .disabled else {
+            throw ExternalConnectorSessionError.unsupportedRuntimeMode(
+                "ultragrid-control-unwired: --ultragrid-control opens no connection; leave it disabled or keep the dry run"
+            )
+        }
     }
     if configuration.connector == .jackTrip {
         try validateJackTripRuntimeInputs(configuration)
@@ -41,10 +87,10 @@ func validateExternalConnectorRuntimeInputs(
 
 private func validateJackTripRuntimeInputs(_ session: ExternalConnectorSessionConfiguration) throws {
     let configuration = session.jackTrip
-    guard configuration.queueDepth > 0 else {
+    guard (1...maxJackTripQueueDepth).contains(configuration.queueDepth) else {
         throw ExternalConnectorSessionError.invalidPositiveInteger(
-            "jackTrip.queueDepth",
-            String(configuration.queueDepth)
+            "--jacktrip-queue-depth",
+            "\(configuration.queueDepth) is outside 1 to \(maxJackTripQueueDepth)"
         )
     }
     guard configuration.redundancy > 0 else {

@@ -59,6 +59,7 @@ bytes. Each A/V profile caps the fragments per frame:
 | `fastest`/`direct` | 128 (about 136 KB per frame) |
 | `balanced`/`small` | 512 |
 | `balanced`/`adaptive` | 768 |
+| `balanced`/`stableWan` | 256 |
 
 The app's default, 160×90 at 30 fps with `fastest`/`direct`, fits the tightest
 budget. The camera must offer the requested size at exactly the requested frame
@@ -125,11 +126,19 @@ enabled), `--preview on|off`, and
 
 Without `--media audio-video` the command runs audio-only with manual addresses.
 It takes the same peer, host, and port flags plus `--packets` (default 3). With
-no `--role` it runs a localhost loopback. Both modes reject the
-audio/video-only flags.
+no `--role` it runs a localhost loopback. Each of the two refuses the flags it
+does not use before anything starts.
 
 Each Mac prints a summary and a verdict and writes its report to `--output`.
 Validate each report as described in [Reports and validation](#reports-and-validation).
+
+### When an audio device fails
+
+A peer that uses a real audio device ends the run when the device disappears,
+another program changes its sample rate, or it delivers no audio callback for 3 s.
+It still writes its report, with verdict `FAIL`, the device and the reason, and
+exits 1. The other peer is told and does the same. Live devices need
+`--sample-format float32`.
 
 ### Stopping a peer early
 
@@ -143,8 +152,8 @@ Press Ctrl-C once or send `SIGTERM`. The peer then:
 
 A second Ctrl-C or `SIGTERM`, at least half a second after the first, exits at
 once with status 128 plus the signal number and skips that cleanup. A peer
-still waiting for the other peer to connect keeps waiting until
-`--timeout-seconds` ends.
+still waiting for the other peer exits at once with status 128 plus the signal
+number and writes no report.
 
 ## Supervised two-peer flow
 
@@ -192,14 +201,15 @@ of these hold:
   `/32`.
 - Ping succeeded with 0 % loss.
 - Traceroute reached the peer in exactly one hop. If traceroute was blocked or
-  unavailable, the two checks above must hold and the subnet must be `/24` or
+  unavailable, or no hop answered it, the two checks above must hold and the subnet must be `/24` or
   narrower; on a wider subnet a missing traceroute gives `PARTIAL`.
 
 The report notes name the rule that applied and record the interface, subnet,
 and traceroute basis (`directLANBasis`). An off-link peer, packet loss, or a
 multi-hop path gives `PARTIAL` with the reasons listed as blockers, and the
-supervisor refuses to execute. The app runs the same preflight before an
-executed two-Mac start.
+supervisor refuses to execute. The macOS app does not run sessions between two
+Macs: its direct-peer mode is a local rehearsal with both peers on this Mac, and
+it shows the `direct-p2p-session-run` commands for two Macs to copy.
 
 If the peer is not on the same LAN, add `--nat-route-report` with a `PASS`
 report that selects a direct UDP/IP route. That report keeps the stricter
@@ -207,7 +217,10 @@ rules: a relay fallback is never a direct route. Create it with
 `nat-friendly-route-run` against a rendezvous (`nat-rendezvous-run`). Its flags
 are `--role sender|looper`, `--bind-host`, `--peer-id`, `--rendezvous-host`,
 `--rendezvous-port`, `--session-id`, `--port`, `--duration-seconds`, and
-`--output`. The multi-host sequence that produces a passing NAT route report
+`--output`. A `--peer-id` holds up to 128 letters, digits, `-`, `_` or `.`.
+With `--relay-host` and `--relay-port` it falls back to a relay
+(`nat-relay-run` or `nat-rendezvous-forwarder-run`), which connects exactly two
+peers. The multi-host sequence that produces a passing NAT route report
 has not been exercised; it is the least certain step of this flow.
 
 Two-Mac runs always need the preflight. When both peers run on this Mac
@@ -251,8 +264,21 @@ the supervisor checks this before any peer starts.
 Two more flags:
 
 - `--executable` overrides the `open-lola` binary path written in the plan.
-- `--readiness-delay-ms` (default 300) bounds the wait for the responder's
-  ready file.
+- `--readiness-delay-ms` (default 5000 for local runs, 20000 for SSH) is the
+  longest the supervisor waits for the responder's ready file. It starts the
+  initiator as soon as the file is there.
+
+A plan may run for up to 86400 seconds (24 hours). When a peer ends with a
+non-zero exit code and you did not stop the run, the report's verdict is `FAIL`
+and the supervisor exits 1 after writing it. It prints each peer's exit code and
+error log. A `PARTIAL` verdict still exits 0. After validating such a report the
+app shows "Completed. Partial evidence" with the reason, not a pass and not a
+failure.
+
+A peer that fails after media has started tells the other peer, which then ends
+its run and reports `FAIL` with the reason. If nothing arrived from the peer
+during the last 5 seconds of a run, the peer report says so in its notes; a
+short network outage does not end a session.
 
 Stopping the supervisor (Ctrl-C, `SIGTERM`, or Stop in the app) sends `SIGTERM`
 to both peers and ends any peer still running two seconds later. Each peer
@@ -266,7 +292,8 @@ status.
 ## macOS and the Rust station
 
 `external-connector-session-run --connector lola` runs the macOS LoLa
-connector, which sends the control handshake to `--peer`. The Rust station's
+connector, which sends the control handshake to `--peer`. The command exits 1
+when the report verdict is `FAIL`. The Rust station's
 `listen` command is the fixed-port responder. Both sides default to ports 7000
 (control), 19788 (audio), and 19798 (video).
 
@@ -282,6 +309,10 @@ cargo run -p rusty-lola --no-default-features -- listen \
   --audio-backend diagnostic --camera-backend diagnostic \
   --audio-only --continuous --duration 30 --report lola-listen.json
 ```
+
+This listener stops after 30 seconds and fails if no media was sent or received
+by then. Without `--continuous` and `--duration` it waits until Ctrl-C or until
+the peer ends the session.
 
 Then start the live connector session on the Mac. The default is a dry run, so
 pass `--dry-run false`:
@@ -301,6 +332,22 @@ Audio settings must agree on both sides. Match the Mac's `--sample-rate`,
 session with `audio settings mismatch`. To see the plan the connector would
 execute, run it once without `--dry-run false`; that report is always
 `PARTIAL`.
+
+Without `--audio-capture` a live session sends silence, and says so when it
+starts. One audio block travels in one datagram of 1025 PCM bytes at most, so
+LoLa takes at most 8 channels at 64 frames and 16 at 32 frames; a larger
+combination is refused before the handshake.
+
+Audio goes on whatever happens to the picture. A camera may take 5 s to deliver
+its first frame; after 10 s without a frame it is started again, once per 10 s.
+If no frame came, or the picture did not come back, the report names that in
+`runtimeError` and the verdict is `FAIL`; `lolaMedia.videoCapture` counts
+timeouts, failed frames and restarts.
+
+Received audio is played in the order of its block numbers. Late and repeated
+blocks are dropped, a gap of up to 8 blocks is left silent, and a longer one is
+only counted (`lolaMedia.audioSequence`). A sender that starts its numbering
+over is accepted after 8 blocks in a row.
 
 ### Video settings
 
@@ -329,18 +376,19 @@ shows it in a preview window:
 
 Frames with other `--video-bpp` values are reassembled and counted but not
 shown. The report's `lolaMedia.videoDisplay` counts reassembled, decoded,
-displayed and dropped frames.
+displayed and dropped frames. Closing the window keeps it closed for the rest of
+the session; the session goes on.
 
 ### Reading the outcome
 
-A live LoLa connector report stays `PARTIAL` even when the session works,
+A live connector report stays `PARTIAL` even when the session works,
 because `PASS` needs measured evidence. To see whether the run worked, read the
 report's `outcome` field, which the command also prints as an `outcome:` line:
 
 | `outcome.kind` | Meaning |
 |---|---|
 | `completed` | The session ran for its whole duration without a runtime error |
-| `stopped` | The session ended early without an error; `outcome.reason` says why, for example `peer disconnected` |
+| `stopped` | The session ended early without an error; `outcome.reason` says why: `stopped by operator`, `peer disconnected` (LoLa) or `peer sent JackTrip stop` |
 | `failed` | The session hit a runtime error; `outcome.reason` repeats `runtimeError` and the verdict is `FAIL` |
 
 Dry-run reports have no `outcome`.
@@ -348,6 +396,76 @@ Dry-run reports have no `outcome`.
 `external-connector-session-run` also drives the UltraGrid
 (`--connector ultragrid`) and JackTrip (`--connector jacktrip`) connectors. It
 rejects flags meant for a different connector.
+
+`external-connector-connection-plan-run` writes the commands for both computers.
+It puts the same `--audio-capture`, `--audio-playback`, `--video-capture` and
+`--video-display` names into both, so adapt them in the command for the second
+computer.
+
+Both send and receive inside `open-lola`. The only other program a session starts
+is the `uv` that carries the video of JackTrip `audio-video`
+(`--video-executable`), and only that one is probed by the NMP preflight.
+`--executable` has no effect. An option without effect is named in a `NOTICE` line
+on standard error. UltraGrid control is modeled only: a live run refuses
+`--ultragrid-control` other than `disabled`.
+
+These two connectors resolve a `--peer` name to one IPv4 address before they open
+a device; a name without an IPv4 address is an error. With
+`--duration-bounded-runtime true` they send at the nominal rate: a sender that
+wakes up to 100 ms late sends what it missed at once, and after a longer pause it
+leaves the missed packets out, so the peer counts them as lost. With an audio
+device as `--audio-capture`, the device sets the pace and every captured block is
+sent; a device that delivers nothing for 3 s ends the session with an error. UltraGrid sends audio and video from separate threads. Video trouble
+(a failed frame, no frame at all, none for the last second, or a source that does
+not return) is named in `runtimeError` with the verdict `FAIL`, while the audio
+goes on. UltraGrid video takes `--video-bpp` 8, 24 or 32, and
+`--ultragrid-fec` covers frames of at most 8191 fragments of 1176 bytes (for
+example 1920x1080 at 24 bpp).
+
+#### What the UltraGrid and JackTrip receivers take and play
+
+- A concrete `--peer` is the only host that is taken, also in an UltraGrid server
+  role. UltraGrid with `--ultragrid-topology direct-peer` needs one for `rx` and
+  `tx-rx`; without it the run is refused, a dry run included.
+- The first sender of valid media keeps the session: the host, for JackTrip also
+  the port. Others are refused and counted (`rejectedForeignDatagramCount`). After
+  10 s without media from it another sender may take over (`senderTakeoverCount`);
+  only the current sender's stop packet ends a JackTrip session.
+- With UltraGrid encryption configured, unencrypted media are refused
+  (`rejectedPlaintextDatagramCount`).
+- Audio blocks are played once and in order. Copies sent for redundancy fill a
+  gap only while no later block has been played. A JackTrip EMPTY header has no
+  numbers, so only the first packet of a datagram is played.
+- A sender that starts its numbering over is accepted after 8 blocks in a row.
+
+A receiving run with `--duration-bounded-runtime true` fails when no datagram
+arrived, when the audio or the video that `--media` names brought nothing usable,
+or when more than 5 % of the audio blocks or of the video frames failed. Failed blocks are those that never arrived,
+arrived too late to play, could not be decoded or were refused by the playout
+(counted as the refused share of the output blocks). Failed frames are incomplete
+ones and those of which no packet arrived; the frames cut in two by the start and
+the end of the run do not count (`videoPartialBoundaryFrameCount`). A stream is
+judged as having at least 40 blocks or frames, audio at least 2 s of blocks, so
+that one burst of 100 ms does not fail a short run. The playout holds 2 blocks
+back, has room for 8 and refuses the rest of a burst. With JackTrip,
+`--jacktrip-queue-depth N` (1 to 64) holds N blocks back and makes room for
+2N + 4, at least N + 6: more latency, more tolerance for jitter. A run with a fixed `--media-packets` count fails on
+any missing datagram or rejected media. The report counts cover the whole session;
+`datagrams` is a sample of at most 256.
+
+### Stopping a connector session
+
+Ctrl-C or SIGTERM ends `external-connector-session-run` and the NMP endpoint and
+workflow runs the way their normal end does, within a few seconds: LoLa sends
+STOP and DISCONNECT (only once the handshake is complete), JackTrip its stop
+packet, the audio devices get their settings back, `uv` is ended, and the
+report is written with `outcome.kind` `stopped` and exit status 0.
+NMP endpoints that had not started are listed with `notStarted`. A second signal
+ends the child processes and the program at once, possibly without a report.
+
+The built-in JackTrip sender sends its stop packet (63 bytes of `0xff`) five times
+whenever it stops sending. A receiving run with `--duration-bounded-runtime true`
+ends on a stop packet from the address and port its media came from.
 
 ### Control side
 
@@ -360,9 +478,19 @@ overrides that:
 | `listen` | `--role tx`, `tx-rx` or `rx` with `--lola-control-side initiator` (the default for `tx` and `tx-rx`) |
 | `connect <mac-ip>` | `--role tx`, `tx-rx` or `rx` with `--lola-control-side responder` (the default for `rx`) |
 
-A responder waits up to `--duration-seconds` for the status check and
-QUICKCONN, validates them against `--peer` and the media settings, sends the
-ACK, and then streams for `--duration-seconds`.
+Either side may be started first. The initiator repeats its message every
+0.5 s for 5 s, then every 2 s, and gives up after `--handshake-timeout` seconds
+(default 30, 1 to 3600). If its status check stays unanswered, it then repeats
+QUICKCONN for up to 5 more seconds.
+
+A responder waits up to `--duration-seconds` for the status check, and as long
+again for QUICKCONN, or `--handshake-timeout` seconds for each if that is given.
+It validates them against `--peer` and the media settings and sends the ACK.
+
+On both sides the `--duration-seconds` of the session (at most 30 days) start
+after the handshake. A REJECT or DISCONNECT from the peer ends the handshake
+with that reason. Datagrams from other hosts are ignored; the report counts them
+as `lolaControl.foreignDatagramCount`. LoLa control is UDP only.
 
 ### Same host
 
@@ -430,18 +558,18 @@ optionally followed by `: <detail>`:
 The Rust station supports 8, 16, 24 and 32 `BPS`. The macOS connector always
 announces 16, so run the Rust station with its default `--bps 16`.
 
-After `MESG_QUICKCONN_ACK`, the Rust `connect` side sends `MESG_SWITCH_ON_BB`,
-`MESG_CHAT` and `MESG_SEND_AUDIO_SIGNAL` unless `--no-extras` is set. The macOS
-connector ignores them: it lists each under
+With `--extras`, the Rust `connect` side sends `MESG_SWITCH_ON_BB`, `MESG_CHAT`
+and `MESG_SEND_AUDIO_SIGNAL` after `MESG_QUICKCONN_ACK`, and sends
+`MESG_SWITCH_OFF_BB` before `MESG_STOP_AUDIO_SIGNAL` and `MESG_DISCONNECT` at
+the end. Without it (the default, also spelled `--no-extras`) it asks nothing of
+the peer. The result's `bounce_back` and `audio_signal_active` say what was
+requested, not what the peer did. The macOS connector ignores these requests: it lists each under
 `lolaControlRetryResponder.ignoredControlMessages` in its report and does not
 treat them as errors.
 
-Two control features exist on one side only:
-
-- TCP control (`--control-transport tcp`) is macOS only. Sessions with the Rust
-  station use UDP control, the default.
-- The OSC15 control dialect (`--control-dialect osc15`) is Rust only. Sessions
-  with the macOS connector use the ASCII dialect, the Rust default.
+One control feature exists on one side only: the OSC15 control dialect
+(`--control-dialect osc15`) is Rust only. Sessions with the macOS connector use
+the ASCII dialect, the Rust default.
 
 ## Reports and validation
 

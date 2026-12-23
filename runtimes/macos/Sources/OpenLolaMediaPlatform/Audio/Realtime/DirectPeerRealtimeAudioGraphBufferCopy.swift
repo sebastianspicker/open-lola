@@ -1,34 +1,47 @@
 // Plans and performs overflow-checked channel byte copies so malformed buffer geometry cannot escape into realtime memory operations.
 import Foundation
 
-enum DirectPeerAudioChannelCopyPlanValidation {
+package enum DirectPeerAudioChannelCopyPlanValidation {
     case valid(DirectPeerAudioChannelCopyPlan)
     case invalidByteOffset
     case sourceBufferTooSmall
     case destinationBufferTooSmall
 }
 
-struct DirectPeerAudioChannelCopyPlan {
-    var sourceBaseOffset: Int
-    var sourceFrameStride: Int
-    var destinationBaseOffset: Int
-    var destinationFrameStride: Int
+package struct DirectPeerAudioChannelCopyPlan {
+    package var sourceBaseOffset: Int
+    package var sourceFrameStride: Int
+    package var destinationBaseOffset: Int
+    package var destinationFrameStride: Int
 }
 
-struct DirectPeerAudioChannelCopyEndpoint {
-    var channel: Int
-    var channelCount: Int
-    var byteCount: Int
+package struct DirectPeerAudioChannelCopyEndpoint {
+    package var channel: Int
+    package var channelCount: Int
+    package var byteCount: Int
+
+    package init(channel: Int, channelCount: Int, byteCount: Int) {
+        self.channel = channel
+        self.channelCount = channelCount
+        self.byteCount = byteCount
+    }
 }
 
-struct DirectPeerAudioChannelCopyPlanRequest {
-    var source: DirectPeerAudioChannelCopyEndpoint
-    var destination: DirectPeerAudioChannelCopyEndpoint
-    var bytesPerSample: Int
-    var frameCount: Int
+package struct DirectPeerAudioChannelCopyPlanRequest {
+    package var source: DirectPeerAudioChannelCopyEndpoint
+    package var destination: DirectPeerAudioChannelCopyEndpoint
+    package var bytesPerSample: Int
+    package var frameCount: Int
+
+    package init(source: DirectPeerAudioChannelCopyEndpoint, destination: DirectPeerAudioChannelCopyEndpoint, bytesPerSample: Int, frameCount: Int) {
+        self.source = source
+        self.destination = destination
+        self.bytesPerSample = bytesPerSample
+        self.frameCount = frameCount
+    }
 }
 
-func audioChannelCopyPlan(request: DirectPeerAudioChannelCopyPlanRequest) -> DirectPeerAudioChannelCopyPlanValidation {
+package func audioChannelCopyPlan(request: DirectPeerAudioChannelCopyPlanRequest) -> DirectPeerAudioChannelCopyPlanValidation {
     guard request.source.channel >= 0,
           request.source.channel < request.source.channelCount,
           request.destination.channel >= 0,
@@ -74,7 +87,7 @@ func audioChannelCopyPlan(request: DirectPeerAudioChannelCopyPlanRequest) -> Dir
     ))
 }
 
-func copyAudioChannelBytes(
+package func copyAudioChannelBytes(
     source: UnsafeRawPointer,
     destination: UnsafeMutableRawPointer,
     plan: DirectPeerAudioChannelCopyPlan,

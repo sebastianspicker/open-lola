@@ -284,7 +284,7 @@ extension PeerSessionRunner {
         guard case .audioPcmV2(let decodedPcm) = decoded.decodedPayload else {
             throw PeerSessionRunnerError.unsupportedControlMessage(.error)
         }
-        guard audioRouter != nil else {
+        guard audioReceiveReady else {
             throw PeerSessionRunnerError.missingAudioRouter
         }
         metrics.audioPacketsRouted += 1

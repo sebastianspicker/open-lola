@@ -44,7 +44,7 @@ public enum DirectPeerTwoPeerLocalRunReportBuilder {
         request: DirectPeerTwoPeerLocalRunReportRequest
     ) throws -> DirectPeerTwoPeerLocalRunReport {
         try request.plan.validate()
-        let results = request.processResults ?? defaultProcessResults(for: request)
+        let results = (request.processResults ?? defaultProcessResults(for: request)).map(namingRefusal)
         let report = DirectPeerTwoPeerLocalRunReport(
             .init(
                 metadata: .init(
@@ -86,6 +86,16 @@ public enum DirectPeerTwoPeerLocalRunReportBuilder {
         return report
     }
 
+    /// A refused peer exits with an error and names the other peer's reason in its log.
+    private static func namingRefusal(
+        _ result: DirectPeerTwoPeerLocalRunProcessResult
+    ) -> DirectPeerTwoPeerLocalRunProcessResult {
+        guard (result.exitCode ?? 0) != 0, let path = result.stderrPath else { return result }
+        var named = result
+        named.refusalReason = DirectPeerSessionRejectedError.reason(inErrorLogAt: path)
+        return named
+    }
+
     private static func defaultProcessResults(
         for request: DirectPeerTwoPeerLocalRunReportRequest
     ) -> [DirectPeerTwoPeerLocalRunProcessResult] {
@@ -106,6 +116,12 @@ public enum DirectPeerTwoPeerLocalRunReportBuilder {
         for request: DirectPeerTwoPeerLocalRunReportRequest,
         results: [DirectPeerTwoPeerLocalRunProcessResult]
     ) -> MeasurementVerdict {
+        // An operator stop ends peers with non-zero codes on purpose, so only an unstopped run fails on them.
+        if request.executed,
+           request.stoppedBySignal == nil,
+           results.contains(where: { ($0.exitCode ?? 0) != 0 }) {
+            return .fail
+        }
         let hasPassEvidence = request.aggregateExecuted
             && request.aggregateReportPath?.isEmpty == false
             && results.allSatisfy(DirectPeerTwoPeerChildArtifactResolver.hasCompleteArtifacts)
@@ -216,6 +232,11 @@ public enum DirectPeerTwoPeerLocalRunReportBuilder {
 
 /// Derives deterministic launch checks for peer count, role order, hosts, ports, routes, and optional SSH targets.
 public enum DirectPeerTwoPeerRunPreflight {
+    /// Longest the supervisor waits for the responder's ready file unless the operator gives a value.
+    public static func defaultReadinessDelayMilliseconds(executionMode: DirectPeerTwoPeerRunExecutionMode) -> Int {
+        executionMode == .ssh ? 20_000 : 5_000
+    }
+
     /// Whether a passing connection preflight report must be loaded before launching peer processes.
     public static func requiresConnectionPreflight(execute: Bool, requirePreflight: Bool) -> Bool {
         execute && requirePreflight
@@ -272,7 +293,12 @@ public enum DirectPeerTwoPeerRunPreflight {
                 passed: portsArePresentAndDistinct(command.arguments),
                 message: "peer command carries distinct control, audio, and video ports"
             ),
-            physicalRouteCheck(for: command)
+            physicalRouteCheck(for: command),
+            check(
+                id: "\(command.peerID)-duration",
+                passed: durationsAreBounded(command.arguments),
+                message: "peer command runs for at most \(directPeerMaximumTimeoutSeconds) seconds"
+            )
         ]
         if let sshCheck = sshTargetCheck(
             for: command,
@@ -282,6 +308,13 @@ public enum DirectPeerTwoPeerRunPreflight {
             checks.append(sshCheck)
         }
         return checks
+    }
+
+    private static func durationsAreBounded(_ arguments: [String]) -> Bool {
+        ["--duration-seconds", "--timeout-seconds"].allSatisfy { name in
+            guard let text = argumentValue(name, in: arguments) else { return true }
+            return Int(text).map { (1...directPeerMaximumTimeoutSeconds).contains($0) } ?? false
+        }
     }
 
     private static func hostCheck(

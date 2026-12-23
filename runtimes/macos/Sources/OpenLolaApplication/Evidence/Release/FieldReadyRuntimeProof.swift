@@ -101,7 +101,12 @@ public enum FieldReadyRuntimeProofRunner {
             id: "p05-field-ready-runtime-run",
             title: "P05 field-ready runtime aggregate proof",
             capturedAt: ISO8601DateFormatter().string(from: Date()),
-            runMode: .measured
+            runMode: fieldReadyRunMode(
+                integratedReport: integratedReport,
+                appShellReport: appShellReport,
+                recordingReport: recordingReport,
+                packagingReport: packagingReport
+            )
         )
         let runtimeEvidence = fieldReadyRuntimeEvidence(
             integratedReport: integratedReport,
@@ -131,9 +136,12 @@ public enum FieldReadyRuntimeProofRunner {
             notes: "Aggregate proof from \(configuration.integratedReportPath), "
                 + "\(configuration.appReportPath), \(configuration.recordingReportPath), "
                 + "and \(configuration.packagingReportPath); clean-Mac and notarized "
-                + "distribution evidence remain required before PASS."
+                + "distribution evidence remain required before PASS. Not checked by this command: "
+                + "runtime.cliAuthoritative and a device inventory report of the clean Mac "
+                + "(cleanMac.deviceInventoryReportId); no command supplies either yet."
         )
-        return FieldReadyRuntimeProofReport(.init(metadata: metadata, evidence: evidence, outcome: outcome))
+        let report = FieldReadyRuntimeProofReport(.init(metadata: metadata, evidence: evidence, outcome: outcome))
+        return downgradedUnlessPassValidates(report)
     }
 }
 
@@ -223,7 +231,7 @@ private func fieldReadyRuntimeEvidence(
 ) -> FieldReadyRuntimeEvidence {
     FieldReadyRuntimeEvidence(
         mode: fieldReadyRuntimeMode(appShellReport: appShellReport, packagingReport: packagingReport),
-        cliAuthoritative: true,
+        cliAuthoritative: false,
         cliWorkflowCanWriteReports: packagingReport.fieldReport.verdictLineRecorded,
         cliReportIds: [
             integratedReport.id,
@@ -266,9 +274,9 @@ private func fieldReadyDistributionEvidence(
 ) -> FieldReadyDistributionEvidence {
     FieldReadyDistributionEvidence(
         signingIdentityLabel: packagingReport.signing.signingIdentityLabel,
-        signingStatusRecorded: true,
+        signingStatusRecorded: packagingReport.runMode == .measured,
         notarizationStatus: fieldNotarizationStatus(packagingReport.notarization),
-        notarizationStatusRecorded: true
+        notarizationStatusRecorded: packagingReport.runMode == .measured
     )
 }
 
@@ -277,15 +285,12 @@ private func fieldReadyCleanMacEvidence(
     packagingReport: PackagingFieldTestReport
 ) -> FieldReadyCleanMacEvidence {
     let target = FieldReadyCleanMacEvidence.Target(
-        label: packagingReport.cleanMac.cleanMacTested ? "clean-mac-field-target" : "",
+        label: packagingReport.cleanMac.cleanMacTested ? packagingReport.cleanMac.installTargetLabel ?? "" : "",
         hardwareIdentifier: packagingReport.cleanMac.cleanMacTested
             ? packagingReport.cleanMac.hardwareIdentifier
             : "",
         osVersion: packagingReport.cleanMac.cleanMacTested ? packagingReport.cleanMac.osVersion : "",
-        deviceInventoryReportID: cleanMacDeviceInventoryReportId(
-            integratedReport: integratedReport,
-            packagingReport: packagingReport
-        )
+        deviceInventoryReportID: ""
     )
     let hardwareEvidence = FieldReadyCleanMacEvidence.HardwareEvidence(
         rmeDeviceVisible: packagingReport.cleanMac.audioDeviceAccessConfirmed
@@ -354,17 +359,41 @@ private func fieldNotarizationStatus(_ notarization: MacNotarizationReadiness) -
     return .notReady
 }
 
-private func cleanMacDeviceInventoryReportId(
+private func fieldReadyRunMode(
     integratedReport: IntegratedAvReport,
+    appShellReport: NativeAppShellReport,
+    recordingReport: RecordingSessionArtifactReport,
     packagingReport: PackagingFieldTestReport
-) -> String {
-    guard packagingReport.cleanMac.cleanMacTested,
-          packagingReport.cleanMac.audioDeviceAccessConfirmed,
-          integratedReport.proof?.rmeAudioDeviceVisible == true
-    else {
-        return ""
+) -> FieldReadyRuntimeRunMode {
+    let measured = integratedReport.runMode == .measured
+        && appShellReport.runMode == .measured
+        && recordingReport.runMode == .measured
+        && packagingReport.runMode == .measured
+    return measured ? .measured : .synthetic
+}
+
+/// A report a runner is about to write as PASS, which its own validator may still refuse.
+protocol PassClaimingReport {
+    var verdict: MeasurementVerdict { get set }
+    var notes: String { get set }
+    func validate() throws
+}
+
+extension E2EBenchmarkReport: PassClaimingReport {}
+extension FieldReadyRuntimeProofReport: PassClaimingReport {}
+extension HardwareValidationReport: PassClaimingReport {}
+
+func downgradedUnlessPassValidates<Report: PassClaimingReport>(_ report: Report) -> Report {
+    guard report.verdict == .pass else { return report }
+    do {
+        try report.validate()
+        return report
+    } catch {
+        var downgraded = report
+        downgraded.verdict = .partial
+        downgraded.notes += " PASS blocked: \(error)."
+        return downgraded
     }
-    return "\(integratedReport.id)-clean-mac-device-inventory"
 }
 
 private func fieldReadyRuntimeVerdict(

@@ -73,6 +73,14 @@ jobs:
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP/open-lola-bin" actionlint
           echo "$RUNNER_TEMP/open-lola-bin" >> "$GITHUB_PATH"
           test "$("$RUNNER_TEMP/open-lola-bin/actionlint" -version | head -n 1)" = "1.7.12"
+      - name: Lint shell scripts
+        run: make shellcheck
+      - name: Verify documentation and source comments
+        run: |
+          bash tools/verify-docs.sh
+          python tools/verify_source_documentation.py
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
       - name: Run repository code-quality gate
         run: make code-quality
       - name: Run code-quality verifier fixtures

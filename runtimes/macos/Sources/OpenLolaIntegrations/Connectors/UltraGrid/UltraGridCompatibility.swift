@@ -206,13 +206,7 @@ public enum UltraGridCompatibility {
         // swiftlint:disable:next identifier_name
         iv: Data? = nil
     ) throws -> RTPPacket {
-        try encryptedPacket(
-            packet,
-            encryptedPayloadType: encryptedAudioPayloadType,
-            mediaHeaderByteCount: UltraGridAudioPayloadHeader.byteCount,
-            configuration: configuration,
-            iv: iv
-        )
+        try encryptedAudioPacket(packet, cipher: UltraGridMediaCipher(configuration), iv: iv)
     }
 
     public static func encryptedVideoPacket(
@@ -221,11 +215,35 @@ public enum UltraGridCompatibility {
         // swiftlint:disable:next identifier_name
         iv: Data? = nil
     ) throws -> RTPPacket {
+        try encryptedVideoPacket(packet, cipher: UltraGridMediaCipher(configuration), iv: iv)
+    }
+
+    static func encryptedAudioPacket(
+        _ packet: RTPPacket,
+        cipher: UltraGridMediaCipher,
+        // swiftlint:disable:next identifier_name
+        iv: Data? = nil
+    ) throws -> RTPPacket {
+        try encryptedPacket(
+            packet,
+            encryptedPayloadType: encryptedAudioPayloadType,
+            mediaHeaderByteCount: UltraGridAudioPayloadHeader.byteCount,
+            cipher: cipher,
+            iv: iv
+        )
+    }
+
+    static func encryptedVideoPacket(
+        _ packet: RTPPacket,
+        cipher: UltraGridMediaCipher,
+        // swiftlint:disable:next identifier_name
+        iv: Data? = nil
+    ) throws -> RTPPacket {
         try encryptedPacket(
             packet,
             encryptedPayloadType: encryptedVideoPayloadType,
             mediaHeaderByteCount: UltraGridVideoPayloadHeader.byteCount,
-            configuration: configuration,
+            cipher: cipher,
             iv: iv
         )
     }
@@ -234,7 +252,7 @@ public enum UltraGridCompatibility {
         _ input: RTPPacket,
         encryptedPayloadType: UInt8,
         mediaHeaderByteCount: Int,
-        configuration: UltraGridEncryptionConfiguration,
+        cipher: UltraGridMediaCipher,
         // swiftlint:disable:next identifier_name
         iv: Data?
     ) throws -> RTPPacket {
@@ -245,12 +263,7 @@ public enum UltraGridCompatibility {
         }
         let mediaHeader = packet.payload[..<mediaHeaderByteCount]
         let plaintext = packet.payload[mediaHeaderByteCount..<packet.payload.count]
-        let ciphertext = try UltraGridOpenSSLEncryption.encrypt(
-            plaintext: plaintext,
-            aad: mediaHeader,
-            configuration: configuration,
-            iv: iv
-        )
+        let ciphertext = try cipher.seal(plaintext, mediaHeader, iv)
         var payload = Data(mediaHeader)
         payload.append(UltraGridCryptoPayloadHeader().encoded())
         payload.append(ciphertext)
@@ -281,30 +294,27 @@ public enum UltraGridCompatibility {
     }
 
     public static func recoverVideoFragments(from packets: [RTPPacket]) throws -> [UltraGridVideoRawFragmentPayload] {
-        try UltraGridFECRecovery.recoverVideoFragments(from: packets)
+        try UltraGridFECRecovery.recoverVideoFragments(from: packets.map(UltraGridVideoPacket.init))
     }
 
     public static func reassembleVideoFrame(_ fragments: [UltraGridVideoRawFragmentPayload]) throws -> Data {
         try reassembleRawVideoFrame(fragments).payload
     }
 
-    static func reassembleReceivedVideoFrame(from packets: [RTPPacket]) throws -> UltraGridReassembledRawVideoFrame {
-        var firstRawPacket: RTPPacket?
-        var firstHeader: UltraGridVideoPayloadHeader?
-        for packet in packets where packet.header.payloadType == videoPayloadType {
-            firstHeader = try UltraGridVideoRawFragmentPayload.decode(packet.payload).header
-            firstRawPacket = packet
-            break
-        }
-        guard let firstRawPacket, let firstHeader else {
+    /// The reassembled `payload` under the header and number of the frame's first raw packet.
+    static func receivedVideoFrame(
+        _ payload: Data,
+        from packets: [UltraGridVideoPacket]
+    ) throws -> UltraGridReassembledRawVideoFrame {
+        // Told by what was decoded: `--ultragrid-video-payload-type` may give raw video another number.
+        guard let first = packets.first(where: { $0.fragment != nil }), let header = first.fragment?.header else {
             throw UltraGridCompatibilityError.reassemblyIncomplete(missing: [0])
         }
-        let reassembled = try reassembleRawVideoFrame(try recoverVideoFragments(from: packets))
         return UltraGridReassembledRawVideoFrame(
-            header: firstHeader,
-            sequenceNumber: firstRawPacket.header.sequenceNumber,
-            timestamp: firstRawPacket.header.timestamp,
-            payload: reassembled.payload
+            header: header,
+            sequenceNumber: first.rtp.header.sequenceNumber,
+            timestamp: first.rtp.header.timestamp,
+            payload: payload
         )
     }
 

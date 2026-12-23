@@ -76,6 +76,8 @@ public enum LatencyBenchmarkValidationError: Error, Equatable, Sendable,
     case passExceedsLossThreshold(value: Double, threshold: Double)
     case passExceedsCpuThreshold(value: Double, threshold: Double)
     case passExceedsUnderrunThreshold(value: Int, threshold: Int)
+    case passRequiresMeasuredField(String)
+    case passContradiction(PassContradiction)
     case passExceedsDroppedFrameThreshold(value: Int, threshold: Int)
     case passExceedsAllocationWarningThreshold(value: Int, threshold: Int)
     case passExceedsThreadWarningThreshold(value: Int, threshold: Int)
@@ -160,13 +162,14 @@ public struct LatencyBenchmarkLossMetrics: Codable, Equatable, Sendable {
 
 /// Captures measured metrics required to validate, interpret, and reproduce a latency benchmark result.
 public struct LatencyBenchmarkFaultMetrics: Codable, Equatable, Sendable {
-    public var underruns: Int
+    /// Nil when no playout was run or counted.
+    public var underruns: Int?
     public var overruns: Int
     public var missedDeadlines: Int
     public var droppedFrames: Int
 
     public init(
-        underruns: Int,
+        underruns: Int?,
         overruns: Int,
         missedDeadlines: Int,
         droppedFrames: Int
@@ -248,19 +251,28 @@ public struct LatencyBenchmarkThresholds: Codable, Equatable, Sendable {
         public let droppedFrameMaxCount: Int
         public let allocationWarningMaxCount: Int
         public let threadWarningMaxCount: Int
+        public let missedDeadlineMaxCount: Int?
+        public let overrunMaxCount: Int?
+        public let latePacketMaxCount: Int?
 
         public init(
             cpuP99MaxPercent: Double,
             underrunMaxCount: Int,
             droppedFrameMaxCount: Int,
             allocationWarningMaxCount: Int,
-            threadWarningMaxCount: Int
+            threadWarningMaxCount: Int,
+            missedDeadlineMaxCount: Int? = nil,
+            overrunMaxCount: Int? = nil,
+            latePacketMaxCount: Int? = nil
         ) {
             self.cpuP99MaxPercent = cpuP99MaxPercent
             self.underrunMaxCount = underrunMaxCount
             self.droppedFrameMaxCount = droppedFrameMaxCount
             self.allocationWarningMaxCount = allocationWarningMaxCount
             self.threadWarningMaxCount = threadWarningMaxCount
+            self.missedDeadlineMaxCount = missedDeadlineMaxCount
+            self.overrunMaxCount = overrunMaxCount
+            self.latePacketMaxCount = latePacketMaxCount
         }
     }
 
@@ -274,6 +286,10 @@ public struct LatencyBenchmarkThresholds: Codable, Equatable, Sendable {
     public var droppedFrameMaxCount: Int
     public var allocationWarningMaxCount: Int
     public var threadWarningMaxCount: Int
+    // Missing in older reports, which means zero.
+    public var missedDeadlineMaxCount: Int?
+    public var overrunMaxCount: Int?
+    public var latePacketMaxCount: Int?
 
     public init(
         targets: Targets,
@@ -289,6 +305,9 @@ public struct LatencyBenchmarkThresholds: Codable, Equatable, Sendable {
         self.droppedFrameMaxCount = limits.droppedFrameMaxCount
         self.allocationWarningMaxCount = limits.allocationWarningMaxCount
         self.threadWarningMaxCount = limits.threadWarningMaxCount
+        self.missedDeadlineMaxCount = limits.missedDeadlineMaxCount
+        self.overrunMaxCount = limits.overrunMaxCount
+        self.latePacketMaxCount = limits.latePacketMaxCount
     }
 }
 

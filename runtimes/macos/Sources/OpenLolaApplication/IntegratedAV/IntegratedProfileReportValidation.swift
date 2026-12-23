@@ -51,7 +51,7 @@ extension IntegratedProfileReport {
         try requireIntegratedProfileNonEmpty(option.costReportId, "profileOptions.costReportId")
         try requireIntegratedProfileNonEmpty(option.notes, "profileOptions.notes")
         try requireIntegratedProfileNonNegative(
-            option.latencyCostMicroseconds,
+            option.latencyCostMicroseconds ?? 0,
             "profileOptions.latencyCostMicroseconds"
         )
 
@@ -66,10 +66,11 @@ extension IntegratedProfileReport {
         if !option.features.isEmpty {
             throw IntegratedProfileValidationError.defaultProfileHasFeatures
         }
-        if option.latencyCostMicroseconds != 0 {
-            throw IntegratedProfileValidationError.defaultProfileHasLatencyCost(
-                option.latencyCostMicroseconds
-            )
+        guard let latencyCost = option.latencyCostMicroseconds else {
+            throw IntegratedProfileValidationError.emptyField("profileOptions.latencyCostMicroseconds")
+        }
+        if latencyCost != 0 {
+            throw IntegratedProfileValidationError.defaultProfileHasLatencyCost(latencyCost)
         }
     }
 
@@ -160,7 +161,7 @@ extension IntegratedProfileReport {
             }
             try requireIntegratedProfileNonEmpty(row.reportId, "benchmarkMatrix.reportId")
             try requireIntegratedProfileNonEmpty(row.notes, "benchmarkMatrix.notes")
-            try validateMetrics(row.metrics, scenario: row.scenario)
+            try validateMetrics(row.metrics)
         }
         for scenario in requiredIntegratedProfileBenchmarkScenarios
             where !seen.contains(scenario) {
@@ -172,19 +173,15 @@ extension IntegratedProfileReport {
     }
 
     private func validateMetrics(
-        _ metrics: IntegratedProfileBenchmarkMetrics,
-        scenario: IntegratedProfileBenchmarkScenario
+        _ metrics: IntegratedProfileBenchmarkMetrics
     ) throws {
-        try requireIntegratedProfileNonNegative(
-            metrics.audioLatencyP99Microseconds,
-            "benchmarkMatrix.metrics.audioLatencyP99Microseconds"
-        )
         try requireIntegratedProfileNonNegative(
             metrics.droppedVideoFrames,
             "benchmarkMatrix.metrics.droppedVideoFrames"
         )
         // Unmeasured (nil) metrics are skipped here; the PASS gate rejects them separately.
         let doubles: [(String, Double?)] = [
+            ("audioLatencyP99Microseconds", metrics.audioLatencyP99Microseconds),
             ("audioJitterP99Microseconds", metrics.audioJitterP99Microseconds),
             ("cueTimingP99Microseconds", metrics.cueTimingP99Microseconds),
             ("residentMemoryMegabytes", metrics.residentMemoryMegabytes),
@@ -206,9 +203,6 @@ extension IntegratedProfileReport {
         }
         if let cpuP99Percent = metrics.cpuP99Percent {
             try requireIntegratedProfilePercent(cpuP99Percent, "benchmarkMatrix.metrics.cpuP99Percent")
-        }
-        if metrics.durationMismatch {
-            throw IntegratedProfileValidationError.benchmarkDurationMismatch(scenario)
         }
     }
 
@@ -296,6 +290,9 @@ extension IntegratedProfileReport {
             guard row.physicalEvidence else {
                 throw IntegratedProfileValidationError.passWithoutPhysicalBenchmarkScenario(scenario)
             }
+            if row.metrics.durationMismatch {
+                throw IntegratedProfileValidationError.benchmarkDurationMismatch(scenario)
+            }
             if let field = row.metrics.unmeasuredFields.first {
                 throw IntegratedProfileValidationError.passRequiresMeasuredField(
                     "benchmarkMatrix[\(scenario.rawValue)].metrics.\(field)"
@@ -309,22 +306,35 @@ extension IntegratedProfileReport {
         for (profile, scenario) in integratedProfileCostScenarios {
             let option = try profileOption(for: profile)
             let row = try benchmarkRow(for: scenario)
-            let observed = row.metrics.audioLatencyP99Microseconds
-                - audioOnly.metrics.audioLatencyP99Microseconds
+            let observed = try passLatency(of: row) - passLatency(of: audioOnly)
             if observed < 0 {
                 throw IntegratedProfileValidationError.passProfileLatencyBelowAudioOnly(
                     profile: profile,
                     observedMicroseconds: observed
                 )
             }
-            if option.latencyCostMicroseconds < observed {
+            guard let reported = option.latencyCostMicroseconds else {
+                throw IntegratedProfileValidationError.passRequiresMeasuredField(
+                    "profileOptions[\(profile.rawValue)].latencyCostMicroseconds"
+                )
+            }
+            if reported < observed {
                 throw IntegratedProfileValidationError.passUnderreportsProfileLatencyCost(
                     profile: profile,
-                    reportedMicroseconds: option.latencyCostMicroseconds,
+                    reportedMicroseconds: reported,
                     observedMicroseconds: observed
                 )
             }
         }
+    }
+
+    private func passLatency(of row: IntegratedProfileBenchmarkRow) throws -> Double {
+        guard let latency = row.metrics.audioLatencyP99Microseconds else {
+            throw IntegratedProfileValidationError.passRequiresMeasuredField(
+                "benchmarkMatrix[\(row.scenario.rawValue)].metrics.audioLatencyP99Microseconds"
+            )
+        }
+        return latency
     }
 
     private func profileOption(for label: IntegratedProfileLabel) throws -> IntegratedProfileOption {
@@ -348,6 +358,7 @@ extension IntegratedProfileBenchmarkMetrics {
     /// Names the metrics no subordinate report measured; a PASS row requires this list to be empty.
     var unmeasuredFields: [String] {
         let measured: [(String, Bool)] = [
+            ("audioLatencyP99Microseconds", audioLatencyP99Microseconds != nil),
             ("audioJitterP99Microseconds", audioJitterP99Microseconds != nil),
             ("lostPackets", lostPackets != nil),
             ("latePackets", latePackets != nil),

@@ -55,6 +55,10 @@ pub fn load_session_ssn(path: impl AsRef<Path>) -> Result<SessionProfile, Profil
     let body = strip_header(&text);
     match serde_json::from_str::<Value>(&body) {
         Ok(value) => load_open_json(&value),
+        // The header or an opening brace says which format was meant.
+        Err(error) if text.starts_with(HEADER) || body.trim_start().starts_with('{') => {
+            Err(ProfileError::Json(error))
+        }
         Err(_) => parse_lastsnn_ini(&text),
     }
 }
@@ -88,8 +92,15 @@ fn load_open_json(value: &Value) -> Result<SessionProfile, ProfileError> {
 }
 
 fn strip_header(text: &str) -> String {
+    // Comment lines stay as empty lines so that JSON errors name the file's line.
     text.lines()
-        .filter(|line| !line.trim_start().starts_with('#'))
+        .map(|line| {
+            if line.trim_start().starts_with('#') {
+                ""
+            } else {
+                line
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }

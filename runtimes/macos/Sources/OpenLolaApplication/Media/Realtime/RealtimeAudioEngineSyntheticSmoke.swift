@@ -95,5 +95,5 @@ public enum RealtimeAudioEngineSyntheticSmoke {
 
     private static let syntheticRealtimeAudioNotes =
         "Synthetic source validation only; RME hardware, Core Audio callback " +
-        "ownership, and two-Mac route measurement remain open."
+        "ownership, and two-Mac route measurement remain open. Callback allocations were not measured."
 }

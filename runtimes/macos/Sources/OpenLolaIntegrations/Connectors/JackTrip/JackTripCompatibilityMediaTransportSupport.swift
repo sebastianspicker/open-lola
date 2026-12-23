@@ -7,6 +7,8 @@ import OpenLolaMediaPlatform
 import Foundation
 import OpenLolaMediaPlatform
 
+let jackTripPeerStopReason = "peer sent JackTrip stop"
+
 final class JackTripConcurrentTransmitTask: @unchecked Sendable {
     private let transmit: () throws -> Int
     private let lock = NSLock()
@@ -81,13 +83,15 @@ final class JackTripBoundSocketLease: @unchecked Sendable {
     }
 }
 
-private struct JackTripSocketReceiveLoopState {
+struct JackTripSocketReceiveLoopState {
     let deadlineNanoseconds: UInt64
     var received: [JackTripCompatibilityDatagram] = []
     var buffer: [UInt8] = []
     var stopControlDatagramCount = 0
     var receivedDatagramCount = 0
-    var rejectedDatagramCount = 0
+    var refusals = ExternalConnectorRefusals()
+    /// Whose media this session plays; only its stop packet ends the session.
+    var sources: ExternalConnectorSourceLock
 
     mutating func retain(_ datagram: JackTripCompatibilityDatagram) {
         guard received.count < JackTripMediaReceiveRequest.maximumRetainedReceiveEvidenceDatagrams else {
@@ -101,12 +105,14 @@ private struct JackTripSocketReceiveLoopState {
             datagrams: received,
             stopControlDatagramCount: stopControlDatagramCount,
             receivedDatagramCount: receivedDatagramCount,
-            rejectedDatagramCount: rejectedDatagramCount
+            rejectedDatagramCount: refusals.total,
+            refusals: refusals,
+            senderTakeoverCount: sources.takeoverCount
         )
     }
 }
 
-private struct JackTripIncomingDatagram {
+struct JackTripIncomingDatagram {
     let data: Data
     let host: String
     let port: UInt16
@@ -120,9 +126,11 @@ enum JackTripSocketReceiveLoop {
     ) throws -> JackTripCompatibilityReceiveResult {
         var state = JackTripSocketReceiveLoopState(
             deadlineNanoseconds: request.exchangeDeadlineNanoseconds
-                ?? jackTripExchangeDeadlineNanoseconds(timeoutSeconds: request.timeoutSeconds)
+                ?? jackTripExchangeDeadlineNanoseconds(timeoutSeconds: request.timeoutSeconds),
+            sources: ExternalConnectorSourceLock(peer: request.peer)
         )
-        while DispatchTime.now().uptimeNanoseconds < state.deadlineNanoseconds {
+        while DispatchTime.now().uptimeNanoseconds < state.deadlineNanoseconds,
+              request.cancellation?.isCancelled != true {
             let transmitSnapshot = concurrentTransmit?.snapshot()
             if transmitSnapshot != nil {
                 concurrentTransmit?.consumeReadiness()
@@ -183,17 +191,28 @@ enum JackTripSocketReceiveLoop {
         }
     }
 
-    private static func process(
+    /// One datagram from the network. Another sender's is refused before it is decoded; only one that
+    /// decodes can make its sender the one of the session.
+    static func process(
         _ datagram: JackTripIncomingDatagram,
         request: JackTripMediaReceiveRequest,
         state: inout JackTripSocketReceiveLoopState
     ) {
-        guard request.peer == "0.0.0.0" || datagram.host == request.peer else {
-            state.rejectedDatagramCount += 1
+        guard state.sources.allowsHost(datagram.host) else {
+            state.refusals.refuseForeign()
             return
         }
         guard !isStopControlDatagram(datagram.data) else {
             state.stopControlDatagramCount += 1
+            // Fixed-count runs only count it; any other source is not the peer whose media is played.
+            if request.runUntilDeadline, state.sources.isHolder(host: datagram.host, port: datagram.port) {
+                request.cancellation?.cancel(reason: jackTripPeerStopReason)
+            }
+            return
+        }
+        let now = request.nowNanoseconds()
+        guard state.sources.admits(host: datagram.host, port: datagram.port, now: now) else {
+            state.refusals.refuseForeign()
             return
         }
         let packets: [JackTripAudioPacket]
@@ -204,7 +223,7 @@ enum JackTripSocketReceiveLoop {
                 emptyHeaderTemplate: request.emptyHeaderTemplate
             )
         } catch {
-            state.rejectedDatagramCount += 1
+            state.refusals.refuse(error)
             return
         }
         let decoded = JackTripCompatibilityDatagram(
@@ -215,6 +234,9 @@ enum JackTripSocketReceiveLoop {
             packets: packets
         )
         state.receivedDatagramCount += 1
+        if state.sources.accept(host: datagram.host, port: datagram.port, now: now) {
+            request.audioSink?.senderChanged()
+        }
         request.audioSink?.consume(decoded)
         state.retain(decoded)
     }
@@ -286,6 +308,8 @@ enum JackTripSocketReceiveLoop {
         let usesPollingWait = concurrentTransmit != nil
             && transmitSnapshot == nil
             && concurrentTransmit?.readinessDescriptor == nil
-        return usesPollingWait ? min(1_000, remainingMicroseconds) : remainingMicroseconds
+        return usesPollingWait
+            ? min(1_000, remainingMicroseconds)
+            : min(UInt64(lolaSessionCancellationPollSeconds * 1_000_000), remainingMicroseconds)
     }
 }

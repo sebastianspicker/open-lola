@@ -237,6 +237,18 @@ func externalConnectorExitStatus(from waitStatus: Int32?) -> Int32? {
     return waitStatus
 }
 
-func externalConnectorPipePrefix(_ capture: BoundedPipeCapture) -> String {
-    capture.prefix()
+/// The signal that ended the child, or nil for one that exited by itself.
+func externalConnectorTerminationSignal(from waitStatus: Int32?) -> Int32? {
+    guard let waitStatus else { return nil }
+    let signal = waitStatus & externalConnectorWaitStatusSignalMask
+    return signal == 0 || signal == externalConnectorWaitStatusStoppedMarker ? nil : signal
+}
+
+func externalConnectorSignalDescription(_ signal: Int32) -> String {
+    let names: [Int32: String] = [
+        SIGHUP: "SIGHUP", SIGINT: "SIGINT", SIGQUIT: "SIGQUIT", SIGILL: "SIGILL", SIGTRAP: "SIGTRAP",
+        SIGABRT: "SIGABRT", SIGFPE: "SIGFPE", SIGKILL: "SIGKILL", SIGBUS: "SIGBUS", SIGSEGV: "SIGSEGV",
+        SIGPIPE: "SIGPIPE", SIGALRM: "SIGALRM", SIGTERM: "SIGTERM"
+    ]
+    return "ended by signal \(signal)" + (names[signal].map { " (\($0))" } ?? "")
 }

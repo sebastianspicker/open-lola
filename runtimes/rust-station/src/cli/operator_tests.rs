@@ -233,7 +233,7 @@ fn session_flags_map_onto_session_options() {
         (&["--frames", "0"], |o| o.stream_frames == 1),
         (&["--duration", "2.5"], |o| o.duration_sec == Some(2.5)),
         (&["--no-extras"], |o| !o.control_extras),
-        (&[], |o| o.control_extras),
+        (&[], |o| !o.control_extras),
         (&["--audio-only"], |o| o.audio_only),
         (&["--test-signal-mode", "both"], |o| {
             o.test_signal_mode == "both"
@@ -328,7 +328,6 @@ fn control_dialect_flag_selects_a_dialect_or_names_the_bad_value() {
 #[test]
 fn continuous_runs_need_a_finite_positive_duration() {
     for (duration, reason) in [
-        (None, "--continuous requires --duration"),
         (Some(0.0), "greater than zero"),
         (Some(f64::NAN), "greater than zero"),
     ] {

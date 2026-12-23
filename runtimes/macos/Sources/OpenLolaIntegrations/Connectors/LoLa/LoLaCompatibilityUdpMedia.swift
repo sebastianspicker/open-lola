@@ -221,21 +221,31 @@ public enum LoLaUdpMediaReceiveRunner {
         configuration: LoLaUdpMediaReceiveRunConfiguration,
         receiver: LoLaUdpMediaReceiver
     ) throws -> LoLaCompatibilityMediaSessionReport {
+        var partial: [LoLaUdpMediaDatagram] = []
         do {
-            let datagrams = try receiver.receive(
-                maxDatagrams: configuration.maxDatagrams,
-                localHost: configuration.localHost,
-                peer: configuration.peer,
-                audioPort: configuration.audioPort,
-                videoPort: configuration.videoPort
-            )
+            let datagrams: [LoLaUdpMediaDatagram]
+            if let socketReceiver = receiver as? LoLaSocketUdpMediaReceiver {
+                datagrams = try socketReceiver.receive(
+                    request: LoLaUdpMediaReceiveRequest(configuration: configuration),
+                    afterBind: { _ in },
+                    onTimeout: { partial = $0 }
+                )
+            } else {
+                datagrams = try receiver.receive(
+                    maxDatagrams: configuration.maxDatagrams,
+                    localHost: configuration.localHost,
+                    peer: configuration.peer,
+                    audioPort: configuration.audioPort,
+                    videoPort: configuration.videoPort
+                )
+            }
             do {
                 return try report(configuration: configuration, datagrams: datagrams)
             } catch {
                 return failureReport(configuration: configuration, error: error, receivedDatagramCount: datagrams.count)
             }
         } catch ExternalConnectorSessionError.receiveTimedOut {
-            return timeoutReport(configuration: configuration)
+            return timeoutReport(configuration: configuration, received: partial)
         } catch {
             return failureReport(configuration: configuration, error: error, receivedDatagramCount: nil)
         }
@@ -261,13 +271,10 @@ public enum LoLaUdpMediaBidirectionalRunner {
                 configuration: configuration, cancellation: cancellation, videoSink: videoSink
             )
         }
-        let transmitter: LoLaUdpMediaTransmitter = configuration.dryRun
-            ? LoLaMemoryUdpMediaTransmitter()
-            : LoLaSocketUdpMediaTransmitter()
-        let receiver: LoLaUdpMediaReceiver = configuration.dryRun
-            ? LoLaMemoryUdpMediaReceiver(datagrams: try syntheticBidirectionalReceiveDatagrams(configuration))
-            : LoLaSocketUdpMediaReceiver(timeoutSeconds: configuration.durationSeconds)
-        return try run(configuration: configuration, transmitter: transmitter, receiver: receiver)
+        let receiver = LoLaMemoryUdpMediaReceiver(
+            datagrams: try syntheticBidirectionalReceiveDatagrams(configuration)
+        )
+        return try run(configuration: configuration, transmitter: LoLaMemoryUdpMediaTransmitter(), receiver: receiver)
     }
 
     public static func run(
@@ -286,7 +293,7 @@ public enum LoLaUdpMediaBidirectionalRunner {
             configuration: receiveConfiguration,
             receiver: receiver
         )
-        return makeLoLaMediaSessionReport(LoLaCompatibilityMediaSessionReportDraft(
+        var report = makeLoLaMediaSessionReport(LoLaCompatibilityMediaSessionReportDraft(
             id: "lola-udp-media-tx-rx",
             role: .txRx,
             mediaMode: configuration.mediaMode,
@@ -306,6 +313,8 @@ public enum LoLaUdpMediaBidirectionalRunner {
                 + "RX evidence: \(rx.notes) PASS still requires matching Windows LoLa "
                 + "payload grammar and measured bidirectional AV evidence."
         ))
+        report.receivedMedia = rx.receivedMedia
+        return report
     }
 
     private static func runSocketBidirectional(
@@ -331,6 +340,10 @@ public enum LoLaUdpMediaBidirectionalRunner {
             audioFreshness: exchange.audioFreshnessCounters.snapshot
         )
         report.videoDisplay = videoDisplay?.finish()
+        report.videoCapture = txReport.videoCapture
+        report.receivedMedia = receiver.receivedMedia
+        report.countLiveSession(received: exchange.audioFreshnessCounters.snapshot, sent: txReport)
+        report.audioSequence = exchange.audioBridge.map { LoLaAudioSequenceReport($0.snapshot.playoutSequence) }
         if let reason = exchange.cancellation.reason {
             report.notes += " Receive ended before the session deadline: \(reason)."
         }
@@ -379,7 +392,7 @@ public enum LoLaUdpMediaBidirectionalRunner {
                     try enqueueLoLaLiveAudioIfNeeded(datagram, audioBridge: audioBridge)
                 }
             )
-            return try LoLaUdpMediaReceiveRunner.report(
+            return LoLaUdpMediaReceiveRunner.liveReport(
                 configuration: exchange.receiveConfiguration,
                 datagrams: datagrams
             )
@@ -425,24 +438,6 @@ private func transmitSocketBidirectional(
     deadline: DispatchTime,
     cancellation: LoLaSessionCancellation
 ) throws -> LoLaCompatibilityMediaSessionReport {
-    if shouldUseLoLaLiveSocketTransmitter(configuration) {
-        return try LoLaSocketUdpMediaLiveTransmitter().transmit(
-            configuration: configuration,
-            audioBridge: audioBridge,
-            socketForPort: { port in sockets.socket(for: port == configuration.audioPort ? .audio : .video) },
-            deadline: deadline,
-            cancellation: cancellation
-        )
-    }
-    if configuration.mediaMode.hasVideo, configuration.lolaVideoPayload != .generated {
-        return try LoLaUdpMediaTransmitRunner.run(
-            sessionConfiguration: configuration,
-            transmitter: LoLaSocketUdpMediaTransmitter(
-                boundSocketForDatagram: { sockets.socket(for: $0.stream) },
-                deadline: deadline
-            )
-        )
-    }
     return try LoLaSocketUdpMediaLiveTransmitter().transmit(
         configuration: configuration,
         audioBridge: audioBridge,

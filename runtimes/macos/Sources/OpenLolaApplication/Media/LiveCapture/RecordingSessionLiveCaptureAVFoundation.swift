@@ -40,12 +40,15 @@ enum AVFoundationRawVideoRecorder {
         )
         let collector = AVFoundationSampleBufferCollector(
             stream: AVFoundationSampleBufferStreamConfiguration(queueDepth: selection.queueDepth, streamID: selection.streamID, frameRate: videoFrameRate(from: selection.frameRate)),
-            rawCapture: AVFoundationSampleBufferRawCaptureConfiguration(captureRawFrames: true, maxRetainedRawFrameCount: maxFrames)
+            rawCapture: AVFoundationSampleBufferRawCaptureConfiguration(
+                captureRawFrames: true, maxRetainedRawFrameCount: maxFrames, keepsFirstRawFrames: true
+            )
         )
         let captureSession = try makeAVFoundationCaptureSession(
             device: selected,
             collector: collector,
-            requestedFrameRate: selection.frameRate
+            requestedFrameRate: selection.frameRate,
+            outputsBGRA: true
         )
         var didStartSession = false
         defer {
@@ -54,12 +57,41 @@ enum AVFoundationRawVideoRecorder {
             }
             captureSession.restoreDevice(logger: AVFoundationVideoCaptureRunner.logger)
         }
-        captureSession.session.startRunning()
-        didStartSession = true
-        RecordingLiveCaptureWait.wait(durationSeconds: durationSeconds, cancellation: stop)
-        captureSession.session.stopRunning()
-        didStartSession = false
+        return try record(
+            collector: collector,
+            durationSeconds: durationSeconds,
+            stop: stop,
+            start: {
+                captureSession.session.startRunning()
+                didStartSession = true
+            },
+            stopSession: {
+                captureSession.session.stopRunning()
+                didStartSession = false
+            }
+        )
+    }
+
+    /// The take of a configured session. It ends early when the first second brought only unreadable frames.
+    static func record(
+        collector: AVFoundationSampleBufferCollector,
+        durationSeconds: Int,
+        stop: DispatchSemaphore,
+        start: () -> Void,
+        stopSession: () -> Void
+    ) throws -> RecordingCapturedVideo {
+        start()
+        let firstSecondEnd = DispatchTime.now() + .seconds(1)
+        RecordingLiveCaptureWait.wait(
+            durationSeconds: durationSeconds, cancellation: stop, started: { collector.hasReceivedFrames }
+        ) {
+            DispatchTime.now() >= firstSecondEnd ? collector.unreadableRawFrameReason() : nil
+        }
+        stopSession()
         guard let artifact = collector.rawVideoArtifact() else {
+            if let reason = collector.unreadableRawFrameReason() {
+                throw RecordingLiveCaptureError.videoFramesUnreadable(reason)
+            }
             throw VideoCaptureProbeError.captureUnavailable
         }
         return artifact

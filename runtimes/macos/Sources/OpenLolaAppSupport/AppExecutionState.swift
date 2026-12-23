@@ -10,6 +10,7 @@ enum AppExecutionPhase: Equatable {
     case stopRequested
     case validationRunning
     case validationPassed
+    case validationPartial
     case validationFailed
     case runFinished
     case runFailed
@@ -23,9 +24,17 @@ enum AppExecutionKind: Equatable {
     case unsupportedExternalConnector
 }
 
+/// How a run's process ended; a failed or stopped run is never shown as completed.
+enum AppRunEnding: Equatable {
+    case completed
+    case failed
+    case stopped
+}
+
 enum AppValidationResult: Equatable {
     case unknown
     case passed
+    case partial
     case failed
 
     var displayTitle: String {
@@ -34,6 +43,8 @@ enum AppValidationResult: Equatable {
             return "UNKNOWN"
         case .passed:
             return "PASSED"
+        case .partial:
+            return "PARTIAL"
         case .failed:
             return "FAILED"
         }
@@ -83,11 +94,11 @@ enum AppRuntimeEvidenceInvalidationPolicy {
     ) -> AppRuntimeEvidenceInvalidationFingerprint {
         AppRuntimeEvidenceInvalidationFingerprint(
             sessionMode: surface.sessionMode,
-            inventory: surface.inventory,
-            remoteInventory: surface.remoteInventory,
+            selection: surface.inventory.selection,
+            remoteSelection: surface.remoteInventory.selection,
             remoteOrchestrationEnabled: surface.remoteOrchestrationEnabled,
             startsLongRunningProcess: surface.startsLongRunningProcess,
-            directPeerCommandFields: surface.directPeerCommandFields,
+            directPeerCommandFields: surface.directPeerCommandFields.localRehearsal,
             windowsLoLaPeerFields: surface.windowsLoLaPeerFields,
             jackTripPeerFields: surface.jackTripPeerFields,
             ultraGridPeerFields: surface.ultraGridPeerFields
@@ -98,8 +109,8 @@ enum AppRuntimeEvidenceInvalidationPolicy {
 // swiftlint:disable:next type_name
 private struct AppRuntimeEvidenceInvalidationFingerprint: Equatable {
     var sessionMode: NativeAppShellSessionMode
-    var inventory: NativeAppShellLocalMediaInventory
-    var remoteInventory: NativeAppShellLocalMediaInventory
+    var selection: NativeAppShellLocalMediaSelection
+    var remoteSelection: NativeAppShellLocalMediaSelection
     var remoteOrchestrationEnabled: Bool
     var startsLongRunningProcess: Bool
     var directPeerCommandFields: NativeAppShellDirectPeerCommandFields

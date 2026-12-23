@@ -197,10 +197,6 @@ public struct VideoStreamDescription: Codable, Equatable, Sendable {
         direction != .disabled && role != .disabled && transportFormat != .disabled
     }
 
-    public var canSendMedia: Bool {
-        isEnabled && captureEnabled
-    }
-
     public var estimatedBandwidthMegabitsPerSecond: Double {
         guard frameRate.denominator > 0 else {
             return 0

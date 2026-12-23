@@ -65,7 +65,6 @@ pub struct StationUIState {
     pub tx_audio_level: u8,
     pub input_offset: u32,
     pub local_audio_loop: bool,
-    pub incomplete_frame_threshold_pct: f64,
     pub local_camera_index: u32,
     pub audio_only: bool,
     pub record_mode: String,
@@ -160,7 +159,6 @@ impl Default for StationUIState {
             tx_audio_level: 1,
             input_offset: 0,
             local_audio_loop: false,
-            incomplete_frame_threshold_pct: 0.0,
             local_camera_index: 0,
             audio_only: false,
             record_mode: "av".into(),
@@ -274,7 +272,6 @@ impl StationUIState {
             record_local_video,
             record_remote_video,
             audio_only,
-            incomplete_frame_threshold_pct,
             continuous_live,
             test_signal_active,
             settings_locked
@@ -349,8 +346,7 @@ impl StationUIState {
             bayer_pattern,
             auto_bayer,
             audio_only,
-            local_camera_index,
-            incomplete_frame_threshold_pct
+            local_camera_index
         );
         section.insert("width".into(), json_value(&self.video_width));
         section.insert("height".into(), json_value(&self.video_height));

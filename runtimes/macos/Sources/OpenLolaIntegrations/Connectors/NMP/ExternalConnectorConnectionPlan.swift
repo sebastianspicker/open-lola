@@ -52,10 +52,6 @@ public struct ExternalConnectorConnectionPlanConfiguration: Equatable, Sendable,
     public var videoCapture: String?
     public var videoDisplay: String?
     public var sessionID: String
-    public var localRawLinkInterface: String?
-    public var remoteRawLinkInterface: String?
-    public var localMAC: LoLaEthernetAddress?
-    public var remoteMAC: LoLaEthernetAddress?
     public var mediaPacketCount: Int
     public var ultraGridTopologyMode: UltraGridTopologyMode
     public var ultraGridFECMode: UltraGridFECMode
@@ -74,8 +70,7 @@ private let externalConnectorConnectionPlanArguments = Set([
     "--video-width", "--video-height", "--video-fps", "--video-bpp",
     "--executable", "--video-executable", "--audio-capture",
     "--audio-playback", "--video-capture", "--video-display", "--session-id",
-    "--local-raw-link-interface", "--remote-raw-link-interface", "--local-mac",
-    "--remote-mac", "--media-packets", "--jacktrip-audio-backend",
+    "--media-packets", "--jacktrip-audio-backend",
     "--jacktrip-topology", "--jacktrip-topology-role", "--jacktrip-hub-patch",
     "--jacktrip-hub-tcp-handshake", "--jacktrip-remote-client-name",
     "--ultragrid-topology", "--ultragrid-fec"
@@ -110,10 +105,6 @@ private func makeExternalConnectorConnectionPlanConfiguration(
         videoCapture: values["--video-capture"],
         videoDisplay: values["--video-display"],
         sessionID: values["--session-id"] ?? "1",
-        localRawLinkInterface: values["--local-raw-link-interface"],
-        remoteRawLinkInterface: values["--remote-raw-link-interface"],
-        localMAC: try values["--local-mac"].map(parseLoLaEthernetAddress),
-        remoteMAC: try values["--remote-mac"].map(parseLoLaEthernetAddress),
         mediaPacketCount: try optionalExternalConnectorPositiveInteger("--media-packets", values) ?? 1,
         ultraGridTopologyMode: try values["--ultragrid-topology"].map(parseUltraGridTopologyMode) ?? .directPeer,
         ultraGridFECMode: try values["--ultragrid-fec"].map(parseUltraGridFECMode) ?? .none,

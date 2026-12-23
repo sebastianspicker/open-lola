@@ -15,6 +15,7 @@ public enum IntegratedAvValidationError: Error, Equatable, Sendable {
     case negativeField(String)
     case nonFiniteField(String)
     case unorderedPacketAge(String)
+    case passWithoutMeasuredVideoFrameAge
     case unorderedAudioCallbackMetrics(String)
     case percentOutOfRange(field: String, value: Double)
     case passRunTooShort(seconds: Double, minimumSeconds: Double)

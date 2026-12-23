@@ -43,6 +43,7 @@ case passWithoutCleanMacTest
 case passWithoutCleanMacInstallTarget
 case passWithPlaceholderCleanMacEvidence(String)
 case passWithoutCleanMacHashVerification
+case passContradiction(PassContradiction)
 case passWithoutCleanMacLaunch
 case passWithoutCLISmoke
 case passWithoutPermissionPromptRecord

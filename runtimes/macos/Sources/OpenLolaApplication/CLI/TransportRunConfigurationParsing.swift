@@ -49,7 +49,11 @@ private func loopbackRequired(_ key: String, _ values: [String: String]) throws 
 }
 
 private func loopbackPositive(_ key: String, _ values: [String: String]) throws -> Int {
-    try KeyValueArgumentParser.requiredPositiveInteger(key, values, missing: UdpPcmLoopbackRunConfigurationError.missingRequiredArgument, invalid: UdpPcmLoopbackRunConfigurationError.invalidInteger, nonPositive: UdpPcmLoopbackRunConfigurationError.nonPositiveArgument)
+    let number = try KeyValueArgumentParser.requiredPositiveInteger(key, values, missing: UdpPcmLoopbackRunConfigurationError.missingRequiredArgument, invalid: UdpPcmLoopbackRunConfigurationError.invalidInteger, nonPositive: UdpPcmLoopbackRunConfigurationError.nonPositiveArgument)
+    if let maximum = routeRunPositiveIntegerBounds[key], number > maximum {
+        throw UdpPcmLoopbackRunConfigurationError.invalidInteger(argument: key, value: "\(number)")
+    }
+    return number
 }
 
 private func loopbackInteger(_ key: String, _ values: [String: String]) throws -> Int? {
@@ -77,7 +81,7 @@ public extension NatFriendlyRouteRunConfiguration {
             identity: .init(
                 role: role,
                 bindHost: try natRequired("--bind-host", values),
-                peerID: try natRequired("--peer-id", values),
+                peerID: try natPeerID(values),
                 sessionID: try natRequired("--session-id", values)
             ),
             traversal: .init(
@@ -196,6 +200,16 @@ private func natRequired(_ argument: String, _ values: [String: String]) throws 
     )
 }
 
+private func natPeerID(_ values: [String: String]) throws -> String {
+    let peerID = try natRequired("--peer-id", values)
+    guard natPeerIDIsSafe(peerID) else {
+        throw NatFriendlyRouteRunConfigurationError.invalidPeerID(
+            "--peer-id '\(peerID)': use 1 to 128 letters, digits, '-', '_' or '.'"
+        )
+    }
+    return peerID
+}
+
 private func natPositive(_ argument: String, _ values: [String: String]) throws -> Int {
     let number = try KeyValueArgumentParser.requiredPositiveInteger(
         argument,
@@ -280,10 +294,16 @@ private func natLocalPort(_ argument: String, _ values: [String: String]) throws
 }
 
 private func natServerArguments(_ values: [String: String]) throws -> NatServerArguments {
-    NatServerArguments(
+    let expectedPeerCount = try natOptionalPositive("--expected-peers", values) ?? 2
+    guard expectedPeerCount <= 2 else {
+        throw NatFriendlyRouteRunConfigurationError.unsupportedPeerCount(
+            "--expected-peers \(expectedPeerCount): the relay connects two peers"
+        )
+    }
+    return NatServerArguments(
         bindHost: try natRequired("--bind-host", values),
         sessionID: try natRequired("--session-id", values),
-        expectedPeerCount: try natOptionalPositive("--expected-peers", values) ?? 2,
+        expectedPeerCount: expectedPeerCount,
         timeoutSeconds: try natOptionalPositive("--timeout-seconds", values) ?? 30,
         outputPath: try natRequired("--output", values)
     )

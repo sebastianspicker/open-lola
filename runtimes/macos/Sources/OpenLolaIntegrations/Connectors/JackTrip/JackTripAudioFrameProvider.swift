@@ -96,7 +96,8 @@ protocol JackTripAudioProviderLifecycle: ExternalConnectorLifecycle {
     func start() throws
 }
 
-final class JackTripSessionAudioFrameProvider: JackTripAudioFrameProviding, JackTripAudioProviderLifecycle {
+final class JackTripSessionAudioFrameProvider:
+    JackTripAudioFrameProviding, ExternalConnectorDevicePacedAudio, JackTripAudioProviderLifecycle {
     private enum Source {
         case synthetic
         case fixture(Data)
@@ -108,6 +109,8 @@ final class JackTripSessionAudioFrameProvider: JackTripAudioFrameProviding, Jack
     private let source: Source
     private let report: ExternalConnectorMediaProviderReport
     private var audioBridge: LoLaCoreAudioLiveBridge?
+    /// Ends a wait for captured audio early.
+    var cancellation: LoLaSessionCancellation?
 
     init(configuration: ExternalConnectorSessionConfiguration) throws {
         self.configuration = configuration
@@ -121,6 +124,15 @@ final class JackTripSessionAudioFrameProvider: JackTripAudioFrameProviding, Jack
     }
 
     var providerReport: ExternalConnectorMediaProviderReport { report }
+
+    var devicePacesAudio: Bool {
+        if case .coreAudio = source { return true }
+        return false
+    }
+
+    func takeLostAudioBlocks() -> Int { audioBridge?.takeSkippedPacketCount() ?? 0 }
+
+    func discardCapturedAudio() { audioBridge?.discardCapturedAudio() }
 
     func start() throws {
         if case .coreAudio = source {
@@ -175,17 +187,20 @@ final class JackTripSessionAudioFrameProvider: JackTripAudioFrameProviding, Jack
             guard let audioBridge else {
                 throw ExternalConnectorSessionError.socketFailed("Core Audio JackTrip provider was not started")
             }
-            let captureDeadline = deadlineNanoseconds.map(DispatchTime.init(uptimeNanoseconds:))
-                ?? (.now() + .seconds(1))
+            let captureDeadline = externalConnectorCaptureDeadline(sessionDeadlineNanoseconds: deadlineNanoseconds)
             guard DispatchTime.now() < captureDeadline else {
                 throw ExternalConnectorSessionError.socketFailed(
                     "JackTrip exchange deadline expired before Core Audio capture"
                 )
             }
-            if let payload = try audioBridge.nextLoLaAudioPayload(
-                until: captureDeadline
-            ) {
-                return payload
+            while let slice = externalConnectorWaitSlice(until: captureDeadline, cancellation: cancellation) {
+                if let payload = try audioBridge.nextLoLaAudioPayload(until: slice) {
+                    return payload
+                }
+                if slice == captureDeadline { break }
+            }
+            if cancellation?.isCancelled == true {
+                throw ExternalConnectorSessionStopped()
             }
             throw ExternalConnectorSessionError.socketFailed(
                 "Core Audio capture produced no JackTrip audio payload before timeout"

@@ -43,12 +43,11 @@ jobs:
           formulas=()
           command -v shellcheck >/dev/null 2>&1 || formulas+=(shellcheck)
           command -v node >/dev/null 2>&1 || formulas+=(node)
-          command -v pwsh >/dev/null 2>&1 || formulas+=(powershell)
           if (( ${#formulas[@]} > 0 )); then
             brew update
             brew install "${formulas[@]}"
           fi
-      - name: Install pinned actionlint and PSScriptAnalyzer
+      - name: Install pinned actionlint
         run: |
           mkdir -p "$RUNNER_TEMP/open-lola-bin"
           case "$(uname -m)" in
@@ -62,7 +61,6 @@ jobs:
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP/open-lola-bin" actionlint
           echo "$RUNNER_TEMP/open-lola-bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/open-lola-bin/actionlint" -version | head -n 1 | grep -Fx '1.7.12'
-          pwsh -NoProfile -Command 'Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -Scope CurrentUser -Force'
       - name: Set up pinned Python interpreter
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:

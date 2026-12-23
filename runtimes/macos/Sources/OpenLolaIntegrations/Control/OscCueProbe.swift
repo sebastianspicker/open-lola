@@ -69,6 +69,7 @@ public enum OscCuePacketError: Error, Equatable, Sendable {
 /// Enumerates failures that callers must handle when working with read-only control integration.
 public enum OscCueError: Error, Equatable, Sendable {
     case receiveFailed(Int32)
+    case invalidCueCount(Int)
 }
 
 /// Enumerates failures that callers must handle when working with read-only control integration.

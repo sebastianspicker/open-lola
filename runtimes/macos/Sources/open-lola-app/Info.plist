@@ -23,10 +23,10 @@
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>NSCameraUsageDescription</key>
-  <string>Open LoLa captures selected camera frames for explicit Mac-to-Mac video transport tests.</string>
+  <string>Open LoLa captures selected camera frames for local preview and peer video transport tests.</string>
   <key>NSLocalNetworkUsageDescription</key>
   <string>Open LoLa sends and receives local UDP media between explicitly configured Mac peers.</string>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Open LoLa captures selected audio inputs for explicit low-latency Mac-to-Mac audio tests.</string>
+  <string>Open LoLa captures selected audio inputs for local preview and low-latency peer audio tests.</string>
 </dict>
 </plist>

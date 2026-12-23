@@ -1,6 +1,7 @@
 //! Operator-facing run output: result JSON, report file, failure line and progress line.
 
 use super::interrupt;
+use crate::station::recording_worker::recording_trouble;
 use crate::station::runtime::normalize_requested_stop;
 use crate::station::SessionResult;
 use std::collections::BTreeMap;
@@ -36,16 +37,27 @@ pub(super) fn printable(text: &str) -> String {
         .collect()
 }
 
+/// Cleanup and recording problems that did not fail the run.
+pub(super) fn print_warnings(command: &str, result: &SessionResult) {
+    for warning in &result.cleanup_warnings {
+        eprintln!("{command} warning: {}", printable(warning));
+    }
+}
+
 /// Compact periodic status from a runtime snapshot's counters.
 pub(super) fn progress_line(counters: &BTreeMap<String, u64>, elapsed_secs: u64) -> String {
     let get = |key: &str| counters.get(key).copied().unwrap_or(0);
-    format!(
+    let line = format!(
         "[{elapsed_secs}s] audio sent/received {}/{}, video sent/received {}/{}",
         get("audio_frames_sent"),
         get("audio_frames_received"),
         get("video_frames_sent"),
         get("video_frames_received"),
-    )
+    );
+    match recording_trouble(get) {
+        Some(trouble) => format!("{line}, {trouble}"),
+        None => line,
+    }
 }
 
 /// Write the result JSON atomically to `path`.
@@ -56,7 +68,9 @@ pub(super) fn write_report(path: &Path, json: &str) -> Result<(), String> {
 
 /// Print the result, honour `--report`, explain failures, and pick the exit code.
 pub(super) fn finish_run(command: &str, result: SessionResult, report: Option<&Path>) -> i32 {
-    finish_with_signal(command, result, report, interrupt::signal())
+    let code = finish_with_signal(command, result, report, interrupt::signal());
+    interrupt::run_finished();
+    code
 }
 
 /// A requested stop turns a cancellation into success (as the runtime worker does);
@@ -78,11 +92,12 @@ fn finish_with_signal(
         json["note"] = serde_json::json!(format!("stopped by operator ({name})"));
         eprintln!("stopped by operator ({name})");
     } else if result.ok && result.peer_disconnected() {
-        json["note"] = serde_json::json!("peer disconnected");
-        eprintln!("peer disconnected");
+        json["note"] = serde_json::json!("the peer ended the session");
+        eprintln!("the peer ended the session");
     }
     let json = serde_json::to_string_pretty(&json).unwrap();
     println!("{json}");
+    print_warnings(command, &result);
     let mut code = match signal {
         Some(signal) if result.ok => interrupt::exit_code_for(signal),
         _ => i32::from(!result.ok),
@@ -229,7 +244,7 @@ mod tests {
         let report: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(report["ok"], true);
-        assert_eq!(report["note"], "peer disconnected");
+        assert_eq!(report["note"], "the peer ended the session");
     }
 
     #[test]

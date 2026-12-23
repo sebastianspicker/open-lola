@@ -52,6 +52,14 @@ impl PcmBackend for SubstituteBackend {
         Ok(())
     }
 
+    fn restart_capture(&mut self) -> AlsaResult<()> {
+        Ok(())
+    }
+
+    fn available_frames(&self, _direction: StreamDirection) -> Result<usize, i32> {
+        Ok(0)
+    }
+
     fn read_frames(&mut self, destination: &mut [u8], frames: usize) -> Result<usize, i32> {
         let result = self.reads.pop_front().unwrap_or({
             if self.read_would_block {

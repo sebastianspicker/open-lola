@@ -1,4 +1,5 @@
 use super::ffi::{load_xiapi, xi_lock, XiApiLibrary};
+use super::frame::check_geometry;
 use super::types::*;
 
 pub(super) struct XiHandle {
@@ -56,7 +57,8 @@ const CONFIGURATION_ORDER: [&str; 8] = [
 ///
 /// Kept independent of a loaded library so the order and failure behaviour can
 /// be tested deterministically without a camera or vendor DLL.
-fn apply_configuration(
+#[doc(hidden)]
+pub fn apply_configuration(
     config: &XimeaConfig,
     mut set_parameter: impl FnMut(&'static str, i32) -> XimeaResult<()>,
 ) -> XimeaResult<()> {
@@ -70,10 +72,48 @@ fn apply_configuration(
         config.frame_rate,
         config.exposure_us,
     ];
+    let mut free_run = false;
     for (name, value) in CONFIGURATION_ORDER.into_iter().zip(values) {
-        set_parameter(name, value as i32)?;
+        match name {
+            "acq_timing_mode" => {
+                free_run = select_timing_mode(&mut set_parameter)? == XI_ACQ_TIMING_MODE_FREE_RUN;
+            }
+            // A free-running camera has no frame rate to set.
+            "framerate" if free_run => {}
+            _ => set_parameter(name, value as i32)?,
+        }
     }
     Ok(())
+}
+
+/// Camera families support different timing modes, so a refused one falls back.
+fn select_timing_mode(
+    set_parameter: &mut impl FnMut(&'static str, i32) -> XimeaResult<()>,
+) -> XimeaResult<i32> {
+    let Err(refused) = set_parameter("acq_timing_mode", XI_ACQ_TIMING_MODE_FRAME_RATE) else {
+        return Ok(XI_ACQ_TIMING_MODE_FRAME_RATE);
+    };
+    for (mode, label) in [
+        (XI_ACQ_TIMING_MODE_FRAME_RATE_LIMIT, "a frame-rate limit"),
+        (XI_ACQ_TIMING_MODE_FREE_RUN, "free run"),
+    ] {
+        if set_parameter("acq_timing_mode", mode).is_ok() {
+            eprintln!(
+                "warning: XIMEA camera refused the frame-rate timing mode ({refused}); using {label}"
+            );
+            return Ok(mode);
+        }
+    }
+    Err(refused)
+}
+
+/// Asks xiGetImage for the newest frame instead of the oldest queued one. A camera
+/// that refuses still captures, with the driver queue in front.
+#[doc(hidden)]
+pub fn request_newest_frame(set_parameter: impl FnOnce(&'static str, i32) -> XimeaResult<()>) {
+    if let Err(refused) = set_parameter("recent_frame", 1) {
+        eprintln!("warning: XIMEA camera refused `recent_frame` ({refused}); video may lag behind");
+    }
 }
 
 fn validate_frame(
@@ -83,18 +123,7 @@ fn validate_frame(
     height: u32,
     pixel_format: &str,
 ) -> XimeaResult<()> {
-    let expected_format = config.pixel_format.name();
-    if width != config.width || height != config.height {
-        return Err(XimeaError::InvalidFrame(format!(
-            "returned {width}x{height}, configured {}x{}",
-            config.width, config.height
-        )));
-    }
-    if pixel_format != expected_format {
-        return Err(XimeaError::InvalidFrame(format!(
-            "returned {pixel_format}, configured {expected_format}"
-        )));
-    }
+    check_geometry(config, width, height, pixel_format)?;
     let expected_len = (width as usize)
         .checked_mul(height as usize)
         .and_then(|pixels| pixels.checked_mul(config.pixel_format.bytes_per_pixel()))
@@ -105,7 +134,7 @@ fn validate_frame(
         })?;
     if pixels.len() != expected_len {
         return Err(XimeaError::InvalidFrame(format!(
-            "returned {} bytes; expected {expected_len} for {width}x{height} {expected_format}",
+            "returned {} bytes; expected {expected_len} for {width}x{height} {pixel_format}",
             pixels.len()
         )));
     }
@@ -159,6 +188,7 @@ impl StrictXimeaCamera {
         apply_configuration(&config, |name, value| {
             xi.lib.set_param_int_checked(xi.handle, name, value)
         })?;
+        request_newest_frame(|name, value| xi.lib.set_param_int_checked(xi.handle, name, value));
         Ok(Self { xi, config })
     }
 
@@ -172,21 +202,15 @@ impl StrictXimeaCamera {
             return Err(XimeaError::NotStarted);
         }
         let _guard = xi_lock().lock().unwrap_or_else(|e| e.into_inner());
-        let (pixels, width, height, pixel_format) = self
-            .xi
-            .lib
-            .get_image(self.xi.handle, self.config.timeout_ms)
-            .map_err(|detail| XimeaError::Native {
-                operation: "xiGetImage",
-                detail,
-            })?;
-        validate_frame(&self.config, &pixels, width, height, &pixel_format)?;
-        Ok(XimeaFrame {
-            pixels,
-            width,
-            height,
-            pixel_format,
-        })
+        let frame = self.xi.lib.get_image(self.xi.handle, &self.config)?;
+        validate_frame(
+            &self.config,
+            &frame.pixels,
+            frame.width,
+            frame.height,
+            &frame.pixel_format,
+        )?;
+        Ok(frame)
     }
 
     pub fn stop(&mut self) -> XimeaResult<()> {

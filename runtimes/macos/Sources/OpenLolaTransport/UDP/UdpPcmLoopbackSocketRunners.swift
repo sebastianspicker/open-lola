@@ -25,7 +25,7 @@ public enum UdpPcmLoopbackEstablishedSocketRunner {
                 metrics: result.metrics,
                 diagnostics: nil,
                 notes: "UDP PCM loopback sender measured byte-exact echo RTT " +
-"through an established NAT traversal socket."
+"through an established NAT traversal socket." + result.notes
             )
         case .looper:
             return try runEstablishedLooper(socket: socket, configuration: configuration, debug: &debug)
@@ -43,7 +43,8 @@ private func runEstablishedLooper(
             socket: socket,
             expectedByteCount: expectedByteCount(configuration.packetMode),
             expectedPackets: configuration.packetCount,
-            durationSeconds: configuration.durationSeconds
+            durationSeconds: configuration.durationSeconds,
+            packetIntervalNanoseconds: packetIntervalNanoseconds(configuration.packetMode)
         ),
         debug: &debug,
         io: UdpPcmLooperLoopIO(
@@ -54,7 +55,7 @@ private func runEstablishedLooper(
     return makeLooperReport(
         configuration: configuration,
         metrics: makeLooperMetrics(result: result),
-        notes: "Looper echoed NAT traversal socket datagrams unchanged. Sender report carries RTT evidence."
+        notes: looperNotes("Looper echoed NAT traversal socket datagrams unchanged.", result: result)
     )
 }
 
@@ -65,10 +66,7 @@ private func echoConnectedLooperDatagram(
     debug: inout DebugTrace
 ) throws -> Bool {
     guard received.count == expectedByteCount else {
-        debug.record(
-            event: "non-pcm-datagram-ignored",
-            fields: ["bytes": "\(received.count)"]
-        )
+        debug.recordPacket(event: "non-pcm-datagram-ignored", bytes: received.count)
         return false
     }
     do {
@@ -81,6 +79,6 @@ private func echoConnectedLooperDatagram(
         return false
     }
     try sendConnectedDatagram(received, socket: socket)
-    debug.record(event: "packet-looped", fields: ["bytes": "\(received.count)"])
+    debug.recordPacket(event: "packet-looped", bytes: received.count)
     return true
 }

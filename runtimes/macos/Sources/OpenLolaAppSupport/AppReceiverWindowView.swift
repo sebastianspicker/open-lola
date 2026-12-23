@@ -5,7 +5,6 @@ import SwiftUI
 struct AppReceiverWindowView: View {
     @Binding var operatorSurface: NativeAppShellOperatorPrototypeState
     @Bindable var previewState: AppPreviewReceiverState
-    let executionPhase: AppExecutionPhase
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppSpacing.m) {
@@ -51,7 +50,11 @@ struct AppReceiverWindowView: View {
             Rectangle()
                 .fill(.black)
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
-            if previewState.videoPreviewEnabled {
+            if previewState.videoPreviewEnabled, previewState.videoPreviewController.phase == .failed {
+                Label(previewState.videoPreviewController.status, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.secondary)
+                    .padding(AppSpacing.m)
+            } else if previewState.videoPreviewEnabled {
                 AppVideoPreviewLayerView(controller: previewState.videoPreviewController)
                     .overlay(alignment: .bottomLeading) {
                         Text(videoSubtitle)
@@ -90,28 +93,21 @@ struct AppReceiverWindowView: View {
                 Toggle("Enabled", isOn: $previewState.audioPreviewEnabled)
 
                 if AppChannelMeterVisibilityPolicy.showsMeters(
-                    phase: executionPhase,
                     audioPreviewEnabled: previewState.audioPreviewEnabled,
-                    audioPreviewPhase: previewState.audioLevelMeter.phase
+                    audioPreviewPhase: previewState.audioLevelMeter.phase,
+                    channelCount: previewState.audioLevelMeter.channelCount
                 ) {
-                    AppChannelMeterView(
-                        levels: previewState.audioLevelMeter.levels,
-                        visibleChannels: 8
-                    )
-                    .frame(height: 120)
+                    AppChannelMeterView(levels: previewState.audioLevelMeter.levels)
+                        .frame(height: 120)
+                    Text(AppChannelMeterAccessibilityPolicy.channelCountText(previewState.audioLevelMeter.channelCount))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 } else {
                     AppChannelMeterEmptyStateView(content: AppChannelMeterEmptyStatePolicy.content(
                         audioPreviewEnabled: previewState.audioPreviewEnabled,
                         audioPreviewPhase: previewState.audioLevelMeter.phase,
                         status: previewState.audioLevelMeter.status
                     ))
-                }
-
-                HStack {
-                    Text("Monitor")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Slider(value: $previewState.monitorGain, in: 0...1)
                 }
 
                 Text(previewState.audioLevelMeter.status)

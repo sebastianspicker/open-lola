@@ -37,22 +37,16 @@ extension NetworkDiagnosticsReport {
                 ping.packetLossPercent,
                 "ping.packetLossPercent"
             )
-            try requireNetworkDiagnosticsNonNegative(
-                ping.minRttMilliseconds,
-                "ping.minRttMilliseconds"
-            )
-            try requireNetworkDiagnosticsNonNegative(
-                ping.averageRttMilliseconds,
-                "ping.averageRttMilliseconds"
-            )
-            try requireNetworkDiagnosticsNonNegative(
-                ping.maxRttMilliseconds,
-                "ping.maxRttMilliseconds"
-            )
-            try requireNetworkDiagnosticsNonNegative(
-                ping.standardDeviationMilliseconds,
-                "ping.standardDeviationMilliseconds"
-            )
+            for (field, value) in [
+                ("ping.minRttMilliseconds", ping.minRttMilliseconds),
+                ("ping.averageRttMilliseconds", ping.averageRttMilliseconds),
+                ("ping.maxRttMilliseconds", ping.maxRttMilliseconds),
+                ("ping.standardDeviationMilliseconds", ping.standardDeviationMilliseconds)
+            ] {
+                if let value {
+                    try requireNetworkDiagnosticsNonNegative(value, field)
+                }
+            }
         }
     }
 
@@ -111,25 +105,28 @@ private func requireNetworkDiagnosticsNonNegative(_ value: Double, _ field: Stri
 }
 
 func networkDiagnosticsPingMeetsPassThresholds(_ ping: NetworkPingResult) -> Bool {
-    ping.averageRttMilliseconds <= NetworkDiagnosticsPassThresholds.maximumAverageRttMilliseconds
-        && ping.maxRttMilliseconds <= NetworkDiagnosticsPassThresholds.maximumRttMilliseconds
-        && ping.standardDeviationMilliseconds
-            <= NetworkDiagnosticsPassThresholds.maximumStandardDeviationMilliseconds
+    (try? requireNetworkDiagnosticsPassThresholds(ping)) != nil
 }
 
 private func requireNetworkDiagnosticsPassThresholds(_ ping: NetworkPingResult) throws {
+    guard ping.minRttMilliseconds != nil,
+          let average = ping.averageRttMilliseconds,
+          let maximum = ping.maxRttMilliseconds,
+          let deviation = ping.standardDeviationMilliseconds else {
+        throw NetworkDiagnosticsValidationError.passWithoutPingTimes
+    }
     try requireNetworkDiagnosticsMaximum(
-        ping.averageRttMilliseconds,
+        average,
         "ping.averageRttMilliseconds",
         NetworkDiagnosticsPassThresholds.maximumAverageRttMilliseconds
     )
     try requireNetworkDiagnosticsMaximum(
-        ping.maxRttMilliseconds,
+        maximum,
         "ping.maxRttMilliseconds",
         NetworkDiagnosticsPassThresholds.maximumRttMilliseconds
     )
     try requireNetworkDiagnosticsMaximum(
-        ping.standardDeviationMilliseconds,
+        deviation,
         "ping.standardDeviationMilliseconds",
         NetworkDiagnosticsPassThresholds.maximumStandardDeviationMilliseconds
     )

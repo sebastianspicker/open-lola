@@ -14,7 +14,7 @@ let directPeerAVSessionThreadName = "open-lola.direct-peer.av"
 /// Runs `operation` on a dedicated user-interactive thread and blocks the caller until it finishes.
 ///
 /// When the caller is the main thread and preview is requested, the main thread switches the process
-/// to an accessory AppKit app and pumps the main run loop so `@MainActor` preview deliveries execute.
+/// to an accessory AppKit app and hands on window events, which also runs the `@MainActor` preview deliveries.
 func runDirectPeerAVSessionOnDedicatedThread<Value: Sendable>(
     previewMode: DirectPeerSessionPreviewMode,
     _ operation: @escaping @Sendable () throws -> Value
@@ -38,8 +38,8 @@ func runDirectPeerAVSessionOnDedicatedThread<Value: Sendable>(
     thread.stackSize = 8 << 20
     thread.start()
     if pumpsMainRunLoop {
-        while group.wait(timeout: .now()) != .success {
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005))
+        MainActor.assumeIsolated {
+            AppKitEventPump.run { group.wait(timeout: .now()) == .success }
         }
     } else {
         group.wait()

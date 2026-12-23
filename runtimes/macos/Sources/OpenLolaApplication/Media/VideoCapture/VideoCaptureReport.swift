@@ -126,6 +126,7 @@ public enum VideoCaptureValidationError: Error, Equatable, Sendable {
     case passWithoutBlackmagicProductionTarget(ProductionVideoHardwareKind)
     case passWithProductionDeviceMismatch(expected: String, actual: String)
     case passWithRequiredDesktopVideoSdk
+    case passWithoutFrameAgeMetrics
     case passWithoutFrameIntervalMetrics
     case passWithoutProcessCpuMetrics
     case passWithoutProcessMemoryMetrics
@@ -190,13 +191,13 @@ public struct VideoCaptureReport: ReportValidatingArtifact, PrettyJSONCodable, E
     public struct FrameMetrics: Equatable, Sendable {
         public var framesCaptured: Int
         public var framesRetained: Int
-        public var frameAge: UdpPcmPacketAgeMetrics
+        public var frameAge: UdpPcmPacketAgeMetrics?
         public var frameInterval: UdpPcmPacketAgeMetrics?
 
         public init(
             framesCaptured: Int,
             framesRetained: Int,
-            frameAge: UdpPcmPacketAgeMetrics,
+            frameAge: UdpPcmPacketAgeMetrics?,
             frameInterval: UdpPcmPacketAgeMetrics? = nil
         ) {
             self.framesCaptured = framesCaptured
@@ -241,7 +242,7 @@ public struct VideoCaptureReport: ReportValidatingArtifact, PrettyJSONCodable, E
     public var queue: VideoQueueMetrics
     public var framesCaptured: Int
     public var framesRetained: Int
-    public var frameAge: UdpPcmPacketAgeMetrics
+    public var frameAge: UdpPcmPacketAgeMetrics?
     public var frameInterval: UdpPcmPacketAgeMetrics?
     public var audioImpact: VideoAudioImpactMetrics
     public var processCpu: VideoProcessCpuMetrics?

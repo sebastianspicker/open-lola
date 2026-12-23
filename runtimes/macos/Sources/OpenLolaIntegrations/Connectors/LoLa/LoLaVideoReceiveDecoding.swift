@@ -122,15 +122,17 @@ struct LoLaVideoFrameAssembler {
     }
 
     /// Starts a new frame; an oversized prelude or a fragment count above its byte size is discarded.
+    /// A repeated or unusable prelude leaves the frame in progress alone.
     private mutating func begin(_ next: LoLaCompatibilityVideoPrelude) {
-        if prelude != nil { incompleteFrameCount += 1 }
-        reset()
         let withinLimit = maximumSerializedSize.map { next.serializedSize <= $0 } ?? true
-        guard withinLimit, next.fragmentCount > 0, next.fragmentCount <= max(1, next.serializedSize),
+        guard next != prelude, withinLimit, next.fragmentCount > 0,
+              next.fragmentCount <= max(1, next.serializedSize),
               next.fragmentCount <= LoLaCompatibilityMediaCodec.maxVideoFragmentCount else {
             discardedPacketCount += 1
             return
         }
+        if prelude != nil { incompleteFrameCount += 1 }
+        reset()
         prelude = next
         receivedIndexes = Array(repeating: 0, count: (next.fragmentCount + 63) / 64)
     }

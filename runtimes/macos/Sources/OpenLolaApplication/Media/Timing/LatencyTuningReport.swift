@@ -47,6 +47,8 @@ public enum LatencyTuningValidationError: Error, Equatable, Sendable,
     case passSelectedDurationTooShort(value: Int, threshold: Int)
     case passSelectedExceedsThreshold(field: String, value: Double, threshold: Double)
     case passSelectedCountExceedsThreshold(field: String, value: Int, threshold: Int)
+    case passRequiresMeasuredField(String)
+    case passContradiction(PassContradiction)
     case passWithoutRollbackCandidate
     case rollbackCandidateMissing(String)
     case rollbackCandidateIneligible(String)

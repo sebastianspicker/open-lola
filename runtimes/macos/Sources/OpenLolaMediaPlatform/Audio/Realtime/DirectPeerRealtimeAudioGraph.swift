@@ -57,6 +57,16 @@ public final class DirectPeerRealtimeAudioGraph: @unchecked Sendable {
         AudioObjectPropertyScope,
         UInt32
     ) throws -> Void = setUInt32Property
+    var doublePropertyForTesting: (
+        AudioObjectID,
+        AudioObjectPropertySelector,
+        AudioObjectPropertyScope
+    ) -> Double? = doubleProperty
+    var uint32PropertyForTesting: (
+        AudioObjectID,
+        AudioObjectPropertySelector,
+        AudioObjectPropertyScope
+    ) -> UInt32? = uint32Property
     #endif
 
     public init(
@@ -68,7 +78,16 @@ public final class DirectPeerRealtimeAudioGraph: @unchecked Sendable {
         self.mode = mode
         self.callbackState = DirectPeerRealtimeAudioCallbackState(configuration: configuration)
         if let policy = configuration.rxBufferPolicy {
-            self.rxBufferSnapshot = RxBufferRuntimeSnapshot(policy: policy)
+            // This graph counts none of these itself; the session report fills the ones it measures.
+            self.rxBufferSnapshot = RxBufferRuntimeSnapshot(
+                policy: policy,
+                targetObservation: .init(maximumObservedBufferedPackets: nil),
+                packetCounters: .init(
+                    latePackets: nil, futurePackets: nil, lostPackets: nil, fragmentLostPackets: nil,
+                    duplicatePackets: nil, reorderedPackets: nil
+                ),
+                playoutCounters: .init(underruns: nil, overruns: nil, plcEvents: nil)
+            )
             if policy.profile == .adaptive { self.adaptiveRxBufferController = try .runtimeController(policy: policy) }
         }
     }
@@ -144,6 +163,29 @@ public final class DirectPeerRealtimeAudioGraph: @unchecked Sendable {
 
     package func nextOutputFrameSnapshot() -> UInt64 {
         open_lola_atomic_u64_load(&callbackState.nextOutputFrame)
+    }
+
+    /// Watches the devices of the running graph; see `DirectPeerAudioDeviceWatch`.
+    package func makeDeviceWatch(nowNanoseconds: UInt64) -> DirectPeerAudioDeviceWatch {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        let state = callbackState
+        var devices: [DirectPeerAudioDeviceWatch.Device] = []
+        if let inputDeviceID {
+            devices.append(.init(role: "input", uid: configuration.inputDeviceUID, id: inputDeviceID) {
+                open_lola_atomic_u64_load(&state.nextInputFrame)
+            })
+        }
+        if let outputDeviceID {
+            devices.append(.init(role: "output", uid: configuration.outputDeviceUID, id: outputDeviceID) {
+                open_lola_atomic_u64_load(&state.outputBlocks)
+            })
+        }
+        return DirectPeerAudioDeviceWatch(
+            devices: devices,
+            expectedRateHertz: Double(configuration.sampleRateHertz),
+            nowNanoseconds: nowNanoseconds
+        )
     }
 
     public func queuePlayoutPayload(

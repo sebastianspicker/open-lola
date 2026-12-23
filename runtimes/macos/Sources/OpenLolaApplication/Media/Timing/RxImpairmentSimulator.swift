@@ -287,7 +287,13 @@ public enum RxImpairmentSimulator {
             duplicatePackets: events.filter(\.duplicate).count,
             reorderedPackets: countReordered(events),
             packetAge: packetAgeMetrics(events.map(\.packetAgeMicroseconds)),
-            jitter: jitterMetrics(adjacentDeltas(originalEvents.map(\.arrivalMicroseconds)))
+            jitter: jitterMetrics(interarrivalJitter(
+                originalEvents,
+                packetPeriodMicroseconds: RxBufferPolicy.microseconds(
+                    frames: profile.framesPerPacket,
+                    sampleRateHertz: profile.sampleRateHertz
+                )
+            ))
         )
     }
     private static func validate(_ profile: RxImpairmentProfile) throws {
@@ -349,12 +355,19 @@ public enum RxImpairmentSimulator {
         }
         return reordered
     }
-    private static func adjacentDeltas(_ values: [Double]) -> [Double] {
-        guard values.count > 1 else {
-            return []
-        }
-        return zip(values.dropFirst(), values).map { current, previous in
-            abs(current - previous)
+    // Jitter is how far each arrival gap differs from the sender's gap, so the packet period does not count.
+    // `events` is in arrival order without duplicates. Sequence numbers are subtracted with wrap-around: a loss
+    // widens the sender gap, and a reordered packet makes it negative.
+    static func interarrivalJitter(
+        _ events: [RxImpairedPacketEvent],
+        packetPeriodMicroseconds: Double
+    ) -> [Double] {
+        zip(events.dropFirst(), events).map { current, previous in
+            let packetsApart = Int64(bitPattern: current.sequenceNumber &- previous.sequenceNumber)
+            let deviation = current.arrivalMicroseconds - previous.arrivalMicroseconds
+                - Double(packetsApart) * packetPeriodMicroseconds
+            // Rounded to a nanosecond, so floating-point residue does not read as jitter.
+            return (abs(deviation) * 1_000).rounded() / 1_000
         }
     }
     private static func packetAgeMetrics(_ values: [Double]) -> UdpPcmPacketAgeMetrics {
@@ -381,18 +394,11 @@ public enum RxImpairmentSimulator {
         }
         let sorted = values.sorted()
         return RxPercentileMetrics(
-            p50: percentile(sorted, 0.50),
-            p95: percentile(sorted, 0.95),
-            p99: percentile(sorted, 0.99),
+            p50: percentile(sorted, 0.50, rank: .floorIndex),
+            p95: percentile(sorted, 0.95, rank: .floorIndex),
+            p99: percentile(sorted, 0.99, rank: .floorIndex),
             max: sorted.last ?? 0
         )
-    }
-    private static func percentile(_ sorted: [Double], _ quantile: Double) -> Double {
-        guard !sorted.isEmpty else {
-            return 0
-        }
-        let rawIndex = Int(Double(sorted.count - 1) * quantile)
-        return sorted[min(max(rawIndex, 0), sorted.count - 1)]
     }
 }
 /// Connects an impairment profile to receive-target changes and the resulting benchmark summary.
@@ -403,11 +409,12 @@ public struct RxBufferBenchmarkImpact: Codable, Equatable, Sendable {
     /// Total target changes inside the audio callback, kept because the event list is capped; nil in older JSON.
     public var targetChangesInsideAudioCallback: Int?
     public var impairmentSummary: RxImpairmentSimulationSummary?
+    /// The highest target the run reached, so an adaptive policy does not look as cheap as its starting target.
     public var addedLatencyFrames: Int {
-        profile.latencyCostFrames
+        max(profile.latencyCostFrames, targetFramesOverTime.max() ?? 0)
     }
     public var addedLatencyMicroseconds: Double {
-        profile.latencyCostMicroseconds
+        RxBufferPolicy.microseconds(frames: addedLatencyFrames, sampleRateHertz: profile.sampleRateHertz)
     }
     public init(
         profile: RxBufferPolicy,

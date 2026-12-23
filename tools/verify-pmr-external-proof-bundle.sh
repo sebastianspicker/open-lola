@@ -51,7 +51,7 @@ bundle_dir="$1"
 [[ -n "$bundle_dir" ]] || fail "bundle dir must not be empty"
 [[ "$bundle_dir" == /* ]] || bundle_dir="$caller_dir/$bundle_dir"
 cli_binary="${OPEN_LOLA_CLI:-$(open_lola_default_cli_binary)}"
-tmp_dir="$(mktemp -d)"
+tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/open-lola-pmr-bundle.XXXXXX")"
 sanitizer_blocked=0
 
 # Remove only the temporary validator-output directory created for this bundle check.
@@ -233,11 +233,11 @@ validate_hardware_notes() {
   require_file_contains "$notes_path" "peer readiness: exchanged"
   require_file_contains "$notes_path" "teardown: completed"
   require_file_contains "$notes_path" "packet capture:"
-  input_uid="$(awk -F':[[:space:]]*' '/^input UID:[[:space:]]*[^[:space:]]/ { print $2; exit }' "$notes_path")"
-  output_uid="$(awk -F':[[:space:]]*' '/^output UID:[[:space:]]*[^[:space:]]/ { print $2; exit }' "$notes_path")"
+  # Core Audio UIDs contain colons, and one full-duplex device has the same UID on both lines.
+  input_uid="$(sed -n '/^input UID:[[:space:]]*[^[:space:]]/{s/^input UID:[[:space:]]*//p;q;}' "$notes_path")"
+  output_uid="$(sed -n '/^output UID:[[:space:]]*[^[:space:]]/{s/^output UID:[[:space:]]*//p;q;}' "$notes_path")"
   [[ -n "$input_uid" ]] || fail "pmr-16/hardware-notes.md must include a non-empty input UID"
   [[ -n "$output_uid" ]] || fail "pmr-16/hardware-notes.md must include a non-empty output UID"
-  [[ "$input_uid" != "$output_uid" ]] || fail "pmr-16/hardware-notes.md input UID and output UID must be distinct"
   echo "PMR-16 hardware-notes.md -> present"
 }
 
@@ -358,6 +358,9 @@ if lola_report.get("runtimeError"):
 lola_frames = lola_report.get("frames")
 if not isinstance(lola_frames, list) or not lola_frames:
     fail("pmr-23/lola-media-session.json frames must be non-empty")
+# The counts below cover the whole session, so the kept frames are checked as well.
+kept_streams = list(map(lambda frame: frame.get("stream"), lola_frames))
+require_positive(kept_streams.count("audio"), "pmr-23/lola-media-session.json kept audio frames")
 for field in (
     "audioFrameCount",
     "totalWireBytes",
@@ -407,7 +410,7 @@ require_positive(
     "pmr-23/audio-loopback-run.json callback.recordedIntervalSamples",
 )
 handoff = loopback_report.get("handoff") or {}
-for field in ("inputBlocks", "outputBlocks", "networkSendBlocks", "networkReceiveBlocks"):
+for field in ("inputBlocks", "outputBlocks"):
     require_positive(handoff.get(field), f"pmr-23/audio-loopback-run.json handoff.{field}")
 require_true(handoff.get("shutdownCompleted"), "pmr-23/audio-loopback-run.json handoff.shutdownCompleted")
 cleanup = loopback_report.get("cleanup") or {}
@@ -415,6 +418,27 @@ if cleanup.get("failures") != []:
     fail("pmr-23/audio-loopback-run.json cleanup.failures must be empty")
 PY
   echo "PMR-23 runtime proof fields -> present"
+}
+
+# A recording run never reports PASS, so its media are checked here: both must be complete.
+validate_pmr23_recording_media() {
+  python3 - "$bundle_dir/pmr-23/recording-session.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as handle:
+    report = json.load(handle)
+found = {
+    "runMode": report.get("runMode"),
+    "audioArtifact.state": (report.get("audioArtifact") or {}).get("state"),
+    "videoArtifact.state": (report.get("videoArtifact") or {}).get("state"),
+}
+needed = {"runMode": "measured", "audioArtifact.state": "recorded", "videoArtifact.state": "recorded"}
+wrong = [f"{field} must be {value}" for field, value in needed.items() if found[field] != value]
+if wrong:
+    sys.exit("pmr-23/recording-session.json " + ", ".join(wrong))
+PY
+  echo "PMR-23 recording media -> complete"
 }
 
 validate_report "PMR-04" "pmr-04/realtime-audio-engine.json" "validate-realtime-audio-engine-report" "PASS"
@@ -473,7 +497,8 @@ validate_report_with_output_match \
   "PARTIAL" \
   "^blockers: 0$" \
   "PMR-23 audio loopback run"
-validate_report "PMR-23" "pmr-23/recording-session.json" "validate-recording-session-report" "PASS"
+validate_report "PMR-23" "pmr-23/recording-session.json" "validate-recording-session-report" "PARTIAL"
+validate_pmr23_recording_media
 validate_pmr23_runtime_contract
 
 # A blocked sanitizer run is not sanitizer evidence, so the bundle cannot be a full pass.

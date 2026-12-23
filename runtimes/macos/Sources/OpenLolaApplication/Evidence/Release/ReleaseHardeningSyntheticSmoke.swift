@@ -32,20 +32,99 @@ public enum ReleaseHardeningSyntheticSmoke {
     }
 }
 
-/// Runs the release-hardening evaluation from supplied artifacts while retaining their measurement provenance in the resulting report.
+/// Builds the release-hardening handoff from the reports beside its output.
+///
+/// It reads and validates those files. It starts no program, so no script, build or audit counts as done.
 public enum ReleaseHardeningRunner {
     public static func run(configuration: ReleaseHardeningRunConfiguration) -> ReleaseHardeningReport {
         var report = ReleaseHardeningSyntheticSmoke.run()
-        let outputDirectory = URL(fileURLWithPath: configuration.outputPath).deletingLastPathComponent()
+        let directory = URL(fileURLWithPath: configuration.outputPath).deletingLastPathComponent()
+        let benchmarks = attachedBenchmarkReports(directory)
+        let packaging = attachedReport(
+            PackagingFieldTestReport.self, "m15-packaging-field.json", id: \.id,
+            validator: "validate-packaging-field-report", directory: directory
+        )
         report.id = "m14-release-hardening-run"
         report.title = "M14 release hardening handoff"
         report.capturedAt = ISO8601DateFormatter().string(from: Date())
-        report.verificationGates = releaseHardeningRunnerVerificationGates(outputDirectory: outputDirectory)
-        report.remainingPartialGates = releaseHardeningRunnerRemainingPartialGates(outputDirectory: outputDirectory)
-        report.notes = "Bounded M14 handoff for \(configuration.outputPath); " +
-"final release PASS still needs measured gates."
+        report.publicDocs.publicDocsAudited = false
+        report.publicDocs.cleanRoomRulesReviewed = false
+        report.publicDocs.publicationRedactionsReviewed = false
+        report.publicDocs.evidenceLabelsPresent = false
+        report.packagingReadiness = attachedPackagingReadiness(packaging)
+        report.verificationGates = releaseHardeningRunnerVerificationGates(
+            benchmarks: benchmarks,
+            packaging: packaging
+        )
+        report.remainingPartialGates = releaseHardeningRunnerRemainingPartialGates(
+            benchmarks: benchmarks,
+            packaging: packaging
+        )
+        report.notes = "Bounded M14 handoff for \(configuration.outputPath). Not executed or audited here: "
+            + "docs verifier, public docs audit, shellcheck, Swift build and tests, release smoke. "
+            + "Final release PASS still needs measured gates."
         return report
     }
+}
+
+/// A report file beside the output, as far as this command could check it.
+private struct AttachedReport {
+    var fileName: String
+    var validationCommand: String
+    var present: Bool
+    /// Set only for a file that decoded and validated.
+    var verdict: MeasurementVerdict?
+    var id: String?
+
+    var status: String {
+        if let verdict { return "\(fileName): \(verdict.rawValue)" }
+        return "\(fileName): \(present ? "not a valid report" : "not attached")"
+    }
+}
+
+private func attachedReport<Report: ReportValidatingArtifact>(
+    _ type: Report.Type,
+    _ fileName: String,
+    id: KeyPath<Report, String>,
+    validator: String,
+    directory: URL
+) -> AttachedReport {
+    let url = directory.appendingPathComponent(fileName)
+    let report = try? Report.readValidated(from: url)
+    return AttachedReport(
+        fileName: fileName,
+        validationCommand: ".build/debug/open-lola \(validator) \(url.path)",
+        present: FileManager.default.fileExists(atPath: url.path),
+        verdict: report?.verdict,
+        id: report?[keyPath: id]
+    )
+}
+
+private func attachedBenchmarkReports(_ directory: URL) -> [AttachedReport] {
+    [
+        attachedReport(
+            PerformanceAuditReport.self, "m12-apple-silicon-performance.json", id: \.id,
+            validator: "validate-performance-audit-report", directory: directory
+        ),
+        attachedReport(
+            E2EBenchmarkReport.self, "m13-e2e-integrated-benchmark.json", id: \.id,
+            validator: "validate-e2e-benchmark-report", directory: directory
+        ),
+        attachedReport(
+            FasterThanLoLaClosureReport.self, "f10-faster-than-lola-closure.json", id: \.id,
+            validator: "validate-faster-than-lola-closure", directory: directory
+        )
+    ]
+}
+
+private func attachedPackagingReadiness(_ packaging: AttachedReport) -> ReleasePackagingReadiness {
+    var readiness = releaseHardeningPackagingReadiness()
+    readiness.packagingReportId = packaging.id ?? "m15-packaging-field-report-required"
+    readiness.packagingVerdict = packaging.verdict ?? .partial
+    readiness.generatedArtifactsExcluded = false
+    readiness.notes = "\(packaging.status). Signing, clean-Mac launch and the exclusion of generated "
+        + "artifacts were not checked by this command."
+    return readiness
 }
 
 private func cleanReleasePublicDocAudit() -> ReleasePublicDocAudit {
@@ -150,55 +229,69 @@ private func releaseHardeningRemainingPartialGates() -> [String] {
     ["swift-build-and-test", "regression-benchmark-comparison", "developer-id-notarization", "clean-mac-field-test"]
 }
 
-private func releaseHardeningRunnerVerificationGates(outputDirectory: URL) -> [ReleaseVerificationGate] {
-    releaseHardeningVerificationGates() + [
-        ReleaseVerificationGate(
-            name: "benchmark report presence",
-            kind: .benchmark,
-            command: "test -f \(outputDirectory.appendingPathComponent("m12-apple-silicon-performance.json").path) " +
-"&& test -f \(outputDirectory.appendingPathComponent("m13-e2e-integrated-benchmark.json").path) " +
-"&& test -f \(outputDirectory.appendingPathComponent("f10-faster-than-lola-closure.json").path)",
-            passed: releaseHardeningBenchmarkReportsExist(outputDirectory: outputDirectory),
-            verdict: releaseHardeningBenchmarkReportsExist(outputDirectory: outputDirectory) ? .pass : .partial,
-            notes: "Checks whether the benchmark reports needed for release " +
-                "comparison are attached beside the release-hardening output."
-        ),
-        ReleaseVerificationGate(
-            name: "packaging report presence",
-            kind: .packaging,
-            command: "test -f \(outputDirectory.appendingPathComponent("m15-packaging-field.json").path)",
-            passed: releaseHardeningPackagingReportExists(outputDirectory: outputDirectory),
-            verdict: releaseHardeningPackagingReportExists(outputDirectory: outputDirectory) ? .pass : .partial,
-            notes: "Checks whether the packaging field-test report is attached beside the release-hardening output."
-        )
+private func releaseHardeningRunnerVerificationGates(
+    benchmarks: [AttachedReport],
+    packaging: AttachedReport
+) -> [ReleaseVerificationGate] {
+    var gates = releaseHardeningVerificationGates()
+    if let docs = gates.firstIndex(where: { $0.kind == .docs }) {
+        gates[docs].passed = false
+        gates[docs].verdict = .partial
+        gates[docs].notes = "Not executed by this command. Run bash tools/verify-docs.sh."
+    }
+    return gates + [
+        attachedReportGate("benchmark report presence", .benchmark, benchmarks),
+        attachedReportGate("packaging report presence", .packaging, [packaging])
     ]
 }
 
-private func releaseHardeningRunnerRemainingPartialGates(outputDirectory: URL) -> [String] {
+/// Passes only when every file validated with verdict pass.
+private func attachedReportGate(
+    _ name: String,
+    _ kind: ReleaseVerificationGateKind,
+    _ reports: [AttachedReport]
+) -> ReleaseVerificationGate {
+    let passed = reports.allSatisfy { $0.verdict == .pass }
+    let failed = reports.contains { $0.verdict == .fail }
+    return ReleaseVerificationGate(
+        name: name,
+        kind: kind,
+        command: reports.map(\.validationCommand).joined(separator: " && "),
+        passed: passed,
+        verdict: failed ? .fail : passed ? .pass : .partial,
+        notes: "Read and validated beside the output: " + reports.map(\.status).joined(separator: "; ") + "."
+    )
+}
+
+private func releaseHardeningRunnerRemainingPartialGates(
+    benchmarks: [AttachedReport],
+    packaging: AttachedReport
+) -> [String] {
     var gates = [
+        "docs-verifier-not-executed-by-runner",
+        "public-docs-audit-not-performed",
+        "shellcheck-not-executed-by-runner",
         "swift-build-not-executed-by-runner",
         "swift-test-not-executed-by-runner",
         "release-smoke-not-executed-by-runner",
         "developer-id-notarization",
         "clean-mac-field-test"
     ]
-    if !releaseHardeningBenchmarkReportsExist(outputDirectory: outputDirectory) {
-        gates.append("benchmark-reports-not-attached")
-    }
-    if !releaseHardeningPackagingReportExists(outputDirectory: outputDirectory) {
-        gates.append("packaging-report-not-attached")
-    }
+    gates += attachedReportGaps("benchmark-reports", benchmarks)
+    gates += attachedReportGaps("packaging-report", [packaging])
     return gates
 }
 
-private func releaseHardeningBenchmarkReportsExist(outputDirectory: URL) -> Bool {
-    [
-        "m12-apple-silicon-performance.json",
-        "m13-e2e-integrated-benchmark.json",
-        "f10-faster-than-lola-closure.json"
-    ].allSatisfy { FileManager.default.fileExists(atPath: outputDirectory.appendingPathComponent($0).path) }
-}
-
-private func releaseHardeningPackagingReportExists(outputDirectory: URL) -> Bool {
-    FileManager.default.fileExists(atPath: outputDirectory.appendingPathComponent("m15-packaging-field.json").path)
+private func attachedReportGaps(_ prefix: String, _ reports: [AttachedReport]) -> [String] {
+    var gaps: [String] = []
+    if reports.contains(where: { !$0.present }) {
+        gaps.append("\(prefix)-not-attached")
+    }
+    if reports.contains(where: { $0.present && $0.verdict == nil }) {
+        gaps.append("\(prefix)-not-valid")
+    }
+    if reports.contains(where: { $0.verdict != nil && $0.verdict != .pass }) {
+        gaps.append("\(prefix)-not-pass")
+    }
+    return gaps
 }

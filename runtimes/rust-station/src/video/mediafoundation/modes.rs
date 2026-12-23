@@ -98,11 +98,18 @@ pub struct MfMode {
     pub frame_rate_max: Option<MfRatio>,
 }
 
+/// A native rate this close to the requested one is that rate: 1/200 is 0.5 %.
+const RATE_TOLERANCE_DIVISOR: u128 = 200;
+
 impl MfMode {
-    fn matches_exactly(&self, fps: u32) -> bool {
-        self.frame_rate
-            .and_then(|rate| rate.cmp_fps(fps))
-            .is_some_and(|order| order.is_eq())
+    /// Distance of the native rate from `fps` as `(numerator, denominator)`,
+    /// if it is within the tolerance.
+    fn rate_distance(&self, fps: u32) -> Option<(u128, u128)> {
+        let rate = self.frame_rate.filter(|rate| rate.denominator != 0)?;
+        let wanted = u128::from(fps) * u128::from(rate.denominator);
+        let distance = u128::from(rate.numerator).abs_diff(wanted);
+        (distance * RATE_TOLERANCE_DIVISOR <= wanted)
+            .then_some((distance, u128::from(rate.denominator)))
     }
 
     fn range_contains(&self, fps: u32) -> bool {
@@ -190,9 +197,11 @@ pub struct MfSelection {
 
 /// Picks the native type with the exact requested size and frame rate.
 ///
-/// A discrete frame rate must equal the request; otherwise a type whose
-/// `MF_MT_FRAME_RATE_RANGE_MIN..=MAX` contains it is used with the rate set.
-/// Never scales, crops or substitutes another size or rate.
+/// A discrete frame rate within 0.5 % of the request is used as it is, the
+/// nearest one first; cameras describe 30000/1001 or 10000000/83333 this way.
+/// Otherwise a type whose `MF_MT_FRAME_RATE_RANGE_MIN..=MAX` contains the
+/// request is used with the rate set. Never scales, crops or substitutes
+/// another size.
 pub fn select_mode(modes: &[MfMode], request: &MfModeRequest) -> Option<MfSelection> {
     let sized = |mode: &MfMode, subtype: &MfSubtype| {
         mode.subtype == *subtype && mode.width == request.width && mode.height == request.height
@@ -205,7 +214,18 @@ pub fn select_mode(modes: &[MfMode], request: &MfModeRequest) -> Option<MfSelect
                 .position(|mode| sized(mode, subtype) && accept(mode))
         })
     };
-    if let Some(index) = find(&|mode| mode.matches_exactly(request.fps)) {
+    // In the present order, so that the first of equally near types stays.
+    let nearest = candidates
+        .iter()
+        .flat_map(|subtype| {
+            modes
+                .iter()
+                .enumerate()
+                .filter(move |(_, mode)| sized(mode, subtype))
+        })
+        .filter_map(|(index, mode)| Some((index, mode.rate_distance(request.fps)?)))
+        .min_by(|(_, (a, a_den)), (_, (b, b_den))| (a * b_den).cmp(&(b * a_den)));
+    if let Some((index, _)) = nearest {
         return Some(MfSelection {
             index,
             set_frame_rate: None,
@@ -322,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn fractional_rates_must_match_exactly() {
+    fn fractional_rates_within_half_a_percent_match() {
         let mut ntsc = mode(MfSubtype::Nv12, 640, 480, 0);
         ntsc.frame_rate = Some(MfRatio::new(30_000, 1001));
         let modes = vec![ntsc, mode(MfSubtype::Nv12, 640, 480, 60)];
@@ -332,7 +352,12 @@ mod tests {
                 .index,
             1
         );
-        assert!(select_mode(&modes, &request(640, 480, 30, MfOutput::Mono8)).is_none());
+        assert_eq!(
+            select_mode(&modes, &request(640, 480, 30, MfOutput::Mono8))
+                .unwrap()
+                .index,
+            0
+        );
         assert_eq!(offered_modes(&modes), "NV12 640x480 @ 29.97/60 fps");
     }
 

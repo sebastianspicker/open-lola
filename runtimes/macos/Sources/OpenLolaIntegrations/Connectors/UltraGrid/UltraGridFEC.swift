@@ -77,6 +77,9 @@ public struct UltraGridFECPayloadHeader: Codable, Equatable, Sendable, UltraGrid
         return data
     }
 
+    /// The source and repair counts have 13 bits each on the wire.
+    static let maximumPacketCount = 0x1fff
+
     public func validate() throws {
         _ = try UltraGridPayloadHeaderPacking.packSubstreamAndBuffer(
             substreamID: substreamID,
@@ -85,6 +88,12 @@ public struct UltraGridFECPayloadHeader: Codable, Equatable, Sendable, UltraGrid
         try validateUltraGridPositive(Int(payloadByteCount), "fec.payloadByteCount")
         try validateUltraGridPositive(Int(sourceCount), "fec.k")
         try validateUltraGridPositive(Int(repairCount), "fec.m")
+        guard sourceCount <= Self.maximumPacketCount else {
+            throw UltraGridCompatibilityError.invalidField("fec.k", Int(sourceCount))
+        }
+        guard repairCount <= Self.maximumPacketCount else {
+            throw UltraGridCompatibilityError.invalidField("fec.m", Int(repairCount))
+        }
         guard codingId <= 63 else {
             throw UltraGridCompatibilityError.invalidField("fec.c", Int(codingId))
         }
@@ -119,7 +128,41 @@ public struct UltraGridFECPayload: PacketCodec {
     }
 }
 
+/// A video packet with its payload parsed, so that recovery and reassembly parse it once.
+struct UltraGridVideoPacket {
+    enum Content {
+        case fragment(UltraGridVideoRawFragmentPayload)
+        case parity(UltraGridFECPayload)
+    }
+
+    let rtp: RTPPacket
+    let content: Content
+
+    var fragment: UltraGridVideoRawFragmentPayload? {
+        if case let .fragment(fragment) = content { return fragment }
+        return nil
+    }
+
+    init(rtp: RTPPacket, content: Content) {
+        self.rtp = rtp
+        self.content = content
+    }
+
+    /// For a packet whose payload is in the clear.
+    init(_ rtp: RTPPacket) throws {
+        self.rtp = rtp
+        content = rtp.header.payloadType == UltraGridCompatibility.fecPayloadType
+            ? .parity(try UltraGridFECPayload.decode(rtp.payload))
+            : .fragment(try UltraGridVideoRawFragmentPayload.decode(rtp.payload))
+    }
+}
+
 enum UltraGridFECRecovery {
+    private struct ProtectedPacket {
+        let payload: Data
+        let fragment: UltraGridVideoRawFragmentPayload
+    }
+
     static func parityPacket(
         protecting packets: [RTPPacket],
         sequenceNumber: UInt16,
@@ -156,16 +199,16 @@ enum UltraGridFECRecovery {
         )
     }
 
-    static func recoverVideoFragments(from packets: [RTPPacket]) throws -> [UltraGridVideoRawFragmentPayload] {
-        var rawPackets: [UInt16: RTPPacket] = [:]
+    static func recoverVideoFragments(from packets: [UltraGridVideoPacket]) throws -> [UltraGridVideoRawFragmentPayload] {
+        var rawPackets: [UInt16: ProtectedPacket] = [:]
         var fragments: [UltraGridVideoRawFragmentPayload] = []
         var fecPayloads: [UltraGridFECPayload] = []
         for packet in packets {
-            if packet.header.payloadType == UltraGridCompatibility.fecPayloadType {
-                fecPayloads.append(try UltraGridFECPayload.decode(packet.payload))
-            } else {
-                let fragment = try UltraGridVideoRawFragmentPayload.decode(packet.payload)
-                rawPackets[packet.header.sequenceNumber] = packet
+            switch packet.content {
+            case let .parity(parity):
+                fecPayloads.append(parity)
+            case let .fragment(fragment):
+                rawPackets[packet.rtp.header.sequenceNumber] = ProtectedPacket(payload: packet.rtp.payload, fragment: fragment)
                 fragments.append(fragment)
             }
         }
@@ -189,7 +232,7 @@ enum UltraGridFECRecovery {
 
     private static func missingProtectedSequence(
         _ header: UltraGridFECPayloadHeader,
-        _ rawPackets: [UInt16: RTPPacket]
+        _ rawPackets: [UInt16: ProtectedPacket]
     ) -> UInt16? {
         let missing = protectedSequences(header).filter { rawPackets[$0] == nil }
         return missing.count == 1 ? missing[0] : nil
@@ -203,7 +246,7 @@ enum UltraGridFECRecovery {
     private static func trimRecoveredPayload(
         _ payload: Data,
         sequence: UInt16,
-        rawPackets: [UInt16: RTPPacket]
+        rawPackets: [UInt16: ProtectedPacket]
     ) throws -> Data {
         let header = try UltraGridVideoPayloadHeader.decode([UInt8](payload))
         let length = try recoveredPayloadLength(header, sequence: sequence, rawPackets: rawPackets)
@@ -216,12 +259,9 @@ enum UltraGridFECRecovery {
     private static func recoveredPayloadLength(
         _ header: UltraGridVideoPayloadHeader,
         sequence: UInt16,
-        rawPackets: [UInt16: RTPPacket]
+        rawPackets: [UInt16: ProtectedPacket]
     ) throws -> Int {
-        let existing = try rawPackets.values
-            .map { try UltraGridVideoRawFragmentPayload.decode($0.payload) }
-            .sorted { $0.payloadOffset < $1.payloadOffset }
-        let offsets = existing.map(\.payloadOffset).filter { $0 > header.payloadOffset }
+        let offsets = rawPackets.values.map(\.fragment.payloadOffset).filter { $0 > header.payloadOffset }
         let nextOffset = offsets.min() ?? header.payloadByteCount
         guard nextOffset > header.payloadOffset else {
             throw UltraGridCompatibilityError.reassemblyIncomplete(missing: [sequence])
@@ -229,13 +269,23 @@ enum UltraGridFECRecovery {
         return UltraGridVideoRawFragmentPayload.headerByteCount + Int(nextOffset - header.payloadOffset)
     }
 
+    /// The shorter input counts as padded with zeros. Eight bytes at a time.
     private static func xor(_ lhs: Data, _ rhs: Data) -> Data {
-        let count = max(lhs.count, rhs.count)
-        var output = Data(count: count)
-        for index in 0..<count {
-            let left = index < lhs.count ? lhs[lhs.index(lhs.startIndex, offsetBy: index)] : 0
-            let right = index < rhs.count ? rhs[rhs.index(rhs.startIndex, offsetBy: index)] : 0
-            output[output.index(output.startIndex, offsetBy: index)] = left ^ right
+        let (longer, shorter) = lhs.count >= rhs.count ? (lhs, rhs) : (rhs, lhs)
+        var output = Data(longer)
+        output.withUnsafeMutableBytes { target in
+            shorter.withUnsafeBytes { source in
+                var offset = 0
+                while offset + 8 <= source.count {
+                    let word = target.loadUnaligned(fromByteOffset: offset, as: UInt64.self)
+                        ^ source.loadUnaligned(fromByteOffset: offset, as: UInt64.self)
+                    target.storeBytes(of: word, toByteOffset: offset, as: UInt64.self)
+                    offset += 8
+                }
+                for index in offset..<source.count {
+                    target[index] ^= source[index]
+                }
+            }
         }
         return output
     }

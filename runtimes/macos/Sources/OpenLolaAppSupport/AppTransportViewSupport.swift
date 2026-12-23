@@ -53,7 +53,7 @@ extension AppTransportView {
     }
 
     var stopButton: some View {
-        Button(role: .destructive, action: requestStopWithConfirmation) {
+        Button(role: .destructive, action: requestStop) {
             HStack(spacing: AppSpacing.xs) {
                 RoundedRectangle(cornerRadius: 1, style: .continuous)
                     .fill(AppDesignSystem.stateError)
@@ -117,6 +117,9 @@ extension AppTransportView {
         if executionController.hasValidatedRuntimeEvidence {
             return "Measured · Validated"
         }
+        if executionController.lastValidationResult == .partial {
+            return executionController.lastRunEnding == .completed ? "Completed · Partial evidence" : "Partial evidence"
+        }
         if executionController.lastValidationExitCode == 0 {
             return "Evidence incomplete"
         }
@@ -130,7 +133,7 @@ extension AppTransportView {
         if executionController.hasValidatedRuntimeEvidence {
             return AppDesignSystem.stateLive
         }
-        if executionController.lastValidationExitCode != nil {
+        if executionController.lastValidationResult != .partial, executionController.lastValidationExitCode != nil {
             return AppDesignSystem.stateWarning
         }
         return .secondary
@@ -170,6 +173,11 @@ extension AppTransportView {
     }
 
     var startHelp: String {
+        if operatorSurface.sessionMode == .directMacPeer {
+            return startAvailable
+                ? "Local rehearsal: start both peers on this Mac, then validate the report"
+                : "Local rehearsal on this Mac: configure and arm before starting"
+        }
         if operatorSurface.sessionMode.usesPostRunValidationStart {
             return startAvailable
                 ? "Start the configured session; validate its report after the run"
@@ -211,21 +219,5 @@ extension AppTransportView {
 
     func validateReport() {
         executionController.validateReport(operatorSurface: operatorSurface)
-    }
-
-    func requestStopWithConfirmation() {
-        if AppTransportStopConfirmationPolicy.requiresConfirmation(
-            isRunning: executionController.isRunning,
-            lastRunWasDryRun: executionController.lastRunWasDryRun
-        ) {
-            showStopConfirmation = true
-        } else {
-            requestStop()
-        }
-    }
-
-    func requestStop() {
-        operatorSurface.commandIntent = .stopRequested
-        executionController.stop()
     }
 }

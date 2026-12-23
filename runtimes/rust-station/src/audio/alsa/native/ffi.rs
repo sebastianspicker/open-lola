@@ -38,6 +38,10 @@ type PcmHwParamsSetRate =
     unsafe extern "C" fn(*mut PcmHandle, *mut HwParams, c_uint, c_int) -> c_int;
 type PcmHwParamsSetPeriod =
     unsafe extern "C" fn(*mut PcmHandle, *mut HwParams, PcmFrames, c_int) -> c_int;
+type PcmHwParamsSetBufferNear =
+    unsafe extern "C" fn(*mut PcmHandle, *mut HwParams, *mut PcmFrames) -> c_int;
+type PcmHwParamsGetBuffer = unsafe extern "C" fn(*const HwParams, *mut PcmFrames) -> c_int;
+type PcmAvailUpdate = unsafe extern "C" fn(*mut PcmHandle) -> PcmSignedFrames;
 type PcmHwParamsGetFormat = unsafe extern "C" fn(*const HwParams, *mut c_int) -> c_int;
 type PcmHwParamsGetChannels = unsafe extern "C" fn(*const HwParams, *mut c_uint) -> c_int;
 type PcmHwParamsGetRate = unsafe extern "C" fn(*const HwParams, *mut c_uint, *mut c_int) -> c_int;
@@ -68,6 +72,9 @@ pub(super) struct AlsaApi {
     pub(super) hw_set_channels: PcmHwParamsSetChannels,
     pub(super) hw_set_rate: PcmHwParamsSetRate,
     pub(super) hw_set_period: PcmHwParamsSetPeriod,
+    pub(super) hw_set_buffer_near: PcmHwParamsSetBufferNear,
+    pub(super) hw_get_buffer: PcmHwParamsGetBuffer,
+    pub(super) avail_update: PcmAvailUpdate,
     pub(super) hw_get_format: PcmHwParamsGetFormat,
     pub(super) hw_get_channels: PcmHwParamsGetChannels,
     pub(super) hw_get_rate: PcmHwParamsGetRate,
@@ -122,6 +129,12 @@ impl AlsaApi {
             hw_set_channels: symbol!(PcmHwParamsSetChannels, b"snd_pcm_hw_params_set_channels\0"),
             hw_set_rate: symbol!(PcmHwParamsSetRate, b"snd_pcm_hw_params_set_rate\0"),
             hw_set_period: symbol!(PcmHwParamsSetPeriod, b"snd_pcm_hw_params_set_period_size\0"),
+            hw_set_buffer_near: symbol!(
+                PcmHwParamsSetBufferNear,
+                b"snd_pcm_hw_params_set_buffer_size_near\0"
+            ),
+            hw_get_buffer: symbol!(PcmHwParamsGetBuffer, b"snd_pcm_hw_params_get_buffer_size\0"),
+            avail_update: symbol!(PcmAvailUpdate, b"snd_pcm_avail_update\0"),
             hw_get_format: symbol!(PcmHwParamsGetFormat, b"snd_pcm_hw_params_get_format\0"),
             hw_get_channels: symbol!(PcmHwParamsGetChannels, b"snd_pcm_hw_params_get_channels\0"),
             hw_get_rate: symbol!(PcmHwParamsGetRate, b"snd_pcm_hw_params_get_rate\0"),

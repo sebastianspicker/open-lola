@@ -17,6 +17,7 @@ struct UltraGridRuntimeMediaExchangeContext {
     let audioPlayout: (any UltraGridReceiveAudioPlayout)?
     let deadline: UltraGridRuntimeDeadline?
     let clock: (any UltraGridMonotonicClock)?
+    let cancellation: LoLaSessionCancellation?
     let ledger: UltraGridGeneratedDatagramLedger
 
     init(
@@ -29,8 +30,10 @@ struct UltraGridRuntimeMediaExchangeContext {
         previewAdapter: UltraGridRawVideoPreviewAdapter?,
         audioPlayout: (any UltraGridReceiveAudioPlayout)?,
         durationDeadline: UltraGridRuntimeDeadline?,
-        clock: (any UltraGridMonotonicClock)?
+        clock: (any UltraGridMonotonicClock)?,
+        cancellation: LoLaSessionCancellation? = nil
     ) throws {
+        self.cancellation = cancellation
         self.configuration = configuration
         self.transmitter = transmitter
         self.receiver = receiver
@@ -45,9 +48,7 @@ struct UltraGridRuntimeMediaExchangeContext {
         self.clock = configuration.usesDurationBoundedRuntime
             ? clock ?? UltraGridSystemMonotonicClock()
             : clock
-        ledger = UltraGridGeneratedDatagramLedger(
-            encryptionConfiguration: try UltraGridCompatibilityRuntimeConfiguration.encryptionConfiguration(configuration)
-        )
+        ledger = UltraGridGeneratedDatagramLedger()
     }
 
     func run() throws -> UltraGridCompatibilityRunner.RuntimeMediaExchange {
@@ -62,12 +63,14 @@ struct UltraGridRuntimeMediaExchangeContext {
     }
 
     private func fullDuplexExchange() throws -> (transmitted: Int, receiveResult: UltraGridCompatibilityReceiveResult) {
+        var request = try UltraGridCompatibilityRunner.receiveRequest(
+            configuration: configuration, expectedReceiveCount: 0, payloadRegistry: payloadRegistry,
+            deadlineNanoseconds: deadline?.deadlineNanoseconds,
+            previewAdapter: previewAdapter, audioPlayout: audioPlayout
+        )
+        request.cancellation = cancellation
         let result = try receiver.receiveWhileBound(
-            try UltraGridCompatibilityRunner.receiveRequest(
-                configuration: configuration, expectedReceiveCount: 0, payloadRegistry: payloadRegistry,
-                deadlineNanoseconds: deadline?.deadlineNanoseconds,
-                previewAdapter: previewAdapter, audioPlayout: audioPlayout
-            ),
+            request,
             transmit: transmit
         )
         return (result.transmitted, result.received)
@@ -81,22 +84,27 @@ struct UltraGridRuntimeMediaExchangeContext {
         let expected = configuration.usesDurationBoundedRuntime
             ? 0
             : try UltraGridCompatibilityRunner.expectedReceiveDatagramCount(configuration)
-        let result = try receiver.receiveResult(try UltraGridCompatibilityRunner.receiveRequest(
+        var request = try UltraGridCompatibilityRunner.receiveRequest(
             configuration: configuration, expectedReceiveCount: expected, payloadRegistry: payloadRegistry,
             deadlineNanoseconds: deadline?.deadlineNanoseconds,
             previewAdapter: previewAdapter, audioPlayout: audioPlayout
-        ))
+        )
+        request.cancellation = cancellation
+        let result = try receiver.receiveResult(request)
         return (0, result)
     }
 
     private func transmit() throws -> UltraGridCompatibilityTransmitResult {
         defer { fullDuplexLifecycleLease?.finish() }
+        let concurrent = transmitter is any UltraGridStreamIndependentTransmitting
         let successful = try transmitter.transmitGenerated(localHost: configuration.localHost, peer: configuration.peer) { emit in
-            try UltraGridCompatibilityDatagramBuilder.forEachDatagram(
+            ledger.videoFailure = try UltraGridCompatibilityDatagramBuilder.forEachDatagram(
                 configuration: configuration,
                 mediaProvider: mediaProvider,
                 deadline: deadline,
-                clock: clock
+                clock: clock,
+                cancellation: cancellation,
+                emitsStreamsConcurrently: concurrent
             ) { datagram in
                 ledger.record(datagram)
                 try emit(datagram)
@@ -114,22 +122,24 @@ struct UltraGridRuntimeMediaExchangeContext {
     ) throws -> UltraGridCompatibilityRunner.RuntimeMediaExchange {
         let generated = ledger.snapshot()
         let expected = try expectedReceiveCount(generated: generated)
-        let generatedSummary = ledger.observationSummary()
         return UltraGridCompatibilityRunner.RuntimeMediaExchange(
             expectedReceiveCount: expected,
             transmittedDatagramCount: transmitted,
             receivedDatagrams: receiveResult.datagrams,
             receivedDatagramCount: receiveResult.receivedDatagramCount,
             reportDatagrams: configuration.role.receives ? receiveResult.datagrams : generated.evidence,
-            incrementalAnalysis: receiveResult.incrementalSummary?.analysis
-                ?? (configuration.role.receives ? nil : generatedSummary.analysis),
-            incrementalSink: receiveResult.incrementalSummary?.sink,
-            rejectedDatagramCount: receiveResult.rejectedDatagramCount
+            receiveSummary: receiveResult.incrementalSummary,
+            refusals: receiveResult.refusals,
+            senderTakeoverCount: receiveResult.senderTakeoverCount,
+            totals: configuration.role.receives ? receiveResult.totals : ledger.totals,
+            attemptedDatagramCount: generated.attempted,
+            videoSendFailure: ledger.videoFailure
         )
     }
 
     private func expectedReceiveCount(generated: (attempted: Int, evidence: [UltraGridCompatibilityDatagram])) throws -> Int {
-        guard configuration.role.receives else { return 0 }
+        // A run bounded by its duration has no datagram count to reach.
+        guard configuration.role.receives, !configuration.usesDurationBoundedRuntime else { return 0 }
         if configuration.role.transmits { return generated.attempted }
         return try UltraGridCompatibilityRunner.expectedReceiveDatagramCount(configuration)
     }

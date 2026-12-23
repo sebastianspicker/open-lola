@@ -293,14 +293,27 @@ public struct DirectPeerTwoPeerRunPlanConfiguration: Codable, Equatable, Sendabl
         avProfile: DirectPeerSessionAVProfile
     ) throws -> Runtime {
         Runtime(
-            durationSeconds: try directPeerTwoPeerPositiveInt("--duration-seconds", values),
+            durationSeconds: try boundedSeconds(
+                directPeerTwoPeerPositiveInt("--duration-seconds", values),
+                "--duration-seconds"
+            ),
             avProfile: avProfile,
             rxBufferProfile: try directPeerTwoPeerRXBufferProfile(
                 values["--rx-buffer-profile"],
                 avProfile: avProfile
             ),
             preview: try directPeerTwoPeerPreview(values["--preview"]),
-            timeoutSeconds: try directPeerTwoPeerOptionalPositiveInt("--timeout-seconds", values) ?? 30
+            timeoutSeconds: try boundedSeconds(
+                directPeerTwoPeerOptionalPositiveInt("--timeout-seconds", values) ?? 30,
+                "--timeout-seconds"
+            )
         )
+    }
+
+    private static func boundedSeconds(_ seconds: Int, _ flag: String) throws -> Int {
+        guard seconds <= directPeerMaximumTimeoutSeconds else {
+            throw DirectPeerTwoPeerRunPlanError.invalidPositiveInt(flag)
+        }
+        return seconds
     }
 }

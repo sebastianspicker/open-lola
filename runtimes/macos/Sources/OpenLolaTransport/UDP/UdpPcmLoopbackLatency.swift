@@ -20,6 +20,8 @@ public struct UdpPcmLoopbackMetrics: Codable, Equatable, Sendable {
     public var malformedEchoPackets: Int
     public var wrongSizeEchoPackets: Int
     public var fatalReceiveErrors: Int
+    /// Echoes of probes that had already left the window; absent in older and looper reports.
+    public var lateEchoPackets: Int?
 
     public struct Delivery: Equatable, Sendable {
         public var packetsSent: Int
@@ -30,6 +32,7 @@ public struct UdpPcmLoopbackMetrics: Codable, Equatable, Sendable {
         public var malformedEchoPackets: Int
         public var wrongSizeEchoPackets: Int
         public var fatalReceiveErrors: Int
+        public var lateEchoPackets: Int?
 
         public init(
             packetsSent: Int,
@@ -39,7 +42,8 @@ public struct UdpPcmLoopbackMetrics: Codable, Equatable, Sendable {
             outOfOrderPackets: Int,
             malformedEchoPackets: Int = 0,
             wrongSizeEchoPackets: Int = 0,
-            fatalReceiveErrors: Int = 0
+            fatalReceiveErrors: Int = 0,
+            lateEchoPackets: Int? = nil
         ) {
             self.packetsSent = packetsSent
             self.packetsEchoed = packetsEchoed
@@ -49,6 +53,7 @@ public struct UdpPcmLoopbackMetrics: Codable, Equatable, Sendable {
             self.malformedEchoPackets = malformedEchoPackets
             self.wrongSizeEchoPackets = wrongSizeEchoPackets
             self.fatalReceiveErrors = fatalReceiveErrors
+            self.lateEchoPackets = lateEchoPackets
         }
     }
 
@@ -81,6 +86,7 @@ public struct UdpPcmLoopbackMetrics: Codable, Equatable, Sendable {
         malformedEchoPackets = delivery.malformedEchoPackets
         wrongSizeEchoPackets = delivery.wrongSizeEchoPackets
         fatalReceiveErrors = delivery.fatalReceiveErrors
+        lateEchoPackets = delivery.lateEchoPackets
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -96,6 +102,7 @@ public struct UdpPcmLoopbackMetrics: Codable, Equatable, Sendable {
         case malformedEchoPackets
         case wrongSizeEchoPackets
         case fatalReceiveErrors
+        case lateEchoPackets
     }
 
     public init(from decoder: Decoder) throws {
@@ -112,6 +119,7 @@ public struct UdpPcmLoopbackMetrics: Codable, Equatable, Sendable {
         malformedEchoPackets = try container.decodeIfPresent(Int.self, forKey: .malformedEchoPackets) ?? 0
         wrongSizeEchoPackets = try container.decodeIfPresent(Int.self, forKey: .wrongSizeEchoPackets) ?? 0
         fatalReceiveErrors = try container.decodeIfPresent(Int.self, forKey: .fatalReceiveErrors) ?? 0
+        lateEchoPackets = try container.decodeIfPresent(Int.self, forKey: .lateEchoPackets)
     }
 }
 
@@ -150,8 +158,11 @@ public struct UdpPcmLoopbackDiagnosticsComparison: Codable, Equatable, Sendable 
     public static func compare(
         udpAverageRttMicroseconds: Double,
         ping: NetworkPingResult
-    ) -> UdpPcmLoopbackDiagnosticsComparison {
-        let icmp = ping.averageRttMilliseconds * 1_000
+    ) -> UdpPcmLoopbackDiagnosticsComparison? {
+        guard let averageRttMilliseconds = ping.averageRttMilliseconds else {
+            return nil
+        }
+        let icmp = averageRttMilliseconds * 1_000
         let delta = udpAverageRttMicroseconds - icmp
         let percent = icmp > loopbackDiagnosticsMinimumIcmpDenominatorMicroseconds
             ? (delta / icmp) * 100

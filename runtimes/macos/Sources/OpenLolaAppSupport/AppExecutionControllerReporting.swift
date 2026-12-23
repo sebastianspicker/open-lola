@@ -21,8 +21,8 @@ extension AppExecutionController {
             currentSessionToken: sessionToken
         )
         let report = AppExecutionReportAssembler.make(AppExecutionReportDraft(
-            command: lastCommand,
-            startedAt: startedAt ?? ISO8601DateFormatter().string(from: Date()),
+            command: runCommand ?? lastCommand,
+            startedAt: runStartedAt ?? startedAt ?? ISO8601DateFormatter().string(from: Date()),
             exitCode: lastExitCode,
             stdoutPath: stdoutPath,
             stderrPath: stderrPath,
@@ -104,8 +104,65 @@ extension AppExecutionController {
             return nil
         }
     }
+    /// What the report written by the current run says; a report left by an earlier run does not count.
+    func currentRunReportOutcome() -> AppRunReportOutcome {
+        guard let path = currentRuntimeEvidenceReportPath(),
+              FileManager.default.fileExists(atPath: path),
+              AppRuntimeEvidenceScope.sessionTokenMatchResult(
+                  reportPath: path,
+                  currentSessionToken: sessionToken
+              ) == .match else {
+            return .noCurrentReport
+        }
+        if case .directMacPeer = executionKind {
+            guard let report = try? DirectPeerTwoPeerLocalRunReport.readValidated(fromPath: path) else {
+                return .noCurrentReport
+            }
+            return AppRunReportOutcome(supervisor: report)
+        }
+        guard let report = lastExternalConnectorReport else {
+            return .noCurrentReport
+        }
+        return AppRunReportOutcome(connector: report)
+    }
     func recordError(_ message: String) {
         errorLog.append(message)
         lastError = message
+    }
+}
+
+enum AppRunReportOutcome: Equatable {
+    case noCurrentReport
+    case succeeded
+    /// The first cause the report names.
+    case failed(String)
+
+    init(supervisor report: DirectPeerTwoPeerLocalRunReport) {
+        if let peer = report.processResults.first(where: { ($0.exitCode ?? 0) != 0 }) {
+            var message = "Peer \(peer.peerID) failed with exit code \(peer.exitCode ?? 0)."
+            if let path = peer.stderrPath {
+                // The peer's own last lines name the cause; the report itself names only a refusal.
+                var lines = AppRunFailureMessage.lastLines(of: AppRunFailureMessage.stderrTail(atPath: path))
+                if lines.isEmpty, let reason = peer.refusalReason {
+                    lines = ["The other peer refused the session: \(reason)"]
+                }
+                message += lines.map { "\n" + $0 }.joined() + "\nFull log: \(path)"
+            }
+            self = .failed(message)
+        } else if report.verdict == .fail {
+            self = .failed(report.notes)
+        } else {
+            self = .succeeded
+        }
+    }
+
+    init(connector report: ExternalConnectorSessionReport) {
+        if let runtimeError = report.runtimeError {
+            self = .failed(runtimeError)
+        } else if report.verdict == .fail {
+            self = .failed(report.outcome?.reason ?? report.notes)
+        } else {
+            self = .succeeded
+        }
     }
 }

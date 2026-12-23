@@ -242,9 +242,7 @@ public enum FieldReadyRuntimeValidationError: Error, Equatable, Sendable,
     case passWithoutNotarizationStatusRecord
     // swiftlint:disable:next identifier_name
     case passWithoutGatekeeperAcceptedDistribution(FieldNotarizationStatus)
-    // swiftlint:disable:next identifier_name
-    case passWithoutSignedAppDistributionReadiness
-    case passWithoutCleanMacTarget
+    case passWithoutCleanMacTarget(String)
     case passWithoutCleanMacPass
     case passWithoutMachineReadableFieldVerdict
     case passWithoutRmeVisibility

@@ -6,8 +6,8 @@ enum AppSessionRunLabels {
     static let inventoryPendingState = "No inventory yet"
     static let inventoryCapturedState = "Capability"
 
-    /// The two-peer plan always starts the remote Mac first as responder and runs this Mac as initiator.
-    static let directPeerRoleSummary = "Initiator on this Mac (the remote Mac is started first as responder)"
+    /// The two-peer plan always starts the responder first; a rehearsal runs both peers here.
+    static let directPeerRoleSummary = "Both peers run on this Mac; the responder starts first"
 
     /// Camera authorization as shown in the inventory; "Not checked" before a local inventory was captured.
     static func cameraPermissionLabel(_ status: AVFoundationPermissionStatus?) -> String {

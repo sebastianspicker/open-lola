@@ -2,17 +2,6 @@
 import CoreAudio
 import Foundation
 
-private func supportsSampleRate(_ device: CoreAudioDeviceInventory, _ sampleRateHertz: Int) -> Bool {
-    device.availableSampleRateRanges.contains {
-        Double(sampleRateHertz) >= $0.minimum && Double(sampleRateHertz) <= $0.maximum
-    }
-}
-
-private func supportsFrameSize(_ device: CoreAudioDeviceInventory, _ framesPerBuffer: Int) -> Bool {
-    guard let range = device.bufferFrameSizeRange else { return false }
-    return Double(framesPerBuffer) >= range.minimum && Double(framesPerBuffer) <= range.maximum
-}
-
 /// Reports device and format failures that prevent a direct-peer graph from meeting its callback contract.
 public enum DirectPeerAudioGraphError: Error, Equatable, Sendable {
     case missingDeviceUID(String)
@@ -24,6 +13,7 @@ public enum DirectPeerAudioGraphError: Error, Equatable, Sendable {
     case coreAudioStatus(OSStatus, String)
     case graphNotStarted
     case graphAlreadyStarted
+    case unsupportedDeviceSampleFormat(String)
 }
 
 /// Selects which Core Audio directions a graph owns.  This is intentionally an
@@ -47,7 +37,7 @@ public struct DirectPeerRealtimeAudioGraphCleanupFailure: Equatable, Sendable {
 }
 
 // swiftlint:disable:next type_name
-/// Combines `failures` and `succeeded` into the outcome returned by a bounded the real-time audio path operation.
+/// Combines `failures` and `succeeded` into the outcome of tearing down the real-time audio path.
 public struct DirectPeerRealtimeAudioGraphCleanupResult: Equatable, Sendable {
     public var failures: [DirectPeerRealtimeAudioGraphCleanupFailure]
 
@@ -164,6 +154,9 @@ private struct DirectPeerRealtimeAudioGraphPreflightContext {
     }
 
     private func appendFormatBlockers(to blockers: inout [String]) {
+        if configuration.sampleFormat != .float32LittleEndian {
+            blockers.append(directPeerLiveDeviceSampleFormatMessage)
+        }
         if (mode == .outputOnly ? outputDevice : device) != nil, !sampleRateSupported {
             blockers.append("requested sample rate is outside reported device range")
         }
@@ -202,6 +195,10 @@ private struct DirectPeerRealtimeAudioGraphPreflightContext {
         )
     }
 }
+
+/// The graph copies device bytes unconverted, and Core Audio delivers float32.
+let directPeerLiveDeviceSampleFormatMessage = "int16 cannot be used with a live audio device, which delivers float32: "
+    + "use --sample-format float32 (the aes67-st2110-l24 audio transport then sends 24-bit integers)"
 
 private func directPeerRealtimeAudioGraphSampleRateSupported(
     device: CoreAudioDeviceInventory?,
@@ -307,10 +304,16 @@ public struct DirectPeerRealtimeAudioGraphConfiguration: Codable, Equatable, Sen
     public struct Buffering: Equatable, Sendable {
         public var ringCapacityBlocks: Int
         public var rxBufferPolicy: RxBufferPolicy?
+        /// Capacity of the playout ring where it differs from the capture ring.
+        public var playoutRingCapacityBlocks: Int?
 
-        public init(ringCapacityBlocks: Int = 8, rxBufferPolicy: RxBufferPolicy? = nil) {
+        public init(
+            ringCapacityBlocks: Int = 8, rxBufferPolicy: RxBufferPolicy? = nil,
+            playoutRingCapacityBlocks: Int? = nil
+        ) {
             self.ringCapacityBlocks = ringCapacityBlocks
             self.rxBufferPolicy = rxBufferPolicy
+            self.playoutRingCapacityBlocks = playoutRingCapacityBlocks
         }
     }
 
@@ -324,6 +327,7 @@ public struct DirectPeerRealtimeAudioGraphConfiguration: Codable, Equatable, Sen
     public var outputChannelMap: [Int]
     public var ringCapacityBlocks: Int
     public var rxBufferPolicy: RxBufferPolicy?
+    public var playoutRingCapacityBlocks: Int?
     /// Legacy single-device UID retained as a compatibility accessor only.
     /// New configs should set `inputDeviceUID` and `outputDeviceUID` explicitly.
  @available(*, deprecated, message: "Use input/output device UIDs; audioDeviceUID is compatibility-only.")
@@ -345,6 +349,7 @@ public struct DirectPeerRealtimeAudioGraphConfiguration: Codable, Equatable, Sen
         self.outputChannelMap = channelMaps.output
         self.ringCapacityBlocks = buffering.ringCapacityBlocks
         self.rxBufferPolicy = buffering.rxBufferPolicy
+        self.playoutRingCapacityBlocks = buffering.playoutRingCapacityBlocks
     }
 
     public var payloadByteCount: Int { framesPerBuffer * channelCount * sampleFormat.bytesPerSample }
@@ -374,6 +379,9 @@ public struct DirectPeerRealtimeAudioGraphConfiguration: Codable, Equatable, Sen
                 buffering: buffering
             )
         )
+        if let playoutRingCapacityBlocks {
+            try validatePositive(playoutRingCapacityBlocks, "playoutRingCapacityBlocks")
+        }
     }
 
     enum CodingKeys: String, CodingKey {
@@ -387,6 +395,7 @@ public struct DirectPeerRealtimeAudioGraphConfiguration: Codable, Equatable, Sen
         case outputChannelMap
         case ringCapacityBlocks
         case rxBufferPolicy
+        case playoutRingCapacityBlocks
     }
 
     public init(from decoder: Decoder) throws {
@@ -401,6 +410,7 @@ public struct DirectPeerRealtimeAudioGraphConfiguration: Codable, Equatable, Sen
         self.outputChannelMap = try container.decode([Int].self, forKey: .outputChannelMap)
         self.ringCapacityBlocks = try container.decodeIfPresent(Int.self, forKey: .ringCapacityBlocks) ?? 8
         self.rxBufferPolicy = try container.decodeIfPresent(RxBufferPolicy.self, forKey: .rxBufferPolicy)
+        self.playoutRingCapacityBlocks = try container.decodeIfPresent(Int.self, forKey: .playoutRingCapacityBlocks)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -415,6 +425,7 @@ public struct DirectPeerRealtimeAudioGraphConfiguration: Codable, Equatable, Sen
         try container.encode(outputChannelMap, forKey: .outputChannelMap)
         try container.encode(ringCapacityBlocks, forKey: .ringCapacityBlocks)
         try container.encodeIfPresent(rxBufferPolicy, forKey: .rxBufferPolicy)
+        try container.encodeIfPresent(playoutRingCapacityBlocks, forKey: .playoutRingCapacityBlocks)
     }
 }
 
@@ -432,4 +443,6 @@ public struct DirectPeerRealtimeAudioGraphRuntimeCounters: Codable, Equatable, S
     public var callbackDeadlineMisses: Int = 0
     public var callbackOverrunBlocks: Int = 0
     public var hostTimeConversionFailures: Int = 0
+    /// Times a new callback thread took over a ring end.
+    public var callbackThreadChanges: Int = 0
 }

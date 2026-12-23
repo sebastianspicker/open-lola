@@ -61,11 +61,8 @@ extension JackTripCompatibilityRunner {
         return configuration.role.transmits || configuration.role == .txRx
     }
 
+    /// A configured peer limits the sender in every topology role.
     static func receivePeer(_ configuration: ExternalConnectorSessionConfiguration) -> String {
-        if configuration.jackTrip.topologyMode == .hubVirtualStudio,
-           configuration.jackTrip.topologyRole == .hubServer {
-            return "0.0.0.0"
-        }
         return configuration.peer.isEmpty ? "0.0.0.0" : configuration.peer
     }
 

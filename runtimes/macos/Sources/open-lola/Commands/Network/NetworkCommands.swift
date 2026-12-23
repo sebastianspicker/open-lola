@@ -144,8 +144,6 @@ private func handleNetworkUdpSimpleCommand(_ arguments: [String]) throws -> Bool
         print(try report.prettyJSONString())
     case let args where args.count == 2 && args[0] == "validate-udp-pcm-packet":
         try validateUdpPcmPacketCommand(args[1])
-    case ["udp-pcm-route-run", "--help"], ["udp-pcm-route-run", "-h"]:
-        printUdpPcmRouteRunUsage()
     case let args where args.count == 3 && args[0] == "validate-udp-pcm-loopback-session":
         try validateUdpPcmLoopbackSessionCommand(firstPath: args[1], secondPath: args[2])
     case ["udp-pcm-loopback-localhost-smoke"]:
@@ -177,15 +175,8 @@ private func handleNetworkConnectionEvidenceCommand(_ arguments: [String]) throw
     switch arguments {
     case let args where args.first == "network-diagnostics-run":
         try runNetworkDiagnosticsCommand(args)
-    case ["mac-to-mac-connection-preflight-run", "--help"],
-         ["mac-to-mac-connection-preflight-run", "-h"],
-         ["mac-to-mac-connection-preflight-run", "help"]:
-        printMacToMacConnectionPreflightRunUsage()
     case let args where args.first == "mac-to-mac-connection-preflight-run":
         try runMacToMacConnectionPreflightCommand(args)
-    case ["verify-direct-p2p-session-evidence-bundle", "--help"],
-        ["verify-direct-p2p-session-evidence-bundle", "-h"]:
-        print("Usage: open-lola verify-direct-p2p-session-evidence-bundle <report.json> <bundle-root>")
     case let args where args.count == 3 && args[0] == "verify-direct-p2p-session-evidence-bundle":
         try verifyDirectP2PSessionEvidenceBundleCommand(reportPath: args[1], bundleRootPath: args[2])
     case let args where args.count == 2 && args[0] == "validate-direct-p2p-two-peer-local-run-report":
@@ -198,7 +189,13 @@ private func handleNetworkConnectionEvidenceCommand(_ arguments: [String]) throw
 
 private func runAudioLoopbackCommand(_ args: [String]) throws {
     let configuration = try AudioLoopbackRunConfiguration.parse(Array(args.dropFirst()))
+    for option in AudioLoopbackRunConfiguration.optionsWithoutEffect(in: args) {
+        print("\(option) has no effect in this command")
+    }
     let report = try CoreAudioLoopbackRunner().run(configuration: configuration)
+    for notice in configuration.latencyProfileNotices(device: report.preflight.inputDevice) {
+        print(notice)
+    }
     try report.validate()
     let outputURL = URL(fileURLWithPath: configuration.outputPath)
     try FileManager.default.createDirectory(
@@ -328,7 +325,7 @@ private func validateDirectP2PTwoPeerLocalRunReportCommand(_ reportPath: String)
     )
 }
 
-private func printUdpPcmRouteRunUsage() {
+func printUdpPcmRouteRunUsage() {
     print("Usage: open-lola udp-pcm-route-run --role <sender|receiver> --peer <ip> --port <port> " +
         "--sample-rate <hz> --frames <frames> --channels <channels> --duration-seconds <seconds> " +
         "--output <path> [options]")

@@ -73,12 +73,15 @@ func parseLoLaControlSide(_ value: String) throws -> LoLaControlSide {
     return side
 }
 
+let externalConnectorTcpControlRefusal =
+    "tcp: LoLa control uses UDP; use --control-transport udp or leave the option out"
+
 func parseExternalConnectorControlTransport(_ value: String) throws -> ExternalConnectorControlTransport {
     switch value {
     case "udp":
         return .udp
     case "tcp":
-        return .tcp
+        throw ExternalConnectorSessionError.invalidControlTransport(externalConnectorTcpControlRefusal)
     default:
         throw ExternalConnectorSessionError.invalidControlTransport(value)
     }

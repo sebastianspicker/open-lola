@@ -1,10 +1,13 @@
 //! Bounded operator diagnostics with explicit evidence provenance.
-use crate::config::default_settings;
-use crate::protocol::{build_control_datagram, decode_mesg, MESG_CHECKLOLASTATUS};
+use super::operator::apply_control_dialect;
+use super::route;
+use crate::config::{default_settings, StationSettings};
+use crate::net::Udp;
+use crate::station::session::probe_status;
 use crate::station::{run_session, SessionOptions};
 use serde_json::{json, Value};
-use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
-use std::time::{Duration, Instant};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::time::Duration;
 
 pub(super) fn print_result(result: Result<Value, String>) -> i32 {
     match result {
@@ -22,10 +25,11 @@ pub(super) fn print_result(result: Result<Value, String>) -> i32 {
 
 pub(super) fn status(
     peer: &str,
-    local: &str,
+    local: Option<&str>,
     sid: u32,
     port: u16,
     timeout: f64,
+    dialect: Option<&str>,
 ) -> Result<Value, String> {
     if !timeout.is_finite() || !(0.001..=60.0).contains(&timeout) {
         return Err("timeout must be 0.001..=60 seconds".into());
@@ -33,26 +37,39 @@ pub(super) fn status(
     let peer_ip: Ipv4Addr = peer
         .parse()
         .map_err(|_| "peer must be a numeric IPv4 address")?;
-    let local_ip: Ipv4Addr = local
+    let mut settings = default_settings();
+    settings.network.remote_ip = peer_ip.to_string();
+    settings.network.control_port = port;
+    settings.network.session_id = i64::from(sid);
+    if let Some(local) = local {
+        settings.network.local_ip = local.into();
+    }
+    apply_control_dialect(&mut settings, dialect)
+        .map_err(|error| format!("invalid control dialect: {error}"))?;
+    route::apply_route_local_ip(&mut settings, local.is_some());
+    let local_ip: Ipv4Addr = settings
+        .network
+        .local_ip
         .parse()
         .map_err(|_| "local-ip must be a numeric IPv4 address")?;
     let (socket, note) = bind_probe_socket(local_ip, port)?;
     if let Some(note) = note {
         eprintln!("{note}");
     }
-    let peer = SocketAddrV4::new(peer_ip, port);
-    status_on_socket(&socket, peer, sid, timeout)
+    let peer = SocketAddr::from((peer_ip, port));
+    status_on_socket(&socket, &settings, peer, timeout)
 }
 
 /// A listener only accepts control traffic from its configured control port, so the
 /// probe sends from that port. Binding it is the smaller fix: the listener keeps its
 /// peer pinning for session traffic. If the port is busy (for example a local station
 /// is running) fall back to an ephemeral port and say why the probe may time out.
-fn bind_probe_socket(local: Ipv4Addr, port: u16) -> Result<(UdpSocket, Option<String>), String> {
-    match UdpSocket::bind(SocketAddrV4::new(local, port)) {
+fn bind_probe_socket(local: Ipv4Addr, port: u16) -> Result<(Udp, Option<String>), String> {
+    let local_text = local.to_string();
+    match Udp::bind(&local_text, port) {
         Ok(socket) => Ok((socket, None)),
         Err(error) => {
-            let socket = UdpSocket::bind(SocketAddrV4::new(local, 0)).map_err(|e| e.to_string())?;
+            let socket = Udp::bind(&local_text, 0).map_err(|e| e.to_string())?;
             let note = format!(
                 "status: could not bind control port {port} on {local} ({error}); probing from an ephemeral port, which a listener that pins the control port will ignore"
             );
@@ -62,58 +79,16 @@ fn bind_probe_socket(local: Ipv4Addr, port: u16) -> Result<(UdpSocket, Option<St
 }
 
 fn status_on_socket(
-    socket: &UdpSocket,
-    peer: SocketAddrV4,
-    sid: u32,
+    socket: &Udp,
+    settings: &StationSettings,
+    peer: SocketAddr,
     timeout: f64,
 ) -> Result<Value, String> {
-    socket.set_nonblocking(true).map_err(|e| e.to_string())?;
-    let local = socket
-        .local_addr()
-        .map_err(|e| e.to_string())?
-        .ip()
-        .to_string();
-    let request = build_control_datagram(
-        MESG_CHECKLOLASTATUS,
-        &local,
-        &peer.ip().to_string(),
-        sid,
-        None,
-        "",
-    )
-    .map_err(|e| e.to_string())?;
-    socket.send_to(&request, peer).map_err(|e| e.to_string())?;
-    let started = Instant::now();
-    let mut buffer = [0_u8; 1025];
-    let (mut malformed, mut wrong_peer, mut unexpected) = (0_u64, 0_u64, 0_u64);
-    let mut accepted = false;
-    while started.elapsed().as_secs_f64() < timeout {
-        match socket.recv_from(&mut buffer) {
-            Ok((_, sender)) if sender != peer.into() => wrong_peer += 1,
-            Ok((length, _)) => match decode_mesg(&buffer[..length]) {
-                Err(_) => malformed += 1,
-                Ok(message) => {
-                    if message.fields.get("SRCIP") != Some(&peer.ip().to_string())
-                        || message.fields.get("DSTIP") != Some(&local)
-                        || message.fields.get("SID") != Some(&sid.to_string())
-                    {
-                        wrong_peer += 1;
-                    } else if message.name == "/MESG_CHECKLOLASTATUS_ACK" {
-                        accepted = true;
-                        break;
-                    } else {
-                        unexpected += 1;
-                    }
-                }
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(1))
-            }
-            Err(error) => return Err(error.to_string()),
-        }
-    }
+    let seen = probe_status(socket, settings, peer, Duration::from_secs_f64(timeout))
+        .map_err(|error| error.to_string())?;
+    let accepted = seen.rtt_ms.is_some();
     Ok(
-        json!({"ok":accepted,"control_reachable":accepted,"negotiated":false,"media_validated":false,"rtt_ms":if accepted {Some(started.elapsed().as_secs_f64()*1000.0)} else {None},"malformed_drops":malformed,"wrong_peer_drops":wrong_peer,"unexpected_drops":unexpected,"reason":if accepted {"LoLa status acknowledged"} else {"LoLa status timeout"}}),
+        json!({"ok":accepted,"control_reachable":accepted,"negotiated":false,"media_validated":false,"rtt_ms":seen.rtt_ms,"malformed_drops":seen.malformed,"wrong_peer_drops":seen.wrong_peer,"unexpected_drops":seen.unexpected,"reason":if accepted {"LoLa status acknowledged"} else {"LoLa status timeout"}}),
     )
 }
 
@@ -181,14 +156,14 @@ pub(super) fn devices() -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::build_control_datagram;
+    use std::net::UdpSocket;
+    use std::time::Instant;
     #[test]
     fn status_counts_invalid_traffic_then_accepts_ack() {
         let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        let address = match peer.local_addr().unwrap() {
-            std::net::SocketAddr::V4(value) => value,
-            _ => unreachable!(),
-        };
+        let address = peer.local_addr().unwrap();
         let thread = std::thread::spawn(move || {
             let mut buffer = [0; 1024];
             let (_, client) = peer.recv_from(&mut buffer).unwrap();
@@ -204,8 +179,10 @@ mod tests {
             .unwrap();
             peer.send_to(&ack, client).unwrap();
         });
-        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let result = status_on_socket(&socket, address, 1, 1.0).unwrap();
+        let socket = Udp::bind("127.0.0.1", 0).unwrap();
+        let mut settings = default_settings();
+        settings.network.session_id = 1;
+        let result = status_on_socket(&socket, &settings, address, 1.0).unwrap();
         thread.join().unwrap();
         assert_eq!(result["ok"], true);
         assert_eq!(result["malformed_drops"], 1);

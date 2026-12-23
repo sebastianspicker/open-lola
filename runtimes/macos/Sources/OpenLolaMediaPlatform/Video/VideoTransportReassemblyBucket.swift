@@ -7,6 +7,14 @@ struct VideoFrameReassemblyKey: Hashable, Sendable {
 }
 
 let videoFrameSequenceHalfWindowThreshold = UInt64.max / 2
+let videoLateFramesBeforeStreamRestart = 30
+
+/// What the reassembler remembers of a stream that completed a frame.
+struct VideoCompletedStreamState: Sendable {
+    var sequenceNumber: UInt64
+    var lateFrames = 0
+    var latestLateSequenceNumber: UInt64?
+}
 
 func videoFrameSequenceIsLate(_ sequenceNumber: UInt64, after latestCompleted: UInt64) -> Bool {
     sequenceNumber == latestCompleted

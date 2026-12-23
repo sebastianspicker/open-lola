@@ -1,19 +1,25 @@
 mod activity;
+mod options;
+mod preview;
 use crate::config::{
-    find_mode, load_camera_modes, AudioBackend, CameraMode, ColorSettings, MediaTransportKind,
-    StationSettings, VideoBackend,
+    find_mode, load_camera_modes, AudioBackend, CameraMode, MediaTransportKind, StationSettings,
+    VideoBackend,
 };
 use crate::shipped_ximea_ini;
+use crate::station::recording_worker::{RecordingCounters, RecordingStatus};
 use crate::station::sync::lock_unpoison;
 use crate::station::SessionError;
+pub use options::SessionOptions;
+use preview::PreviewSlot;
+pub use preview::VideoPreview;
+#[cfg(any(feature = "gui", test))]
+pub(crate) use preview::VideoPreviewUpdate;
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
-use std::path::PathBuf;
-#[cfg(any(feature = "gui", test))]
-use std::sync::atomic::AtomicU64;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// The station's explicit relationship to its LoLa peer.
 ///
@@ -48,99 +54,29 @@ impl PeerRole {
     }
 }
 
+/// Shortest time between two activity snapshots from the stream loop.
+const ACTIVITY_INTERVAL: Duration = Duration::from_millis(50);
+
 /// Serialize loopback sessions so parallel tests do not thrash ephemeral UDP ports on Windows.
 pub(super) fn session_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-#[derive(Debug, Clone)]
-pub struct SessionOptions {
-    pub control_extras: bool,
-    /// Mark a deliberate rejection diagnostic as its expected outcome.
-    pub expected_rejection: bool,
-    pub peer_reject: bool,
-    pub stream_frames: u32,
-    pub record: bool,
-    pub record_dir: Option<PathBuf>,
-    pub preview_dir: Option<PathBuf>,
-    pub max_stream_width: u32,
-    pub max_stream_height: u32,
-    pub chat_text: String,
-    pub catalog_path: Option<PathBuf>,
-    pub use_catalog_geometry: bool,
-    pub apply_color: bool,
-    pub color_settings: Option<ColorSettings>,
-    /// Persisted compatibility field, validated to [`PeerRole`] at session entry.
-    pub peer_mode: String,
-    pub duration_sec: Option<f64>,
-    pub interleaved_av: bool,
-    pub preview_all_frames: bool,
-    pub media_transport: Option<MediaTransportKind>,
-    pub pcap_device: Option<String>,
-    pub precheck_reachable: Option<bool>,
-    pub reachability_timeout_ms: Option<u32>,
-    pub bayer_pattern: String,
-    pub auto_bayer: bool,
-    pub camera_backend: VideoBackend,
-    pub audio_backend: AudioBackend,
-    pub stream_tx_video: bool,
-    pub stream_tx_audio: bool,
-    pub stream_rx_video: bool,
-    pub stream_rx_audio: bool,
-    pub audio_only: bool,
-    /// TX preamp: 1 = 0 dB, 2 = +6 dB.
-    pub tx_audio_level: u8,
-    /// Incomplete-frame render threshold percent (0 = require all packets).
-    pub incomplete_frame_threshold_pct: f64,
-    /// When true, use centered crop+scale for aspect-preserving resize.
-    pub use_centered_scale: bool,
-    /// Test signal mode: "none" | "send" | "receive" | "both" (manual §4.12 SMPTE + 689/750 Hz).
-    pub test_signal_mode: String,
-    /// When true (default), take global session lock for loopback port safety.
-    pub serialize_loopback: bool,
-    /// Keep the negotiated session alive until its runtime control is cancelled.
-    pub(crate) persistent: bool,
-    /// Shared cancellation and live-control queue for a persistent runtime.
-    pub(crate) runtime_control: Option<SessionRuntimeControl>,
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct SessionRuntimeControl {
     cancelled: Arc<AtomicBool>,
     commands: Arc<Mutex<VecDeque<String>>>,
+    /// Chat from the peer that the viewer has not taken yet.
+    received_chat: Arc<Mutex<VecDeque<String>>>,
     phase: Arc<std::sync::atomic::AtomicU8>,
     active: Arc<Mutex<RuntimeActivity>>,
-    latest_local_video: Arc<Mutex<Option<SharedVideoPreview>>>,
-    latest_remote_video: Arc<Mutex<Option<SharedVideoPreview>>>,
+    activity_published: Arc<Mutex<Option<Instant>>>,
+    /// Whether a viewer is attached; without one no picture is kept.
+    preview_enabled: Arc<AtomicBool>,
+    latest_local_video: PreviewSlot,
+    latest_remote_video: PreviewSlot,
 }
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VideoPreview {
-    pub width: u32,
-    pub height: u32,
-    pub rgb: Vec<u8>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct SharedVideoPreview {
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) rgb: Arc<Vec<u8>>,
-    #[cfg(any(feature = "gui", test))]
-    pub(crate) generation: u64,
-}
-
-#[cfg(any(feature = "gui", test))]
-#[derive(Debug, Clone)]
-pub(crate) enum VideoPreviewUpdate {
-    Changed(SharedVideoPreview),
-    Unchanged,
-    Empty,
-}
-
-#[cfg(any(feature = "gui", test))]
-static NEXT_PREVIEW_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(test)]
 #[path = "types/tests.rs"]
@@ -172,6 +108,8 @@ pub struct RuntimeActivity {
     /// Completed video frames rejected before presentation or accounting.
     pub video_malformed_drops: u64,
     pub audio_malformed_drops: u64,
+    /// Recording health; absent when nothing is recorded.
+    pub recording: Option<RecordingCounters>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,6 +143,27 @@ impl SessionRuntimeControl {
         lock_unpoison(&self.commands).drain(..).collect()
     }
 
+    /// Chat that the session ended without sending.
+    pub(crate) fn take_unsent_chat(&self) -> Vec<String> {
+        self.drain()
+            .iter()
+            .filter_map(|command| command.strip_prefix("chat:").map(String::from))
+            .collect()
+    }
+
+    /// Keeps the newest messages; locked only when one arrives or is taken.
+    pub(super) fn push_received_chat(&self, text: &str) {
+        let mut received = lock_unpoison(&self.received_chat);
+        if received.len() >= crate::station::bounded::MAX_HISTORY_ITEMS {
+            received.pop_front();
+        }
+        received.push_back(text.into());
+    }
+
+    pub(crate) fn take_received_chat(&self) -> Vec<String> {
+        std::mem::take(&mut *lock_unpoison(&self.received_chat)).into()
+    }
+
     pub fn phase(&self) -> SessionPhase {
         match self.phase.load(Ordering::Acquire) {
             1 => SessionPhase::Checking,
@@ -219,41 +178,40 @@ impl SessionRuntimeControl {
         *lock_unpoison(&self.active)
     }
 
+    /// Attaches a viewer: pictures are kept from now on.
+    #[doc(hidden)]
+    pub fn enable_preview(&self) {
+        self.preview_enabled.store(true, Ordering::Release);
+    }
+
     /// Latest video received from the peer (the remote slot).
     pub fn latest_video(&self) -> Option<VideoPreview> {
-        lock_unpoison(&self.latest_remote_video)
-            .as_ref()
-            .map(|preview| VideoPreview {
-                width: preview.width,
-                height: preview.height,
-                rgb: preview.rgb.to_vec(),
-            })
+        preview::latest(&self.latest_remote_video)
     }
 
     /// Versioned view of the video received from the peer.
     #[cfg(any(feature = "gui", test))]
     pub(crate) fn latest_video_update(&self, generation: Option<u64>) -> VideoPreviewUpdate {
-        preview_update(&self.latest_remote_video, generation)
+        preview::update(&self.latest_remote_video, generation)
     }
 
     /// Versioned view of the local capture preview.
     #[cfg(any(feature = "gui", test))]
     pub(crate) fn latest_local_video_update(&self, generation: Option<u64>) -> VideoPreviewUpdate {
-        preview_update(&self.latest_local_video, generation)
+        preview::update(&self.latest_local_video, generation)
     }
 
     pub(crate) fn publish_local_video(&self, width: u32, height: u32, pixels: &[u8], format: &str) {
-        publish_preview(&self.latest_local_video, width, height, pixels, format);
+        if self.preview_enabled.load(Ordering::Acquire) {
+            preview::publish(&self.latest_local_video, width, height, pixels, format);
+        }
     }
 
-    pub(crate) fn publish_remote_video(
-        &self,
-        width: u32,
-        height: u32,
-        pixels: &[u8],
-        format: &str,
-    ) {
-        publish_preview(&self.latest_remote_video, width, height, pixels, format);
+    #[doc(hidden)]
+    pub fn publish_remote_video(&self, width: u32, height: u32, pixels: &[u8], format: &str) {
+        if self.preview_enabled.load(Ordering::Acquire) {
+            preview::publish(&self.latest_remote_video, width, height, pixels, format);
+        }
     }
 
     /// Drops both previews so a finished session never shows a frozen frame.
@@ -266,6 +224,17 @@ impl SessionRuntimeControl {
         *lock_unpoison(&self.active) = RuntimeActivity::from_result(result);
     }
 
+    /// `set_activity` for the stream loop: snapshots are read a few times a second,
+    /// so most passes publish nothing.
+    pub(super) fn refresh_activity(&self, result: &SessionResult) {
+        let mut published = lock_unpoison(&self.activity_published);
+        if published.is_some_and(|at| at.elapsed() < ACTIVITY_INTERVAL) {
+            return;
+        }
+        *published = Some(Instant::now());
+        self.set_activity(result);
+    }
+
     pub(super) fn set_phase(&self, phase: SessionPhase) {
         let value = match phase {
             SessionPhase::Idle => 0,
@@ -275,144 +244,6 @@ impl SessionRuntimeControl {
             SessionPhase::Stopping => 4,
         };
         self.phase.store(value, Ordering::Release);
-    }
-}
-
-#[cfg(any(feature = "gui", test))]
-fn preview_update(
-    slot: &Mutex<Option<SharedVideoPreview>>,
-    generation: Option<u64>,
-) -> VideoPreviewUpdate {
-    let latest = lock_unpoison(slot);
-    match latest.as_ref() {
-        None => VideoPreviewUpdate::Empty,
-        Some(preview) if generation == Some(preview.generation) => VideoPreviewUpdate::Unchanged,
-        Some(preview) => VideoPreviewUpdate::Changed(preview.clone()),
-    }
-}
-
-/// Expands the frame to RGB24 with a single allocation and stores it.
-fn publish_preview(
-    slot: &Mutex<Option<SharedVideoPreview>>,
-    width: u32,
-    height: u32,
-    pixels: &[u8],
-    format: &str,
-) {
-    let pixel_count = (width as usize).saturating_mul(height as usize);
-    let rgb = if format.eq_ignore_ascii_case("RGB") || format.eq_ignore_ascii_case("RGB24") {
-        let expected = pixel_count.saturating_mul(3);
-        (pixels.len() >= expected).then(|| pixels[..expected].to_vec())
-    } else {
-        (pixels.len() >= pixel_count).then(|| {
-            let mut rgb = vec![0u8; pixel_count * 3];
-            for (triple, value) in rgb
-                .as_chunks_mut::<3>()
-                .0
-                .iter_mut()
-                .zip(&pixels[..pixel_count])
-            {
-                triple.fill(*value);
-            }
-            rgb
-        })
-    };
-    if let Some(rgb) = rgb {
-        #[cfg(any(feature = "gui", test))]
-        let generation = NEXT_PREVIEW_GENERATION.fetch_add(1, Ordering::Relaxed);
-        *lock_unpoison(slot) = Some(SharedVideoPreview {
-            width,
-            height,
-            rgb: Arc::new(rgb),
-            #[cfg(any(feature = "gui", test))]
-            generation,
-        });
-    }
-}
-
-impl Default for SessionOptions {
-    fn default() -> Self {
-        Self::demo()
-    }
-}
-
-impl SessionOptions {
-    pub fn demo() -> Self {
-        Self {
-            control_extras: true,
-            expected_rejection: false,
-            peer_reject: false,
-            stream_frames: 3,
-            record: false,
-            record_dir: None,
-            preview_dir: None,
-            max_stream_width: 160,
-            max_stream_height: 120,
-            chat_text: "hello-rusty-lola".into(),
-            catalog_path: None,
-            use_catalog_geometry: true,
-            apply_color: true,
-            color_settings: None,
-            peer_mode: "loopback".into(),
-            duration_sec: None,
-            interleaved_av: false,
-            preview_all_frames: false,
-            media_transport: None,
-            pcap_device: None,
-            precheck_reachable: None,
-            reachability_timeout_ms: None,
-            bayer_pattern: "BGGR".into(),
-            auto_bayer: true,
-            camera_backend: VideoBackend::Diagnostic,
-            audio_backend: AudioBackend::Diagnostic,
-            stream_tx_video: true,
-            stream_tx_audio: true,
-            stream_rx_video: true,
-            stream_rx_audio: true,
-            audio_only: false,
-            tx_audio_level: 1,
-            incomplete_frame_threshold_pct: 0.0,
-            use_centered_scale: true,
-            test_signal_mode: "none".into(),
-            serialize_loopback: true,
-            persistent: false,
-            runtime_control: None,
-        }
-    }
-}
-
-impl SessionOptions {
-    /// True for a loopback `peer_mode`, normalised the way `PeerRole::parse` does.
-    pub fn is_loopback(&self) -> bool {
-        PeerRole::parse(&self.peer_mode) == Ok(PeerRole::Loopback)
-    }
-
-    /// Validate an optional stream duration before it reaches a scheduler.
-    pub fn validate_duration(&self) -> Result<(), SessionError> {
-        if self
-            .duration_sec
-            .is_some_and(|duration| !duration.is_finite() || duration <= 0.0 || duration > 86400.0)
-        {
-            return Err(SessionError::Configuration(
-                "duration_sec must be finite and greater than zero when set".into(),
-            ));
-        }
-        Ok(())
-    }
-
-    /// True when test-signal mode should replace camera grab / audio with SMPTE + tone.
-    pub fn test_signal_active(&self) -> bool {
-        matches!(
-            self.test_signal_mode.to_ascii_lowercase().as_str(),
-            "send" | "receive" | "both"
-        )
-    }
-
-    pub fn test_signal_send(&self) -> bool {
-        matches!(
-            self.test_signal_mode.to_ascii_lowercase().as_str(),
-            "send" | "both"
-        )
     }
 }
 
@@ -442,6 +273,8 @@ pub struct SessionResult {
     pub audio_signal_active: Option<bool>,
     pub rejected: bool,
     pub reject_text: String,
+    /// The last unexpected sender a waiting listener ignored.
+    pub ignored_sender: Option<String>,
     pub compression_used: bool,
     pub jpeg_decoded_ok: bool,
     pub camera_mode_id: String,
@@ -455,6 +288,8 @@ pub struct SessionResult {
     pub failure: Option<SessionError>,
     pub preview_paths: Vec<String>,
     pub record_paths: Vec<String>,
+    /// Recording health; absent when nothing is recorded.
+    pub recording: Option<RecordingStatus>,
     pub network_monitor: BTreeMap<String, i64>,
     pub network_monitor_report: Value,
     pub color_applied: bool,
@@ -468,6 +303,11 @@ pub struct SessionResult {
     /// Audio timing observations made by the deadline-first stream loop.
     /// Observed native audio underruns/overruns; absent for uninstrumented backends.
     pub audio_device_xruns: Option<u64>,
+    /// Latency the audio driver granted; absent when it does not say.
+    pub audio_input_latency_ms: Option<f64>,
+    pub audio_output_latency_ms: Option<f64>,
+    /// The camera's own frame rate; absent when it is the requested one.
+    pub camera_frame_rate: Option<f64>,
     pub audio_deadline_misses: u64,
     pub audio_skipped_deadlines: u64,
     pub audio_max_lateness_us: u64,
@@ -520,13 +360,6 @@ impl SessionResult {
     }
 }
 
-pub(super) fn now_us() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_micros() as u64)
-        .unwrap_or(0)
-}
-
 pub(super) fn stream_dims(full_w: u32, full_h: u32, options: &SessionOptions) -> (u32, u32) {
     let mut w = full_w;
     let mut h = full_h;
@@ -548,16 +381,7 @@ pub(super) fn resolve_mode(
     if !options.use_catalog_geometry {
         return Ok(None);
     }
-    let path = options.catalog_path.clone().unwrap_or_else(|| {
-        if settings.video.catalog_file.is_empty() {
-            shipped_ximea_ini()
-        } else {
-            PathBuf::from(&settings.video.catalog_file)
-        }
-    });
-    let modes = load_camera_modes(&path).map_err(|error| {
-        SessionError::Configuration(format!("load camera catalog {}: {error}", path.display()))
-    })?;
+    let (path, modes) = load_catalog(settings, options.catalog_path.as_deref())?;
     find_mode(&modes, &settings.video.camera_mode_id)
         .cloned()
         .map(Some)
@@ -568,4 +392,22 @@ pub(super) fn resolve_mode(
                 path.display()
             ))
         })
+}
+
+/// The camera catalog a session reads, and where it came from.
+pub(crate) fn load_catalog(
+    settings: &StationSettings,
+    path: Option<&Path>,
+) -> Result<(PathBuf, Vec<CameraMode>), SessionError> {
+    let path = path.map(Path::to_path_buf).unwrap_or_else(|| {
+        if settings.video.catalog_file.is_empty() {
+            shipped_ximea_ini()
+        } else {
+            PathBuf::from(&settings.video.catalog_file)
+        }
+    });
+    let modes = load_camera_modes(&path).map_err(|error| {
+        SessionError::Configuration(format!("load camera catalog {}: {error}", path.display()))
+    })?;
+    Ok((path, modes))
 }

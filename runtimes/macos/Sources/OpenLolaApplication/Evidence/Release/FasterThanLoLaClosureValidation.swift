@@ -65,15 +65,42 @@ extension FasterThanLoLaClosureReport {
             "comparison.fixedPlayoutTargetFrames"
         )
         try FasterThanLoLaClosureValidator.requireNonNegative(comparison.durationSeconds, "comparison.durationSeconds")
-        try validateLatency(comparison.openLolaLatency, label: "comparison.openLolaLatency")
-        try validateLatency(comparison.lolaLatency, label: "comparison.lolaLatency")
-        try FasterThanLoLaClosureValidator.requireNonNegative(comparison.lostPackets, "comparison.lostPackets")
-        try FasterThanLoLaClosureValidator.requireNonNegative(comparison.latePackets, "comparison.latePackets")
-        try FasterThanLoLaClosureValidator.requireNonNegative(comparison.underruns, "comparison.underruns")
-        try FasterThanLoLaClosureValidator.requireNonNegative(
-            comparison.maxAbsoluteDriftPpm,
-            "comparison.maxAbsoluteDriftPpm"
-        )
+        try validateComparedValues()
+    }
+
+    /// Only a comparison that did not happen may leave its figures out.
+    private func validateComparedValues() throws {
+        let required = comparison.result != .unavailable
+        for (latency, label) in [
+            (comparison.openLolaLatency, "comparison.openLolaLatency"),
+            (comparison.lolaLatency, "comparison.lolaLatency")
+        ] {
+            if let latency = try comparedValue(latency, label, required: required) {
+                try validateLatency(latency, label: label)
+            }
+        }
+        for (count, label) in [
+            (comparison.lostPackets, "comparison.lostPackets"),
+            (comparison.latePackets, "comparison.latePackets"),
+            (comparison.underruns, "comparison.underruns")
+        ] {
+            if let count = try comparedValue(count, label, required: required) {
+                try FasterThanLoLaClosureValidator.requireNonNegative(count, label)
+            }
+        }
+        if let drift = try comparedValue(
+            comparison.maxAbsoluteDriftPpm, "comparison.maxAbsoluteDriftPpm", required: required
+        ) {
+            try FasterThanLoLaClosureValidator.requireNonNegative(drift, "comparison.maxAbsoluteDriftPpm")
+        }
+        _ = try comparedValue(comparison.artifactsDetected, "comparison.artifactsDetected", required: required)
+    }
+
+    private func comparedValue<Value>(_ value: Value?, _ field: String, required: Bool) throws -> Value? {
+        if value == nil, required {
+            throw FasterThanLoLaClosureValidationError.missingComparisonValue(field)
+        }
+        return value
     }
 
     private func validateLatency(_ latency: LolaBaselineLatencyMetrics, label: String) throws {
@@ -120,9 +147,31 @@ extension FasterThanLoLaClosureReport {
         guard item.packetCaptureOrArtifactEvidence else {
             throw FasterThanLoLaClosureValidationError.passWithoutPacketCaptureOrArtifactEvidence(item.lane)
         }
+        try requirePassValue(item.reportId, "evidence[\(item.lane.rawValue)].reportId")
+    }
+
+    private func requirePassValue(_ value: String, _ field: String) throws {
+        // "not-measured" is what the closure runner writes where it has no value.
+        if PlaceholderDetection.matchesPhysicalEvidencePlaceholder(value)
+            || PlaceholderDetection.matches(value, containing: ["not-measured", "not measured"]) {
+            throw FasterThanLoLaClosureValidationError.passContradiction(PassContradiction(
+                field: field,
+                found: value,
+                needed: "a real value, not a placeholder"
+            ))
+        }
     }
 
     private func validatePassComparison() throws {
+        for (value, field) in [
+            (comparison.lolaBaselineReportId, "comparison.lolaBaselineReportId"),
+            (comparison.openLolaReportId, "comparison.openLolaReportId"),
+            (comparison.lolaVersion, "comparison.lolaVersion"),
+            (comparison.lolaSettings, "comparison.lolaSettings"),
+            (comparison.routeLabel, "comparison.routeLabel")
+        ] {
+            try requirePassValue(value, field)
+        }
         guard comparison.lolaBaselineMeasured else {
             throw FasterThanLoLaClosureValidationError.passWithoutMeasuredLolaBaseline
         }
@@ -146,8 +195,15 @@ extension FasterThanLoLaClosureReport {
         guard comparison.lostPackets == 0,
               comparison.latePackets == 0,
               comparison.underruns == 0,
-              !comparison.artifactsDetected else {
+              comparison.artifactsDetected == false else {
             throw FasterThanLoLaClosureValidationError.passWithLossLateUnderrunOrArtifacts
+        }
+        if let excess = PassContradiction.looserLimit([(
+            "comparison.maxAbsoluteDriftPpm",
+            comparison.maxAbsoluteDriftPpm ?? 0,
+            VerdictValidationPolicy.fasterThanLoLaMaximumPassDriftPpm
+        )]) {
+            throw FasterThanLoLaClosureValidationError.passContradiction(excess)
         }
     }
 
@@ -164,26 +220,29 @@ extension FasterThanLoLaClosureReport {
     }
 
     private func validateLatencyWin() throws {
+        guard let openLolaLatency = comparison.openLolaLatency, let lolaLatency = comparison.lolaLatency else {
+            throw FasterThanLoLaClosureValidationError.missingComparisonValue("comparison latency")
+        }
         let pairs: [LatencyComparisonPair] = [
             LatencyComparisonPair(
                 field: "p50Milliseconds",
-                openLolaValue: comparison.openLolaLatency.p50Milliseconds,
-                lolaValue: comparison.lolaLatency.p50Milliseconds
+                openLolaValue: openLolaLatency.p50Milliseconds,
+                lolaValue: lolaLatency.p50Milliseconds
             ),
             LatencyComparisonPair(
                 field: "p95Milliseconds",
-                openLolaValue: comparison.openLolaLatency.p95Milliseconds,
-                lolaValue: comparison.lolaLatency.p95Milliseconds
+                openLolaValue: openLolaLatency.p95Milliseconds,
+                lolaValue: lolaLatency.p95Milliseconds
             ),
             LatencyComparisonPair(
                 field: "p99Milliseconds",
-                openLolaValue: comparison.openLolaLatency.p99Milliseconds,
-                lolaValue: comparison.lolaLatency.p99Milliseconds
+                openLolaValue: openLolaLatency.p99Milliseconds,
+                lolaValue: lolaLatency.p99Milliseconds
             ),
             LatencyComparisonPair(
                 field: "maxMilliseconds",
-                openLolaValue: comparison.openLolaLatency.maxMilliseconds,
-                lolaValue: comparison.lolaLatency.maxMilliseconds
+                openLolaValue: openLolaLatency.maxMilliseconds,
+                lolaValue: lolaLatency.maxMilliseconds
             )
         ]
 

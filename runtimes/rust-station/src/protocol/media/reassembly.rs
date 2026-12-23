@@ -50,10 +50,6 @@ pub struct MediaReassembler {
     buffered_bytes: usize,
     expiry: Duration,
     evicted_older_frames: u64,
-    /// The newest incomplete frame a later frame superseded, kept for
-    /// `take_expired_partial` so the diagnostic incomplete-frame threshold
-    /// still sees superseded frames. At most one frame is retained.
-    superseded_partial: Option<ActiveFrame>,
 }
 
 impl Default for MediaReassembler {
@@ -71,7 +67,6 @@ impl MediaReassembler {
             buffered_bytes: 0,
             expiry: REASSEMBLY_EXPIRY,
             evicted_older_frames: 0,
-            superseded_partial: None,
         }
     }
     pub fn strict() -> Self {
@@ -136,45 +131,6 @@ impl MediaReassembler {
         self.buffered_bytes = self.buffered_bytes.saturating_sub(expired_bytes);
         before - self.active.len()
     }
-    pub fn take_expired_partial(&mut self, threshold_pct: f64) -> Option<Vec<u8>> {
-        if threshold_pct <= 0.0 {
-            self.expire();
-            return None;
-        }
-        let now = Instant::now();
-        let expired_ids = self
-            .active
-            .iter()
-            .filter(|(_, frame)| now.duration_since(frame.touched) >= self.expiry)
-            .map(|(frame_id, _)| *frame_id)
-            .collect::<Vec<_>>();
-        let mut expired = expired_ids
-            .into_iter()
-            .filter_map(|frame_id| self.active.remove(&frame_id))
-            .collect::<Vec<_>>();
-        let expired_bytes = expired.iter().map(|frame| frame.buffered_bytes).sum();
-        self.buffered_bytes = self.buffered_bytes.saturating_sub(expired_bytes);
-        expired.extend(self.superseded_partial.take());
-        expired.sort_by_key(|frame| std::cmp::Reverse(frame.touched));
-        let required_coverage_pct = 100.0 - threshold_pct.clamp(0.0, 100.0);
-        expired.into_iter().find_map(|frame| {
-            let coverage_pct =
-                frame.buffered_bytes as f64 * 100.0 / frame.expected_size.max(1) as f64;
-            if frame.expected_size == 0 || coverage_pct < required_coverage_pct {
-                return None;
-            }
-            let mut partial = vec![0; frame.expected_size];
-            for part in frame.parts_by_offset.into_values() {
-                let start = part.original_offset as usize;
-                let end = start.checked_add(part.data.len())?;
-                if end > partial.len() {
-                    return None;
-                }
-                partial[start..end].copy_from_slice(&part.data);
-            }
-            Some(partial)
-        })
-    }
     pub fn active_frames(&self) -> usize {
         self.active.len()
     }
@@ -198,14 +154,6 @@ impl MediaReassembler {
             };
             self.buffered_bytes = self.buffered_bytes.saturating_sub(frame.buffered_bytes);
             self.evicted_older_frames += 1;
-            if frame.buffered_bytes > 0
-                && self
-                    .superseded_partial
-                    .as_ref()
-                    .is_none_or(|kept| frame.touched >= kept.touched)
-            {
-                self.superseded_partial = Some(frame);
-            }
         }
     }
     fn remove_active(&mut self, frame_id: u32) {
@@ -422,9 +370,6 @@ impl FrameReassembler {
     }
     pub fn take_evicted_older_frames(&mut self) -> u64 {
         self.inner.take_evicted_older_frames()
-    }
-    pub fn take_expired_partial(&mut self, threshold_pct: f64) -> Option<Vec<u8>> {
-        self.inner.take_expired_partial(threshold_pct)
     }
 }
 

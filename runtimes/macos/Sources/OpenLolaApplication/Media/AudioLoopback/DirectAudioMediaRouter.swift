@@ -3,38 +3,23 @@ import OpenLolaSessionDomain
 import OpenLolaEvidenceModels
 import OpenLolaTransport
 import OpenLolaMediaPlatform
-// Implements DirectAudioMediaRouter audio-path behavior, isolating device and sample handling from higher-level routing.
+// Validates the audio streams of a direct session before media starts.
 import Foundation
 
-private final class DirectAudioMediaRouterReceiver {
-    var receiver: MadiReceiveEngine
-
-    init(receiver: MadiReceiveEngine) {
-        self.receiver = receiver
-    }
-}
-
-final class DirectAudioMediaRouter: @unchecked Sendable {
-    private var receivers: [UInt32: DirectAudioMediaRouterReceiver] = [:]
-
-    init(
-        configuration: SessionConfiguration,
-        localAudioCapabilities: AudioTransportCapabilities? = nil
-    ) throws {
-        for stream in configuration.audioStreams where stream.payloadType == .audioPcmV2 {
-            let mode = try directAudioMediaRouterAudioMode(
-                for: stream,
-                mtuBytes: configuration.mtuBytes,
-                latencyProfile: configuration.latencyProfile,
-                rxBufferProfile: configuration.rxBufferProfile,
-                localAudioCapabilities: localAudioCapabilities
-            )
-            receivers[UInt32(stream.id)] = DirectAudioMediaRouterReceiver(
-                receiver: try MadiReceiveEngine(
-                    configuration: MadiReceiveConfiguration(mode: mode)
-                )
-            )
-        }
+/// Refuses a session whose audio streams could not be received; the realtime graph does the receiving.
+func validateDirectAudioMediaRouting(
+    configuration: SessionConfiguration,
+    localAudioCapabilities: AudioTransportCapabilities? = nil
+) throws {
+    for stream in configuration.audioStreams where stream.payloadType == .audioPcmV2 {
+        let mode = try directAudioMediaRouterAudioMode(
+            for: stream,
+            mtuBytes: configuration.mtuBytes,
+            latencyProfile: configuration.latencyProfile,
+            rxBufferProfile: configuration.rxBufferProfile,
+            localAudioCapabilities: localAudioCapabilities
+        )
+        _ = try MadiReceiveEngine(configuration: MadiReceiveConfiguration(mode: mode))
     }
 }
 

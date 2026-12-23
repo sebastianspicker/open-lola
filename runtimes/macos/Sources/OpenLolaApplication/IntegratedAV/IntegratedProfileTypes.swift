@@ -52,7 +52,8 @@ public struct IntegratedProfileOption: Codable, Equatable, Sendable {
     public var label: IntegratedProfileLabel
     public var features: [IntegratedProfileFeature]
     public var defaultProfile: Bool
-    public var latencyCostMicroseconds: Double
+    /// Nil when the reports behind the option measured no callback times.
+    public var latencyCostMicroseconds: Double?
     public var sourceReportId: String
     public var costReportId: String
     public var verdict: MeasurementVerdict
@@ -62,7 +63,7 @@ public struct IntegratedProfileOption: Codable, Equatable, Sendable {
         label: IntegratedProfileLabel,
         features: [IntegratedProfileFeature],
         defaultProfile: Bool,
-        latencyCostMicroseconds: Double,
+        latencyCostMicroseconds: Double?,
         sourceReportId: String,
         costReportId: String,
         verdict: MeasurementVerdict,
@@ -108,14 +109,14 @@ public struct IntegratedProfileSubordinateEvidence: Codable, Equatable, Sendable
 /// Records the evidence and outcome for integrated profile benchmark metrics.
 public struct IntegratedProfileBenchmarkMetrics: Codable, Equatable, Sendable {
     public struct Audio: Sendable {
-        public let latencyP99Microseconds: Double
+        public let latencyP99Microseconds: Double?
         public let jitterP99Microseconds: Double?
         public let lostPackets: Int?
         public let latePackets: Int?
         public let underruns: Int?
 
         public init(
-            latencyP99Microseconds: Double,
+            latencyP99Microseconds: Double?,
             jitterP99Microseconds: Double?,
             lostPackets: Int?,
             latePackets: Int?,
@@ -171,7 +172,7 @@ public struct IntegratedProfileBenchmarkMetrics: Codable, Equatable, Sendable {
     }
 
     // Optional metrics are nil when no subordinate report measured them, never a placeholder zero.
-    public var audioLatencyP99Microseconds: Double
+    public var audioLatencyP99Microseconds: Double?
     public var audioJitterP99Microseconds: Double?
     public var lostPackets: Int?
     public var latePackets: Int?
@@ -227,7 +228,10 @@ public struct IntegratedProfileBenchmarkMetrics: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.audioLatencyP99Microseconds = try container.decode(Double.self, forKey: .audioLatencyP99Microseconds)
+        self.audioLatencyP99Microseconds = try container.decodeIfPresent(
+            Double.self,
+            forKey: .audioLatencyP99Microseconds
+        )
         self.audioJitterP99Microseconds = try container.decodeIfPresent(
             Double.self,
             forKey: .audioJitterP99Microseconds

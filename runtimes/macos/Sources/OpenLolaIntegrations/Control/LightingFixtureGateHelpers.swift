@@ -23,6 +23,15 @@ func requireLightingPassWorkflowText(
     }
 }
 
+/// Art-Net counts universes from 0, sACN from 1.
+func requireLightingUniverse(_ universe: Int, _ protocolName: LightingControlProtocol, _ field: String) throws {
+    if protocolName == .artNet {
+        try requireLightingNonNegative(universe, field)
+    } else {
+        try requireLightingPositive(universe, field)
+    }
+}
+
 func requireLightingList<T>(_ values: [T], _ field: String) throws {
     try ValidationPrimitives.requireNonEmpty(values, field: field, empty: LightingFixtureGateValidationError.emptyList)
 }
@@ -126,17 +135,15 @@ func requiredLightingRunNonNegativeInteger(
     return integer
 }
 
-func requiredLightingRunPositiveInteger(
-    _ argument: String,
+func requiredLightingRunUniverse(
+    _ protocolName: LightingControlProtocol,
     _ values: [String: String]
 ) throws -> Int {
-    try KeyValueArgumentParser.requiredPositiveInteger(
-        argument,
-        values,
-        missing: LightingGateRunConfigurationError.missingRequiredArgument,
-        invalid: LightingGateRunConfigurationError.invalidInteger,
-        nonPositive: LightingGateRunConfigurationError.nonPositiveArgument
-    )
+    let universe = try requiredLightingRunNonNegativeInteger("--universe", values)
+    guard universe > 0 || protocolName == .artNet else {
+        throw LightingGateRunConfigurationError.nonPositiveArgument("--universe")
+    }
+    return universe
 }
 
 func requiredLightingRunNonNegativeDouble(

@@ -8,6 +8,9 @@ import Darwin
 import Dispatch
 import Foundation
 
+private let oscCueDelayNote = "The values in the jitter fields are one-way delays on this host, not jitter."
+private let oscCueCountRange = 1...10_000
+
 /// Runs OscCueExternalRunner while keeping its stateful execution separate from report validation.
 public enum OscCueExternalRunner {
     public static func run(configuration: OscCueExternalRunConfiguration) throws -> OscCueReport {
@@ -17,7 +20,7 @@ public enum OscCueExternalRunner {
         )
         var report = loopback
         report.id = "m11-osc-cue-external-run"
-        report.title = "OSC cue loopback with first external peer evidence"
+        report.title = "OSC cue loopback with the operator's statement about an external peer"
         report.firstExternalPeer = OscCueExternalPeerEvidence(
             kind: configuration.firstExternalPeerKind,
             host: configuration.externalHost,
@@ -26,6 +29,8 @@ public enum OscCueExternalRunner {
             unavailableReason: configuration.externalUnavailableReason
         )
         report.audioImpact.baselineReportId = configuration.audioBaselineReportId
+        report.notes = "Only the local UDP loopback ran; nothing was sent to the external peer. Its host, port and "
+            + "availability are statements of the operator that were not checked. " + oscCueDelayNote
         return report
     }
 }
@@ -33,12 +38,16 @@ public enum OscCueExternalRunner {
 /// Runs OscCueUdpLoopbackRunner while keeping its stateful execution separate from report validation.
 public enum OscCueUdpLoopbackRunner {
     public static func run(count: Int = 3, port: UInt16 = 0) throws -> OscCueReport {
+        guard oscCueCountRange.contains(count) else {
+            throw OscCueError.invalidCueCount(count)
+        }
         let descriptor = try makeUdpSocket(receiveTimeoutSeconds: 1)
         defer { close(descriptor) }
         try bindLoopback(descriptor, port: port.bigEndian)
         let bound = try boundUdpPort(for: descriptor)
 
         var cues: [OscCueTimingSample] = []
+        let started = DispatchTime.now().uptimeNanoseconds
         for index in 0..<count {
             let sent = DispatchTime.now().uptimeNanoseconds
         let message = OscCueMessage(
@@ -46,7 +55,7 @@ public enum OscCueUdpLoopbackRunner {
             senderTimestampNanoseconds: sent
         )
             try sendUdpPacket(try message.packetData(), socket: descriptor, port: bound)
-            let received = try receiveUdpOscMessage(socket: descriptor)
+            let received = try receiveOscCue(matching: message, socket: descriptor)
             let receivedAt = DispatchTime.now().uptimeNanoseconds
             cues.append(
                 OscCueTimingSample(
@@ -58,7 +67,8 @@ public enum OscCueUdpLoopbackRunner {
         )
         }
 
-        return makeOscCueReport(
+        let durationSeconds = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000_000
+        var report = makeOscCueReport(
             id: "m11-osc-cue-udp-loopback",
             title: "OSC cue UDP loopback",
             cues: cues,
@@ -73,6 +83,9 @@ public enum OscCueUdpLoopbackRunner {
             ),
             baselineReportId: nil
         )
+        report.durationSeconds = durationSeconds
+        report.notes += " " + oscCueDelayNote
+        return report
     }
 }
 

@@ -104,6 +104,7 @@ struct AppLocalOperatorSurfaceView: View {
                         supportsOutput: false
                     ) { uid in
                         operatorSurface.inventory.selection.audioInputUID = uid
+                        AppShellStoredDefaults.storeLocalChoice(\.audioInputUID, uid)
                     }
                     .disabled(inputsLocked)
                 }
@@ -122,6 +123,7 @@ struct AppLocalOperatorSurfaceView: View {
                         supportsOutput: true
                     ) { uid in
                         operatorSurface.inventory.selection.audioOutputUID = uid
+                        AppShellStoredDefaults.storeLocalChoice(\.audioOutputUID, uid)
                     }
                     .disabled(inputsLocked)
                 }
@@ -134,6 +136,7 @@ struct AppLocalOperatorSurfaceView: View {
                                 selectedID: operatorSurface.inventory.selection.videoDeviceID
                             ) { uniqueID in
                                 operatorSurface.inventory.selection.videoDeviceID = uniqueID
+                                AppShellStoredDefaults.storeLocalChoice(\.videoDeviceID, uniqueID)
                             }
                             .disabled(inputsLocked)
                         }
@@ -174,6 +177,12 @@ struct AppLocalOperatorSurfaceView: View {
     @ViewBuilder
     private var peerConnection: some View {
         if operatorSurface.sessionMode == .directMacPeer {
+            AppTwoMacCommandsView(
+                operatorSurface: $operatorSurface,
+                appSettings: appSettings,
+                inputsLocked: inputsLocked
+            )
+
             DisclosureGroup("Remote device inventory") {
                 DesignPanel(title: "Remote media inventory", systemImage: "network") {
                     VStack(alignment: .leading, spacing: AppSpacing.s) {

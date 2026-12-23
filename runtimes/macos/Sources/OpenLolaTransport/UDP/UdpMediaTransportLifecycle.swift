@@ -67,3 +67,31 @@ extension UdpMediaTransport {
         )
     }
 }
+
+extension UdpMediaTransport {
+    /// True when a datagram of the connected peer is waiting; it stays in the queue.
+    package func hasDatagramFromConnectedPeer() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard !isClosed else {
+            return false
+        }
+        var peer = sockaddr_in()
+        var source = sockaddr_in()
+        var peerLength = socklen_t(MemoryLayout<sockaddr_in>.size)
+        var sourceLength = peerLength
+        var byte: UInt8 = 0
+        let connected = withUnsafeMutablePointer(to: &peer) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getpeername(descriptor, $0, &peerLength) }
+        }
+        guard connected == 0 else {
+            return false
+        }
+        let received = withUnsafeMutablePointer(to: &source) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                recvfrom(descriptor, &byte, 1, MSG_PEEK | MSG_DONTWAIT, $0, &sourceLength)
+            }
+        }
+        return received > 0 && source.sin_addr.s_addr == peer.sin_addr.s_addr && source.sin_port == peer.sin_port
+    }
+}

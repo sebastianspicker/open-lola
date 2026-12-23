@@ -16,6 +16,7 @@ public extension EndpointLoopbackReport {
         try validateRequiredSampleRates()
         try validateSelectedMode()
         try validateStabilityRun()
+        try validatePassStabilityCounters()
     }
 
     private func validateIdentity() throws {
@@ -170,6 +171,21 @@ public extension EndpointLoopbackReport {
         }
         if !selectedResult.stable {
             throw EndpointLoopbackValidationError.selectedModeNotStable
+        }
+    }
+
+    private func validatePassStabilityCounters() throws {
+        guard verdict == .pass else {
+            return
+        }
+        let callback = stabilityRun.callback
+        if let fault = PassContradiction.nonZero([
+            ("stabilityRun.callback.missedDeadlines", callback.missedDeadlines),
+            ("stabilityRun.callback.underruns", callback.underruns),
+            ("stabilityRun.callback.overruns", callback.overruns),
+            ("stabilityRun.callback.hostTimeConversionFailures", callback.hostTimeConversionFailures)
+        ]) {
+            throw EndpointLoopbackValidationError.passContradiction(fault)
         }
     }
 

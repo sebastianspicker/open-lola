@@ -45,6 +45,9 @@ struct VideoTransportRunContext {
     var packetizationDurations = VideoTransportLatencyReservoir()
     var reassemblyDurations = VideoTransportLatencyReservoir()
     var nextFrameDeadline = DispatchTime.now().uptimeNanoseconds
+    var frameLoopSeconds = 0.0
+    var rejectedDatagrams = 0
+    var loggedTruncation = false
 
     init(configuration: VideoTransportRunConfiguration) {
         streamStates = videoTransportStreamStates(configuration: configuration)
@@ -134,7 +137,7 @@ private func sendNextVideoFrame(
     streamIndex: Int,
     frameDeadline: UInt64
 ) throws {
-    guard let frame = context.streamStates[streamIndex].source.nextFrame() else {
+    guard var frame = context.streamStates[streamIndex].source.nextFrame() else {
         context.streamStates[streamIndex].framesDroppedBeforeSend += 1
         return
     }
@@ -142,6 +145,11 @@ private func sendNextVideoFrame(
     guard DispatchTime.now().uptimeNanoseconds < frameDeadline else {
         context.streamStates[streamIndex].framesDroppedBeforeSend += 1
         return
+    }
+    if socketContext.loopbackSelfProbe {
+        // Sender and receiver share this host's clock, so a send stamp makes the frame age a measurement.
+        frame.timestampNanoseconds = DispatchTime.now().uptimeNanoseconds
+        frame.timestampBasis = .hostUptimeNanoseconds
     }
     let packetized = try LatencyBenchmark.measure {
         try RawVideoFrameTransport.syntheticFragmentCursor(

@@ -1,7 +1,7 @@
 //! Signal Desk navigation and persistent session actions.
 
 use super::StationApp;
-use crate::ui::controller::{ControllerCommand, DeskSection, SessionPhase};
+use crate::ui::controller::{phase_word, ControllerCommand, DeskSection};
 use eframe::egui;
 
 impl StationApp {
@@ -39,9 +39,10 @@ impl StationApp {
                         &snapshot.actions.start,
                         ControllerCommand::Start {
                             timeout: f64::from(self.timeout),
-                            frames: self.frames,
-                            extras: true,
-                            continuous: self.continuous,
+                            // Window sessions run until Stop.
+                            frames: 3,
+                            extras: self.controller.loopback_extras(),
+                            continuous: true,
                         },
                     );
                     self.command_button(
@@ -51,7 +52,8 @@ impl StationApp {
                         ControllerCommand::Stop,
                     );
                     ui.separator();
-                    phase_label(ui, snapshot.phase);
+                    let status = &self.controller.get_state().status;
+                    ui.monospace(phase_word(snapshot.phase, status));
                     if snapshot.armed {
                         ui.colored_label(egui::Color32::from_rgb(255, 190, 70), "● ARMED");
                     }
@@ -83,17 +85,6 @@ impl StationApp {
                 if outcome.accepted { "ok" } else { "blocked" },
                 outcome.message
             ));
-            self.last_status = self.controller.get_state().status.clone();
         }
     }
-}
-
-fn phase_label(ui: &mut egui::Ui, phase: SessionPhase) {
-    let label = match phase {
-        SessionPhase::Setup => "SETUP",
-        SessionPhase::Ready => "READY",
-        SessionPhase::Live => "LIVE",
-        SessionPhase::Review => "REVIEW",
-    };
-    ui.monospace(label);
 }

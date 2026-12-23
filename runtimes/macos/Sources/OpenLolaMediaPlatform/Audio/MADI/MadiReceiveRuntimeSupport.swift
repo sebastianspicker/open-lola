@@ -59,23 +59,23 @@ extension MadiReceiveEngine {
         metrics.latePackets += 1
         metrics.droppedNetworkFragments += 1
         metrics.lostPackets += 1
-        metrics.rxBuffer.latePackets += 1
-        metrics.rxBuffer.lostPackets += 1
+        metrics.rxBuffer.latePackets? += 1
+        metrics.rxBuffer.lostPackets? += 1
     }
 
     mutating func recordDuplicate() {
         metrics.duplicatePackets += 1
         metrics.droppedNetworkFragments += 1
-        metrics.rxBuffer.duplicatePackets += 1
+        metrics.rxBuffer.duplicatePackets? += 1
     }
 
     mutating func recordFragmentLoss() {
         metrics.lostPackets += 1
         metrics.fragmentLostPackets += 1
         metrics.sameDeadlineRecoveries += 1
-        metrics.rxBuffer.lostPackets += 1
-        metrics.rxBuffer.fragmentLostPackets += 1
-        metrics.rxBuffer.plcEvents += 1
+        metrics.rxBuffer.lostPackets? += 1
+        metrics.rxBuffer.fragmentLostPackets? += 1
+        metrics.rxBuffer.plcEvents? += 1
     }
 
     mutating func recordUnderrun() {
@@ -83,24 +83,24 @@ extension MadiReceiveEngine {
             return
         }
         metrics.underruns += 1
-        metrics.rxBuffer.underruns += 1
+        metrics.rxBuffer.underruns? += 1
     }
 
     mutating func recordOverrun() {
         metrics.overruns += 1
         metrics.droppedNetworkFragments += 1
-        metrics.rxBuffer.overruns += 1
+        metrics.rxBuffer.overruns? += 1
     }
 
     mutating func recordFutureDrop() {
         metrics.futurePackets += 1
         metrics.droppedNetworkFragments += 1
-        metrics.rxBuffer.futurePackets += 1
+        metrics.rxBuffer.futurePackets? += 1
     }
 
     mutating func recordSameDeadlineRecovery() {
         metrics.sameDeadlineRecoveries += 1
-        metrics.rxBuffer.plcEvents += 1
+        metrics.rxBuffer.plcEvents? += 1
     }
 
     mutating func updateMaximumBufferedBlocks() {
@@ -111,25 +111,33 @@ extension MadiReceiveEngine {
     mutating func recordPacketAge(
         senderHostTimeNanoseconds: UInt64,
         receivedAtHostTimeNanoseconds: UInt64
-    ) -> Double? {
+    ) {
         guard receivedAtHostTimeNanoseconds >= senderHostTimeNanoseconds else {
-            return nil
+            return
         }
         let age = Double(receivedAtHostTimeNanoseconds - senderHostTimeNanoseconds) / 1_000
         metrics.lastPacketAgeMicroseconds = age
         metrics.maximumPacketAgeMicroseconds = max(metrics.maximumPacketAgeMicroseconds ?? age, age)
-        return age
     }
 
     mutating func observeAdaptiveRxBuffer(
         sequenceNumber: UInt64,
-        packetAgeMicroseconds: Double?,
+        clock: MadiReceivePacketClock,
         pressure: Bool
     ) {
+        guard adaptiveRxBufferController != nil else {
+            return
+        }
+        // Only the change of the transit time is used, so the offset between the hosts' clocks cancels.
+        // A receive time of zero means the caller measured none.
+        let jitterMicroseconds = clock.receivedAtHostTimeNanoseconds == 0 ? 0 : interarrivalJitter.observe(
+            senderHostTimeNanoseconds: clock.senderHostTimeNanoseconds,
+            arrivalNanoseconds: clock.receivedAtHostTimeNanoseconds
+        )
         guard let decision = adaptiveRxBufferController?.observe(
             RxBufferAdaptationSample(
                 sequenceNumber: sequenceNumber,
-                jitterP99Microseconds: packetAgeMicroseconds ?? 0,
+                jitterP99Microseconds: jitterMicroseconds,
                 latePackets: pressure ? 1 : 0
             )
         ), decision.changed else {

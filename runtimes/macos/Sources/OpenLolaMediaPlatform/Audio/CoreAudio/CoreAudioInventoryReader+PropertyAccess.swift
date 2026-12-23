@@ -121,7 +121,7 @@ extension CoreAudioInventoryReader {
         return Int(dataSize) / MemoryLayout<AudioObjectID>.size
     }
 
-    func channelLayout(
+    package func channelLayout(
         _ objectID: AudioObjectID,
         _ scope: AudioObjectPropertyScope,
         _ layoutScope: AudioChannelLayoutScope

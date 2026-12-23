@@ -41,7 +41,7 @@ private func serviceDirectPeerAVMedia(
     try captureSyntheticAVAudioIfNeeded(resources: resources, state: &state, configuration: context.configuration, timing: context.timing, now: now)
     try drainDirectPeerAVAudio(runner: &runner, resources: resources, state: &state, configuration: context.configuration, timing: context.timing)
     try drainDirectPeerAVVideo(runner: &runner, resources: &resources, state: &state, configuration: context.configuration, timing: context.timing)
-    serviceDirectPeerAVMetrics(runner: &runner, state: &state, now: now)
+    serviceDirectPeerAVMetrics(runner: &runner, audioGraph: resources.audioGraph, state: &state, now: now)
     try transmitDirectPeerAVVideoIfDue(
         runner: &runner,
         state: &state,
@@ -79,7 +79,7 @@ private func scheduleDirectPeerAVVideoIfDue(
         source: context.resources.liveVideoSource, configuration: context.configuration,
         sequenceNumber: state.videoSequence, timestampNanoseconds: context.now
     ) else {
-        state.metrics.cameraWarmupWaits += 1
+        state.metrics.noteMissingCameraFrame()
         return
     }
     state.metrics.videoFramesCaptured += 1
@@ -103,12 +103,16 @@ private func transmitPendingDirectPeerAVVideo(
         audioPacketIntervalNanoseconds: context.timing.audioPacketIntervalNanoseconds,
         minimumQuantum: context.timing.videoTransmitPacketLimit
     )
-    let sendAttempt = try runner.trySendPreparedVideoPackets(
-        &pending.cursor, limit: limit,
-        maximumDurationNanoseconds: directPeerVideoWorkBudgetNanoseconds(
-            audioPacketIntervalNanoseconds: context.timing.audioPacketIntervalNanoseconds
+    let sendAttempt = try sendNumberedDirectPeerVideoFragments(
+        &pending, wireSequence: &state.videoWireSequence
+    ) { cursor in
+        try runner.trySendPreparedVideoPackets(
+            &cursor, limit: limit,
+            maximumDurationNanoseconds: directPeerVideoWorkBudgetNanoseconds(
+                audioPacketIntervalNanoseconds: context.timing.audioPacketIntervalNanoseconds
+            )
         )
-    )
+    }
     state.metrics.videoFragmentsSent += sendAttempt.packetsSent
     let stalled = pending.noteSendAttempt(
         wouldBlock: sendAttempt.wouldBlock,
@@ -127,6 +131,15 @@ private func transmitPendingDirectPeerAVVideo(
         state.pendingVideoTransmit = nil
     } else {
         state.pendingVideoTransmit = pending
+    }
+}
+
+extension DirectPeerSessionAVRuntimeMetrics {
+    /// Loop turns between two camera frames are ordinary; only those before the first frame are warm-up.
+    mutating func noteMissingCameraFrame() {
+        if videoFramesCaptured == 0 {
+            cameraWarmupWaits += 1
+        }
     }
 }
 

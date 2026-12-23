@@ -27,9 +27,11 @@ struct AVFoundationSampleBufferRawCaptureConfiguration: @unchecked Sendable {
     let retainRawFrameArtifact: Bool
     let maxTimestampSampleCount: Int
     let maxRetainedRawFrameCount: Int
+    /// At the limit a recording keeps its start; a live source keeps the latest frames.
+    let keepsFirstRawFrames: Bool
     let rawFrameExtractor: AVFoundationRawFrameExtractor
     let onFrameReady: (@Sendable () -> Void)?
-    init(captureRawFrames: Bool = false, retainRawFrameArtifact: Bool = true, maxTimestampSampleCount: Int = 4_096, maxRetainedRawFrameCount: Int = 120, rawFrameExtractor: @escaping AVFoundationRawFrameExtractor = { try rawFrameBytes(from: $0) }, onFrameReady: (@Sendable () -> Void)? = nil) { self.captureRawFrames = captureRawFrames; self.retainRawFrameArtifact = retainRawFrameArtifact; self.maxTimestampSampleCount = maxTimestampSampleCount; self.maxRetainedRawFrameCount = maxRetainedRawFrameCount; self.rawFrameExtractor = rawFrameExtractor; self.onFrameReady = onFrameReady }
+    init(captureRawFrames: Bool = false, retainRawFrameArtifact: Bool = true, maxTimestampSampleCount: Int = 4_096, maxRetainedRawFrameCount: Int = 120, keepsFirstRawFrames: Bool = false, rawFrameExtractor: @escaping AVFoundationRawFrameExtractor = { try rawFrameBytes(from: $0) }, onFrameReady: (@Sendable () -> Void)? = nil) { self.captureRawFrames = captureRawFrames; self.retainRawFrameArtifact = retainRawFrameArtifact; self.maxTimestampSampleCount = maxTimestampSampleCount; self.maxRetainedRawFrameCount = maxRetainedRawFrameCount; self.keepsFirstRawFrames = keepsFirstRawFrames; self.rawFrameExtractor = rawFrameExtractor; self.onFrameReady = onFrameReady }
 }
 
 final class AVFoundationSampleBufferCollector: NSObject,
@@ -64,6 +66,7 @@ final class AVFoundationSampleBufferCollector: NSObject,
     private let retainRawFrameArtifact: Bool
     private let maxTimestampSampleCount: Int
     private let maxRetainedRawFrameCount: Int
+    private let keepsFirstRawFrames: Bool
     private let rawFrameExtractor: AVFoundationRawFrameExtractor
     private let onFrameReady: (@Sendable () -> Void)?
 
@@ -75,6 +78,7 @@ final class AVFoundationSampleBufferCollector: NSObject,
         self.retainRawFrameArtifact = rawCapture.retainRawFrameArtifact
         self.maxTimestampSampleCount = max(2, rawCapture.maxTimestampSampleCount)
         self.maxRetainedRawFrameCount = max(1, rawCapture.maxRetainedRawFrameCount)
+        self.keepsFirstRawFrames = rawCapture.keepsFirstRawFrames
         self.rawFrameExtractor = rawCapture.rawFrameExtractor
         self.onFrameReady = rawCapture.onFrameReady
     }
@@ -201,6 +205,23 @@ extension AVFoundationSampleBufferCollector {
         )
     }
 
+    var hasReceivedFrames: Bool {
+        stateLock.lock()
+        defer {
+            stateLock.unlock()
+        }
+        return framesCapturedCount > 0
+    }
+
+    /// The last extraction error while not one frame could be read; nil otherwise.
+    func unreadableRawFrameReason() -> String? {
+        stateLock.lock()
+        defer {
+            stateLock.unlock()
+        }
+        return rawPayloadsCaptured == 0 ? lastRawExtractionError : nil
+    }
+
     func latestRawFrame() -> RawCapturedVideoFrame? {
         stateLock.lock()
         defer {
@@ -242,7 +263,7 @@ extension AVFoundationSampleBufferCollector {
 extension AVFoundationSampleBufferCollector {
     private func saveRawFrame(_ rawBytes: Data, metadata frame: CapturedVideoFrame) {
         latestRawCapturedFrame = RawCapturedVideoFrame(metadata: frame, payload: rawBytes)
-        guard retainRawFrameArtifact else {
+        guard retainRawFrameArtifact, !(keepsFirstRawFrames && rawFrameIndex.count >= maxRetainedRawFrameCount) else {
             return
         }
         let rawIndexEntry = RecordingVideoFrameIndexEntry(

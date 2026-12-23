@@ -6,60 +6,12 @@ import OpenLolaMediaPlatform
 // Converts spawned process state and captured streams into bounded connector process results.
 import Foundation
 
-func runExternalProcessSession(
-        configuration: ExternalConnectorSessionConfiguration,
-        capturedAt: String,
-        plan: ExternalConnectorLaunchPlan,
-        processRunner: any ExternalConnectorProcessRunning
-    ) -> ExternalConnectorSessionReport {
-        let processGroup = runExternalProcessGroup(
-            plan: plan,
-            durationSeconds: configuration.durationSeconds,
-            processRunner: processRunner
-        )
-        let runtimeError = externalProcessRuntimeError(
-            primary: processGroup.primary,
-            auxiliaries: processGroup.auxiliaries
-        )
-        return { () -> ExternalConnectorSessionReport in
-  var input = ExternalConnectorSessionReportInput(
-    id: "external-connector-\(configuration.connector.rawValue)-\(configuration.role.rawValue)-process-run",
-    capturedAt: capturedAt,
-    connector: configuration.connector,
-    role: configuration.role,
-    dryRun: false,
-    plan: plan,
-    verdict: runtimeError == nil ? .partial : .fail,
-    notes: "External connector process group launch was attempted. Primary and auxiliary processes "
-                + "are started together for bounded A/V runs. PASS still requires measured endpoint, "
-                + "route, and audio timing evidence."
-  )
-  input.process = processGroup.primary
-  input.auxiliaryProcesses = processGroup.auxiliaries
-  input.lolaControl = nil
-  input.lolaMedia = nil
-  input.runtimeError = runtimeError
-  return ExternalConnectorSessionReport(input)
-}()
-    }
 func shouldStartLoLaControlRetryResponder(configuration: ExternalConnectorSessionConfiguration) -> Bool {
-    configuration.connector == .lola && configuration.controlTransport == .udp
+    configuration.connector == .lola
 }
 
 func externalAuxiliaryProcessRuntimeError(_ auxiliaries: [ExternalConnectorProcessResult]) -> String? {
     var errors: [String] = []
-    for (index, auxiliary) in auxiliaries.enumerated() {
-        appendExternalProcessRuntimeError(auxiliary, label: "auxiliary \(index)", to: &errors)
-    }
-    return errors.isEmpty ? nil : errors.joined(separator: "; ")
-}
-
-private func externalProcessRuntimeError(
-    primary: ExternalConnectorProcessResult,
-    auxiliaries: [ExternalConnectorProcessResult]
-) -> String? {
-    var errors: [String] = []
-    appendExternalProcessRuntimeError(primary, label: "primary", to: &errors)
     for (index, auxiliary) in auxiliaries.enumerated() {
         appendExternalProcessRuntimeError(auxiliary, label: "auxiliary \(index)", to: &errors)
     }
@@ -71,12 +23,17 @@ private func appendExternalProcessRuntimeError(
     label: String,
     to errors: inout [String]
 ) {
+    if result.error == externalConnectorProcessNotStartedByStop {
+        return
+    }
     if !result.launched {
         errors.append("\(label) process launch failed: \(result.error ?? "unknown error")")
     } else if result.waitStatusKnown == false {
         errors.append("\(label) process exit status unknown")
     } else if let cleanupStatus = result.cleanupStatus, cleanupStatus.hasPrefix("failed:") {
         errors.append("\(label) process cleanup \(cleanupStatus)")
+    } else if !result.terminatedAfterDuration, let signal = result.terminationSignal {
+        errors.append("\(label) process \(externalConnectorSignalDescription(signal))")
     } else if !result.terminatedAfterDuration, let exitStatus = result.exitStatus {
         if exitStatus == 0 {
             errors.append("\(label) process exited before duration with status 0")
@@ -101,7 +58,10 @@ func makeLoLaMediaSessionEvidence(
     guard configuration.connector == .lola else {
         return nil
     }
-    if allowRealMedia, !configuration.dryRun, configuration.rawLinkInterface == nil {
+    if configuration.dryRun {
+        return try LoLaConnectorInMemoryMedia.build(configuration)
+    }
+    if allowRealMedia {
         switch configuration.role {
         case .tx:
             return try LoLaUdpMediaTransmitRunner.runCancellable(sessionConfiguration: configuration, cancellation: cancellation)
@@ -114,7 +74,7 @@ func makeLoLaMediaSessionEvidence(
             )
         }
     }
-    return try LoLaConnectorRawLinkMediaEvidence.build(configuration)
+    return try LoLaConnectorInMemoryMedia.beforeHandshake(configuration)
 }
 
 private func lolaMediaFrameReadCount(_ configuration: ExternalConnectorSessionConfiguration) -> Int {

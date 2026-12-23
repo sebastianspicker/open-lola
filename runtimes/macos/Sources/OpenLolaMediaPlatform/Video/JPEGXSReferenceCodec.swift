@@ -88,7 +88,9 @@ public enum JPEGXSReferenceCodec {
     }
 
     public static func decode(codestream: Data, metadata: CapturedVideoFrame) throws -> RawCapturedVideoFrame {
-        guard !codestream.isEmpty else {
+        guard !codestream.isEmpty,
+              let expectedWidth = CInt(exactly: metadata.width),
+              let expectedHeight = CInt(exactly: metadata.height) else {
             throw JPEGXSReferenceCodecError.decodeFailed
         }
         var output: UnsafeMutablePointer<UInt8>?
@@ -101,6 +103,8 @@ public enum JPEGXSReferenceCodec {
             return open_lola_jxs_decode_bgra8(
                 baseAddress,
                 codestream.count,
+                expectedWidth,
+                expectedHeight,
                 &output,
                 &width,
                 &height

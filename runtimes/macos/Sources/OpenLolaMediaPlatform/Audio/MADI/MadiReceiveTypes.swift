@@ -142,6 +142,8 @@ public struct MadiReceiveMetrics: Codable, Equatable, Sendable {
     public var overruns: Int = 0
     public var sameDeadlineRecoveries: Int = 0
     public var maximumBufferedBlocks: Int = 0
+    /// Times playout moved to a stream that had stayed too late or too far ahead; nil in older reports.
+    public var playoutReanchors: Int? = 0
     public var preallocatedBlockPoolCapacity: Int
     public var allocationWarnings: Int = 0
     public var lastPacketAgeMicroseconds: Double?

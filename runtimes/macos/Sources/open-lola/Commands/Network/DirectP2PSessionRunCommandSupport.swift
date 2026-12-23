@@ -37,6 +37,8 @@ func printDirectP2PSessionRunUsage() {
           \(directPeerUsage)
           \(audioVideoUsage)
 
+        Without --role the command runs a localhost loopback. An option that the chosen mode does not use is refused.
+
         Supported options:
           \(supportedOptions)
         """

@@ -8,17 +8,64 @@ import Dispatch
 import Foundation
 
 extension DirectPeerSessionSocketRunner {
+    /// Sends the hello and capabilities, waits for the responder's, proposes and waits for the accept.
+    static func completeInitiatorControlHandshake(
+        runner: inout PeerSessionRunner,
+        setup: inout DirectPeerSetupExchange,
+        makeProposal: (inout PeerSessionRunner) throws -> SessionControlMessage
+    ) throws {
+        try setup.send(try runner.beginHandshake())
+        try setup.receive(.hello, label: "responder handshake-1", runner: &runner)
+        try setup.receive(.capabilities, label: "responder handshake-2", runner: &runner)
+        try setup.send([try makeProposal(&runner)])
+        try setup.receive(.sessionAccept, label: "session accept", runner: &runner)
+    }
+
+    /// Waits for the initiator and accepts its proposal. A refusal is sent to it before the error is thrown.
+    static func completeResponderControlHandshake(
+        runner: inout PeerSessionRunner,
+        setup: inout DirectPeerSetupExchange,
+        validateAccepted: (SessionConfiguration?) throws -> Void = { _ in }
+    ) throws {
+        var refusedProposal = false
+        do {
+            try setup.receive(.hello, label: "initiator handshake-1", runner: &runner)
+            try setup.receive(.capabilities, label: "initiator handshake-2", runner: &runner)
+            try setup.send(try runner.beginHandshake())
+            var accept: SessionControlMessage?
+            try setup.receive(.sessionPropose, label: "session proposal", runner: &runner) { runner, proposal in
+                guard let proposerCapabilities = runner.remoteCapabilities else {
+                    throw DirectPeerSessionSocketRunnerError.missingRemoteCapabilities
+                }
+                do {
+                    accept = try runner.acceptProposal(proposal, proposerCapabilities: proposerCapabilities)
+                    try validateAccepted(runner.acceptedConfiguration)
+                } catch {
+                    refusedProposal = true
+                    throw error
+                }
+            }
+            if let accept {
+                try setup.send([accept])
+            }
+        } catch {
+            if case SessionValidationError.peerMismatch = error {
+                setup.reject(directPeerRejectionReason(error))
+            } else if refusedProposal {
+                setup.reject(directPeerRejectionReason(error))
+            }
+            throw error
+        }
+    }
+
     static func startAndExchangeMediaStart(
         runner: inout PeerSessionRunner,
-        control: DirectPeerSessionControlSocket,
-        remoteControl: SessionNetworkEndpoint
+        setup: inout DirectPeerSetupExchange
     ) throws {
         try runner.startMedia()
-        try control.send(try latestControlMessage(from: runner, label: "media start"), to: remoteControl)
-        try runner.receiveControlMessages([try control.receiveMessage(
-            label: "peer media start",
-            expectedSource: remoteControl
-        )])
+        // The peer's metadata does not show that it has this side's, so both are repeated.
+        try setup.send([try latestControlMessage(from: runner, label: "media start")], keepingEarlier: true)
+        try setup.receive(.mediaStart, label: "peer media start", runner: &runner)
     }
 
     static func exchangeMediaPauseForStopBoundary(
@@ -30,7 +77,9 @@ extension DirectPeerSessionSocketRunner {
         timeoutNanoseconds: UInt64 = 1_000_000_000
     ) throws {
         try runner.beginRecovery(reason: reason)
-        try control.send(try latestControlMessage(from: runner, label: "media pause"), to: remoteControl)
+        // A network that is gone at the end must not cost the report of the run.
+        let pause = try latestControlMessage(from: runner, label: "media pause")
+        _ = try control.offer(datagram: DirectPeerSessionControlSocket.datagram(for: pause), to: remoteControl)
         guard !peerMediaPauseReceived else { return }
 
         let start = DispatchTime.now().uptimeNanoseconds
@@ -102,19 +151,12 @@ extension DirectPeerSessionSocketRunner {
 
     static func publishAndExchangeAudioMetadata(
         runner: inout PeerSessionRunner,
-        control: DirectPeerSessionControlSocket,
-        remoteControl: SessionNetworkEndpoint
+        setup: inout DirectPeerSetupExchange
     ) throws {
         if let message = try runner.publishAudioMetadata(metadataSnapshot(for: runner)) {
-            try control.send(message, to: remoteControl)
+            try setup.send([message])
         }
-        try receiveControlMessage(
-            ofType: .audioMetadata,
-            into: &runner,
-            control: control,
-            expectedSource: remoteControl,
-            label: "peer audio metadata"
-        )
+        try setup.receive(.audioMetadata, label: "peer audio metadata", runner: &runner)
     }
 
     static func receiveControlMessage(

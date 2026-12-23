@@ -5,7 +5,6 @@ import Foundation
 import OpenLolaCore
 
 private let directP2PTwoPeerRunTimeoutSlackSeconds = 10
-private let directP2PTwoPeerMaximumRunSeconds = 3_600
 
 func runDirectP2PTwoPeerLocalRunCommand(_ arguments: [String]) throws {
     let options = try DirectP2PTwoPeerLocalRunOptions.parse(arguments)
@@ -45,7 +44,19 @@ func runDirectP2PTwoPeerLocalRunCommand(_ arguments: [String]) throws {
     if let aggregateFailureReason {
         print("aggregateFailure: \(aggregateFailureReason)")
     }
+    if report.executed {
+        for result in report.processResults {
+            let exitCode = result.exitCode.map(String.init) ?? "none"
+            print("peer \(result.peerID): exit \(exitCode), error log \(result.stderrPath ?? "none")")
+            if let reason = result.refusalReason {
+                print("peer \(result.peerID): session refused by the other peer: \(reason)")
+            }
+        }
+    }
     printVerdict(report.verdict)
+    if report.verdict == .fail {
+        throw CommandError.runFailed("a peer ended with a non-zero exit code")
+    }
 }
 
 private func runDirectP2PTwoPeerLocalProcesses(
@@ -61,34 +72,36 @@ private func runDirectP2PTwoPeerLocalProcesses(
     guard responderCommands.count == 1, initiatorCommands.count == 1 else {
         throw CommandError.invalidArgument("plan must contain one responder and one initiator")
     }
-    try removeStaleDirectP2PReadyFile(command: responderCommands[0], runDirectory: plan.runDirectory, options: options)
-    let responder = try startDirectP2PProcess(
+    // Everything that can be refused is checked before the ready file is removed and before anything starts.
+    let runTimeoutSeconds = try directP2PTwoPeerRunTimeoutSeconds(plan: plan)
+    let preparedResponder = try prepareDirectP2PProcess(
         command: responderCommands[0],
-        runDirectory: plan.runDirectory,
         options: options,
         readyFilePath: directP2PReadyFilePath(runDirectory: plan.runDirectory, peerID: responderCommands[0].peerID)
     )
-    stopMonitor.track(responder.process)
-    let initiator: RunningDirectP2PProcess
-    do {
-        try waitForDirectP2PReadyFile(responder, timeoutMilliseconds: options.readinessDelayMilliseconds)
-        if let signalName = stopMonitor.receivedSignalName {
-            throw CommandError.invalidArgument("stopped by operator (\(signalName)) before the initiator started")
+    let preparedInitiator = try prepareDirectP2PProcess(
+        command: initiatorCommands[0],
+        options: options,
+        readyFilePath: nil
+    )
+    try removeStaleDirectP2PReadyFile(command: responderCommands[0], runDirectory: plan.runDirectory, options: options)
+    var started: [RunningDirectP2PProcess] = []
+    // No way out of this function leaves a peer running unattended.
+    defer {
+        if started.contains(where: { $0.process.isRunning }) {
+            terminateExpiredDirectP2PProcesses(started)
         }
-        initiator = try startDirectP2PProcess(
-            command: initiatorCommands[0],
-            runDirectory: plan.runDirectory,
-            options: options,
-            readyFilePath: nil
-        )
-        stopMonitor.track(initiator.process)
-    } catch {
-        if responder.process.isRunning {
-            terminateExpiredDirectP2PProcesses([responder])
-        }
-        throw error
     }
-    let runTimeoutSeconds = try directP2PTwoPeerRunTimeoutSeconds(plan: plan)
+    let responder = try startDirectP2PProcess(preparedResponder, runDirectory: plan.runDirectory, options: options)
+    started.append(responder)
+    stopMonitor.track(responder.process)
+    try waitForDirectP2PReadyFile(responder, timeoutMilliseconds: options.readinessDelayMilliseconds)
+    if let signalName = stopMonitor.receivedSignalName {
+        throw CommandError.invalidArgument("stopped by operator (\(signalName)) before the initiator started")
+    }
+    let initiator = try startDirectP2PProcess(preparedInitiator, runDirectory: plan.runDirectory, options: options)
+    started.append(initiator)
+    stopMonitor.track(initiator.process)
     let deadline = DispatchTime.now() + .seconds(runTimeoutSeconds)
     if !waitForDirectP2PProcessesToExit([initiator, responder], deadline: deadline) {
         terminateExpiredDirectP2PProcesses([initiator, responder])
@@ -166,8 +179,8 @@ private func directP2PTwoPeerRunTimeoutSeconds(plan: DirectPeerTwoPeerRunPlanRep
 
 private func directP2PBoundedDuration(_ name: String, in arguments: [String]) throws -> Int? {
     guard let value = directP2PArgumentValue(name, in: arguments) else { return nil }
-    guard let seconds = Int(value), (1...directP2PTwoPeerMaximumRunSeconds).contains(seconds) else {
-        throw CommandError.invalidArgument("invalid or excessive \(name); maximum is \(directP2PTwoPeerMaximumRunSeconds) seconds")
+    guard let seconds = Int(value), (1...directPeerMaximumTimeoutSeconds).contains(seconds) else {
+        throw CommandError.invalidArgument("invalid or excessive \(name); maximum is \(directPeerMaximumTimeoutSeconds) seconds")
     }
     return seconds
 }

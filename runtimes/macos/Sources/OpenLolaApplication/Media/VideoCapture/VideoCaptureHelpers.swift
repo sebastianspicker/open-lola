@@ -42,19 +42,11 @@ func videoCapturePacketAge(from agesMicroseconds: [Double]) -> UdpPcmPacketAgeMe
         )
     }
     return UdpPcmPacketAgeMetrics(
-        p50Microseconds: videoCapturePercentile(sorted, 0.50),
-        p95Microseconds: videoCapturePercentile(sorted, 0.95),
-        p99Microseconds: videoCapturePercentile(sorted, 0.99),
+        p50Microseconds: percentile(sorted, 0.50, rank: .ceilingIndex),
+        p95Microseconds: percentile(sorted, 0.95, rank: .ceilingIndex),
+        p99Microseconds: percentile(sorted, 0.99, rank: .ceilingIndex),
         maxMicroseconds: sorted.last ?? 0
     )
-}
-
-private func videoCapturePercentile(_ sorted: [Double], _ percentile: Double) -> Double {
-    guard sorted.count > 1 else {
-        return sorted.first ?? 0
-    }
-    let index = Int((Double(sorted.count - 1) * percentile).rounded(.up))
-    return sorted[min(max(index, 0), sorted.count - 1)]
 }
 
 func videoCaptureIntervalsMicroseconds(from timestampsNanoseconds: [UInt64]) -> [Double] {

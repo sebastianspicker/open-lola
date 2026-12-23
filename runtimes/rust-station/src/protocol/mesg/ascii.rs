@@ -102,7 +102,13 @@ pub(super) fn parse_control_datagram(data: &[u8]) -> Option<ControlMessage> {
             return None;
         }
         if let Some((key, value)) = token.split_once(':') {
-            if fields.insert(key.into(), value.into()).is_some() {
+            // Only this dialect escapes TXT; fields hold plain text.
+            let value = if key == "TXT" {
+                unescape_txt_field(value)
+            } else {
+                value.into()
+            };
+            if fields.insert(key.into(), value).is_some() {
                 return None;
             }
             if key == "TXT" {

@@ -61,6 +61,10 @@ public struct JackTripCompatibilityMediaReport: ReportValidatingArtifact, Pretty
     public var stopControlDatagramCount: Int
     /// Datagrams that did not decode as JackTrip audio (wrong header mode, junk traffic); nil in older JSON.
     public var rejectedDatagramCount: Int?
+    /// The part of the rejected datagrams from another host or port than the sender's; nil in older JSON.
+    public var rejectedForeignDatagramCount: Int?
+    /// Times another sender took the place of a silent one; nil in older JSON.
+    public var senderTakeoverCount: Int?
     public var redundancyRecoveredPacketCount: Int
     public var packetLossCount: Int
     public var duplicatePacketCount: Int
@@ -91,6 +95,8 @@ public struct JackTripCompatibilityMediaReport: ReportValidatingArtifact, Pretty
         receivedDatagramCount = fields.receivedDatagramCount
         stopControlDatagramCount = fields.stopControlDatagramCount
         rejectedDatagramCount = fields.rejectedDatagramCount
+        rejectedForeignDatagramCount = fields.rejectedForeignDatagramCount
+        senderTakeoverCount = fields.senderTakeoverCount
         redundancyRecoveredPacketCount = fields.redundancyRecoveredPacketCount
         packetLossCount = fields.packetLossCount
         duplicatePacketCount = fields.duplicatePacketCount
@@ -163,6 +169,12 @@ public struct JackTripCompatibilityMediaReport: ReportValidatingArtifact, Pretty
                 String(stopControlDatagramCount)
             )
         }
+        for (field, value) in [
+            ("rejectedForeignDatagramCount", rejectedForeignDatagramCount ?? 0),
+            ("senderTakeoverCount", senderTakeoverCount ?? 0)
+        ] where value < 0 {
+            throw ExternalConnectorSessionError.invalidPositiveInteger("jackTripMedia.\(field)", String(value))
+        }
         guard redundancyRecoveredPacketCount >= 0 else {
             throw ExternalConnectorSessionError.invalidPositiveInteger(
                 "jackTripMedia.redundancyRecoveredPacketCount",
@@ -183,6 +195,8 @@ public struct JackTripCompatibilityMediaReportFields: Sendable {
     public var receivedDatagramCount = 0
     public var stopControlDatagramCount = 0
     public var rejectedDatagramCount: Int?
+    public var rejectedForeignDatagramCount: Int?
+    public var senderTakeoverCount: Int?
     public var redundancyRecoveredPacketCount = 0
     public var packetLossCount = 0
     public var duplicatePacketCount = 0

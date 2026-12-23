@@ -10,32 +10,38 @@ import OpenLolaSessionDomain
 import os
 
 private let externalConnectorTerminateGraceSeconds: TimeInterval = 2
+/// Longest a run waits for the end of its children's output after the last of them has ended.
+private let externalConnectorOutputDrainSeconds = 1.0
 let externalConnectorWaitStatusSignalMask: Int32 = 0x7f
 let externalConnectorWaitStatusStoppedMarker: Int32 = 0x7f
 let externalConnectorWaitStatusExitCodeShift: Int32 = 8
+/// `error` of a child that a stop kept from being launched; it is not a failure.
+let externalConnectorProcessNotStartedByStop = "not started: \(externalConnectorOperatorStopReason)"
 
 struct ExternalConnectorProcessRunConfiguration: Sendable {
     var executable: String
     var arguments: [String]
     var environment: [String: String]
     var durationSeconds: Int?
+    var cancellation: LoLaSessionCancellation?
 
     init(
         executable: String,
         arguments: [String],
         environment: [String: String] = [:],
-        durationSeconds: Int? = nil
+        durationSeconds: Int? = nil,
+        cancellation: LoLaSessionCancellation? = nil
     ) {
         self.executable = executable
         self.arguments = arguments
         self.environment = environment
         self.durationSeconds = durationSeconds
+        self.cancellation = cancellation
     }
 }
 
 struct RunningExternalConnectorProcess {
     var processIdentifier: pid_t
-    var processGroupIdentifier: pid_t
     var stdout: BoundedPipeCapture
     var stderr: BoundedPipeCapture
     private var status: Int32?
@@ -43,20 +49,19 @@ struct RunningExternalConnectorProcess {
 
     init(
         processIdentifier: pid_t,
-        processGroupIdentifier: pid_t,
         stdout: Pipe,
         stderr: Pipe
     ) {
         self.processIdentifier = processIdentifier
-        self.processGroupIdentifier = processGroupIdentifier
         self.stdout = BoundedPipeCapture(pipe: stdout, limit: 4096, mode: .characters)
         self.stderr = BoundedPipeCapture(pipe: stderr, limit: 4096, mode: .characters)
         status = nil
         statusKnown = true
     }
 
-    mutating func reapAndCheckRunning() -> Bool {
-        reapIfExited(options: WNOHANG) == nil && statusKnown
+    /// Looks without reaping: until then the child's group can still be signalled.
+    func isRunning() -> Bool {
+        status == nil && statusKnown && externalConnectorHasExited(processIdentifier, wait: false) == false
     }
 
     var terminationStatus: Int32? {
@@ -72,54 +77,38 @@ struct RunningExternalConnectorProcess {
         }
     }
 
+    /// Waits for the child to exit and reaps it; its group is not signalled any more after this.
     @discardableResult
     mutating func waitUntilExitStatus() -> Int32? {
         if let status {
             return status
         }
-        if !statusKnown {
-            return nil
-        }
-        while true {
-            var nextStatus: Int32 = 0
-            let result = waitpid(processIdentifier, &nextStatus, 0)
-            if result == processIdentifier {
-                status = nextStatus
-                return nextStatus
+        while statusKnown {
+            _ = externalConnectorHasExited(processIdentifier, wait: true)
+            let reaped = ExternalConnectorChildGroups.shared.reap(processIdentifier)
+            if reaped.result == processIdentifier {
+                status = reaped.status
+                return status
             }
-            if result == -1, errno == EINTR {
-                continue
-            }
-            if result == -1, errno == ECHILD {
+            if reaped.result == -1, reaped.error == ECHILD {
                 statusKnown = false
-                status = nil
-                return nil
             }
-            status = nextStatus
-            return nextStatus
-        }
-    }
-
-    @discardableResult
-    private mutating func reapIfExited(options: Int32) -> Int32? {
-        if let status {
-            return status
-        }
-        if !statusKnown {
-            return nil
-        }
-        var nextStatus: Int32 = 0
-        let result = waitpid(processIdentifier, &nextStatus, options)
-        if result == processIdentifier {
-            status = nextStatus
-            return nextStatus
-        }
-        if result == -1, errno == ECHILD {
-            statusKnown = false
-            status = nil
-            return nil
         }
         return nil
+    }
+}
+
+/// Whether the child has exited, without reaping it; nil when it is not a child of this process any more.
+private func externalConnectorHasExited(_ processIdentifier: pid_t, wait: Bool) -> Bool? {
+    var information = siginfo_t()
+    while true {
+        let options = WEXITED | WNOWAIT | (wait ? 0 : WNOHANG)
+        if waitid(P_PID, id_t(processIdentifier), &information, options) == 0 {
+            return information.si_pid == processIdentifier
+        }
+        if errno != EINTR {
+            return nil
+        }
     }
 }
 
@@ -128,16 +117,17 @@ func startExternalConnectorProcess(
 ) throws -> RunningExternalConnectorProcess {
     let stdout = Pipe()
     let stderr = Pipe()
-    let processIdentifier = try spawnExternalConnectorProcess(
-        executable: configuration.executable,
-        arguments: configuration.arguments,
-        environment: configuration.environment,
-        stdout: stdout,
-        stderr: stderr
-    )
+    let processIdentifier = try ExternalConnectorChildGroups.shared.start {
+        try spawnExternalConnectorProcess(
+            executable: configuration.executable,
+            arguments: configuration.arguments,
+            environment: configuration.environment,
+            stdout: stdout,
+            stderr: stderr
+        )
+    }
     return RunningExternalConnectorProcess(
         processIdentifier: processIdentifier,
-        processGroupIdentifier: processIdentifier,
         stdout: stdout,
         stderr: stderr
     )
@@ -146,22 +136,17 @@ func startExternalConnectorProcess(
 func runExternalConnectorProcess(
     _ configuration: ExternalConnectorProcessRunConfiguration
 ) -> ExternalConnectorProcessResult {
+    guard configuration.cancellation?.isCancelled != true else {
+        return ExternalConnectorProcessResult(launched: false, error: externalConnectorProcessNotStartedByStop)
+    }
     do {
-        var running = try startExternalConnectorProcess(configuration)
-        let lifecycle = waitForExternalConnectorProcess(
-            &running,
-            durationSeconds: configuration.durationSeconds
+        var running = [try startExternalConnectorProcess(configuration)]
+        waitForExternalConnectorExits(
+            running.map(\.processIdentifier),
+            deadline: configuration.durationSeconds.map { MonotonicDeadline(seconds: TimeInterval(max(1, $0))) },
+            cancellation: configuration.cancellation
         )
-        return ExternalConnectorProcessResult(
-            launched: true,
-            processIdentifier: running.processIdentifier,
-            exitStatus: running.terminationStatus,
-            terminatedAfterDuration: lifecycle.terminatedAfterDuration,
-            standardOutputPrefix: externalConnectorPipePrefix(running.stdout),
-            standardErrorPrefix: externalConnectorPipePrefix(running.stderr),
-            waitStatusKnown: running.waitStatusKnown,
-            cleanupStatus: lifecycle.cleanupStatus
-        )
+        return collectExternalConnectorProcessResults(&running)[0]
     } catch {
         return ExternalConnectorProcessResult(
             launched: false,
@@ -170,132 +155,132 @@ func runExternalConnectorProcess(
     }
 }
 
-func waitForExternalConnectorProcess(
-    _ running: inout RunningExternalConnectorProcess,
-    durationSeconds: Int?
-) -> (terminatedAfterDuration: Bool, cleanupStatus: String) {
-    guard let durationSeconds else {
-        running.waitUntilExitStatus()
-        let cleanupStatus = cleanupExternalConnectorProcessGroup(&running)
-        return (false, cleanupStatus)
-    }
-
-    let deadline = MonotonicDeadline(seconds: TimeInterval(max(1, durationSeconds)))
-    _ = externalConnectorWaitForExit(
-        processIdentifier: running.processIdentifier,
-        timeout: deadline.remainingSeconds
-    )
-    let stillRunningAtDeadline = running.reapAndCheckRunning()
-    if stillRunningAtDeadline {
-        terminateExternalConnectorProcessGroup(&running)
-    }
-    running.waitUntilExitStatus()
-    let cleanupStatus = cleanupExternalConnectorProcessGroup(&running)
-    return (stillRunningAtDeadline, cleanupStatus)
-}
-
-func terminateExternalConnectorProcessGroup(_ running: inout RunningExternalConnectorProcess) {
-    guard running.reapAndCheckRunning(),
-          externalConnectorProcessGroupMatchesProcess(
-              running.processGroupIdentifier,
-              processIdentifier: running.processIdentifier
-          ) else {
-        return
-    }
-    let termResult = kill(-running.processGroupIdentifier, SIGTERM)
-    if termResult != 0 {
-        let termErrno = errno
-        os_log(
-            .error,
-            "SIGTERM to external connector process group %{public}d failed with errno %{public}d",
-            running.processGroupIdentifier,
-            termErrno
-        )
-    }
-
-    let didExitAfterTerm = externalConnectorWaitForExit(
-        processIdentifier: running.processIdentifier,
-        timeout: externalConnectorTerminateGraceSeconds
-    )
-    if !didExitAfterTerm {
-        os_log(
-            .error,
-            "External connector process %{public}d did not exit after SIGTERM grace period",
-            running.processIdentifier
-        )
-    }
-
-    if running.reapAndCheckRunning(),
-       externalConnectorProcessGroupMatchesProcess(
-           running.processGroupIdentifier,
-           processIdentifier: running.processIdentifier
-       ) {
-        let killResult = kill(-running.processGroupIdentifier, SIGKILL)
-        if killResult != 0 {
-            let killErrno = errno
-            os_log(
-                .error,
-                "SIGKILL to external connector process group %{public}d failed with errno %{public}d",
-                running.processGroupIdentifier,
-                killErrno
-            )
+/// Waits until every child has exited, `deadline` passes or the session is stopped. `exited` is called once
+/// for each child that exits while the others are waited for. No child is reaped.
+func waitForExternalConnectorExits(
+    _ processIdentifiers: [pid_t],
+    deadline: MonotonicDeadline?,
+    cancellation: LoLaSessionCancellation?,
+    exited: (pid_t) -> Void = { _ in }
+) {
+    var waiting = processIdentifiers
+    while cancellation?.isCancelled != true {
+        let ended = waiting.filter { externalConnectorHasExited($0, wait: false) != false }
+        waiting.removeAll(where: ended.contains)
+        ended.forEach(exited)
+        let remaining = deadline?.remainingSeconds ?? .greatestFiniteMagnitude
+        guard !waiting.isEmpty, remaining > 0 else {
+            return
         }
+        externalConnectorWaitForAnyProcessExit(
+            processIdentifiers: waiting,
+            timeout: min(remaining, lolaSessionCancellationPollSeconds)
+        )
     }
 }
 
-func cleanupExternalConnectorProcessGroup(_ running: inout RunningExternalConnectorProcess) -> String {
-    _ = externalConnectorWaitForExit(processIdentifier: running.processIdentifier, timeout: 0.2)
-    guard externalConnectorProcessGroupExists(running.processGroupIdentifier) else {
+/// Ends the children that still run, then their groups, and only then reaps them and reads their output.
+/// `terminatedAfterDuration` of a result says that this program ended the child.
+func collectExternalConnectorProcessResults(
+    _ processes: inout [RunningExternalConnectorProcess]
+) -> [ExternalConnectorProcessResult] {
+    let running = processes.filter { $0.isRunning() }.map(\.processIdentifier)
+    terminateExternalConnectorProcessGroups(running)
+    var ended: [(cleanupStatus: String, waitStatus: Int32?)] = []
+    for index in processes.indices {
+        let identifier = processes[index].processIdentifier
+        // Kill the group before reading the pipes: a backgrounded child would otherwise hold them open.
+        _ = externalConnectorHasExited(identifier, wait: true)
+        let cleanupStatus = cleanupExternalConnectorProcessGroup(identifier)
+        ended.append((cleanupStatus, processes[index].waitUntilExitStatus()))
+    }
+    // A descendant that left the group can hold a pipe open for ever.
+    let drainDeadline = DispatchTime.now() + externalConnectorOutputDrainSeconds
+    return processes.indices.map { index in
+        let identifier = processes[index].processIdentifier
+        return ExternalConnectorProcessResult(
+            launched: true,
+            processIdentifier: identifier,
+            exitStatus: externalConnectorExitStatus(from: ended[index].waitStatus),
+            terminatedAfterDuration: running.contains(identifier),
+            standardOutputPrefix: processes[index].stdout.prefix(drainDeadline: drainDeadline),
+            standardErrorPrefix: processes[index].stderr.prefix(drainDeadline: drainDeadline),
+            waitStatusKnown: processes[index].waitStatusKnown,
+            cleanupStatus: ended[index].cleanupStatus,
+            terminationSignal: externalConnectorTerminationSignal(from: ended[index].waitStatus)
+        )
+    }
+}
+
+/// SIGTERM to every group at once, so that several children share one grace period, then SIGKILL.
+private func terminateExternalConnectorProcessGroups(_ leaders: [pid_t]) {
+    for leader in leaders {
+        signalExternalConnectorProcessGroup(leader, SIGTERM, name: "SIGTERM")
+    }
+    waitForExternalConnectorExits(
+        leaders,
+        deadline: MonotonicDeadline(seconds: externalConnectorTerminateGraceSeconds),
+        cancellation: nil
+    )
+    for leader in leaders where externalConnectorHasExited(leader, wait: false) == false {
+        os_log(.error, "External connector process %{public}d did not exit after SIGTERM grace period", leader)
+        signalExternalConnectorProcessGroup(leader, SIGKILL, name: "SIGKILL")
+    }
+}
+
+private func signalExternalConnectorProcessGroup(_ leader: pid_t, _ number: Int32, name: String) {
+    guard let error = ExternalConnectorChildGroups.shared.signal(leader, number) else { return }
+    os_log(
+        .error,
+        "%{public}@ to external connector process group %{public}d failed with errno %{public}d",
+        name,
+        leader,
+        error
+    )
+}
+
+/// Kills what an exited but not yet reaped child left in its group.
+private func cleanupExternalConnectorProcessGroup(_ leader: pid_t) -> String {
+    switch ExternalConnectorChildGroups.shared.signal(leader, SIGKILL) {
+    case nil:
+        return "forced-kill"
+    // macOS answers EPERM for a group whose only member is the exited leader.
+    case EPERM, ESRCH:
         return "completed"
+    case let error?:
+        return "failed: SIGKILL process group \(leader) errno \(error)"
     }
-    let killResult = kill(-running.processGroupIdentifier, SIGKILL)
-    guard killResult == 0 else {
-        return "failed: SIGKILL process group \(running.processGroupIdentifier) errno \(errno)"
-    }
-    return "forced-kill"
 }
 
-private func externalConnectorProcessGroupExists(_ processGroupIdentifier: pid_t) -> Bool {
-    kill(-processGroupIdentifier, 0) == 0 || errno == EPERM
-}
-
-private func externalConnectorProcessGroupMatchesProcess(
-    _ processGroupIdentifier: pid_t,
-    processIdentifier: pid_t
-) -> Bool {
-    getpgid(processIdentifier) == processGroupIdentifier
-}
-
-private func externalConnectorWaitForExit(processIdentifier: pid_t, timeout: TimeInterval) -> Bool {
-    if kill(processIdentifier, 0) != 0, errno == ESRCH {
-        return true
-    }
+private func externalConnectorWaitForAnyProcessExit(
+    processIdentifiers: [pid_t],
+    timeout: TimeInterval
+) {
     let queue = kqueue()
     guard queue >= 0 else {
-        return false
+        Thread.sleep(forTimeInterval: timeout)
+        return
     }
     defer { close(queue) }
 
-    var event = kevent(
-        ident: UInt(processIdentifier),
-        filter: Int16(EVFILT_PROC),
-        flags: UInt16(EV_ADD | EV_ENABLE | EV_ONESHOT),
-        fflags: UInt32(NOTE_EXIT),
-        data: 0,
-        udata: nil
-    )
-    guard kevent(queue, &event, 1, nil, 0, nil) == 0 else {
-        return kill(processIdentifier, 0) != 0 && errno == ESRCH
+    var events = processIdentifiers.map { processIdentifier in
+        kevent(
+            ident: UInt(processIdentifier),
+            filter: Int16(EVFILT_PROC),
+            flags: UInt16(EV_ADD | EV_ENABLE | EV_ONESHOT),
+            fflags: UInt32(NOTE_EXIT),
+            data: 0,
+            udata: nil
+        )
     }
-
-    let deadline = MonotonicDeadline(seconds: max(0, timeout))
-    var wait = externalConnectorTimeSpec(seconds: deadline.remainingSeconds)
-    var received = kevent(queue, nil, 0, &event, 1, &wait)
-    while received == -1, errno == EINTR {
-        var wait = externalConnectorTimeSpec(seconds: deadline.remainingSeconds)
-        received = kevent(queue, nil, 0, &event, 1, &wait)
+    // A child that exited meanwhile cannot be registered; the caller sees that at once.
+    guard kevent(queue, &events, Int32(events.count), nil, 0, nil) == 0 else {
+        return
     }
-    return received > 0 || (kill(processIdentifier, 0) != 0 && errno == ESRCH)
+    var event = kevent()
+    var wait = externalConnectorTimeSpec(seconds: timeout)
+    // An interrupted wait ends early; the caller comes back with what is left of its time.
+    _ = kevent(queue, nil, 0, &event, 1, &wait)
 }
 
 private func externalConnectorTimeSpec(seconds: TimeInterval) -> timespec {

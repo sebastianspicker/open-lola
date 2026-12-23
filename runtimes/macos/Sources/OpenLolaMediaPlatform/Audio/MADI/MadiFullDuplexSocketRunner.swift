@@ -5,9 +5,6 @@ import Foundation
 
 /// Executes a bounded madi full duplex socket run and returns accountable MADI full-duplex transport evidence.
 public enum MadiFullDuplexSocketRunner {
-    fileprivate static let readinessPollIntervalNanoseconds: UInt64 = 5_000_000
-    private static let readinessPrefix = Data("open-lola-madi-ready-v1\n".utf8)
-
     public static func run(
         configuration: MadiFullDuplexSessionConfiguration,
         receiverDriftFramesPerPacket: Int = 0
@@ -21,22 +18,29 @@ public enum MadiFullDuplexSocketRunner {
 
         let modes = try MadiFullDuplexSocketModes(configuration: configuration)
 
-        try waitForPeerReadiness(
+        let readiness = try MadiFullDuplexReadiness(configuration: configuration)
+        try readiness.waitForPeer(
             socket: socket,
-            configuration: configuration,
-            receiveBuffer: &receiveBuffer
+            timeoutSeconds: configuration.peerBindTimeoutSeconds,
+            peerID: configuration.remotePeerID,
+            isPeerAudio: { data in
+                (try? UdpPcmV2Packet.decode(data)).map(session.acceptsRemoteFormat) ?? false
+            },
+            buffer: &receiveBuffer
         )
         try runPacketLoop(
             socket: socket,
             session: &session,
             configuration: configuration,
             localMode: modes.local,
+            readiness: readiness,
             receiveBuffer: &receiveBuffer
         )
         try drainRemotePackets(
             socket: socket,
             session: &session,
             configuration: configuration,
+            readiness: readiness,
             expectedCompletedBlocks: configuration.packetCount
         )
 
@@ -118,77 +122,12 @@ configuration: MadiFullDuplexSessionConfiguration
         )
     }
 
-    private static func waitForPeerReadiness(
-        socket: Int32,
-        configuration: MadiFullDuplexSessionConfiguration,
-        receiveBuffer: inout [UInt8]
-    ) throws {
-        let exchange = try MadiFullDuplexReadinessExchange(configuration: configuration)
-        while DispatchTime.now().uptimeNanoseconds < exchange.deadlineNanoseconds {
-            try announceReadiness(socket: socket, configuration: configuration, exchange: exchange)
-            try waitForReadableSocket(socket, deadlineNanoseconds: exchange.nextPollDeadline())
-            if try receivedExpectedReadiness(
-                socket: socket,
-                exchange: exchange,
-                receiveBuffer: &receiveBuffer
-            ) {
-                return
-            }
-        }
-        throw MadiFullDuplexError.peerReadinessTimeout(
-            peerID: configuration.remotePeerID,
-            timeoutSeconds: configuration.peerBindTimeoutSeconds
-        )
-    }
-
-    private static func announceReadiness(
-        socket: Int32,
-        configuration: MadiFullDuplexSessionConfiguration,
-        exchange: MadiFullDuplexReadinessExchange
-    ) throws {
-        _ = try trySendDatagram(
-            exchange.localReady,
-            socket: socket,
-            host: configuration.remoteEndpoint.host,
-            port: configuration.remoteEndpoint.port.bigEndian,
-            nonBlocking: true
-        )
-    }
-
-    private static func receivedExpectedReadiness(
-        socket: Int32,
-        exchange: MadiFullDuplexReadinessExchange,
-        receiveBuffer: inout [UInt8]
-    ) throws -> Bool {
-        var drained = 0
-        while drained < 64,
-              DispatchTime.now().uptimeNanoseconds < exchange.deadlineNanoseconds,
-              let data = try receiveDatagramIfAvailable(
-            socket: socket,
-            byteCount: exchange.receiveByteCount,
-            buffer: &receiveBuffer
-        ) {
-            drained += 1
-            if data == exchange.expectedPeerReady {
-                return true
-            }
-        }
-        return false
-    }
-
-    fileprivate static func readinessDatagram(sessionID: String, peerID: String) -> Data {
-        Data("open-lola-madi-ready-v1\nsession:\(sessionID)\npeer:\(peerID)".utf8)
-    }
-
-    private static func isReadinessDatagram(_ data: Data) -> Bool {
-        data.starts(with: readinessPrefix)
-    }
-
     private static func runPacketLoop(
         socket: Int32,
         session: inout MadiFullDuplexSession,
         configuration: MadiFullDuplexSessionConfiguration,
         localMode: AudioTransportMode,
+        readiness: MadiFullDuplexReadiness,
         receiveBuffer: inout [UInt8]
     ) throws {
         let intervalNanoseconds = packetIntervalNanoseconds(
@@ -202,9 +141,11 @@ configuration: MadiFullDuplexSessionConfiguration
         let context = MadiFullDuplexPacketLoopContext(
             socket: socket,
             configuration: configuration,
-            localMode: localMode
+            localMode: localMode,
+            readiness: readiness
         )
         var slotStartNanoseconds = DispatchTime.now().uptimeNanoseconds
+        var skippedSlots = 0
 
         for index in 0..<configuration.packetCount {
             let timing = madiRealtimeSlotTiming(
@@ -215,8 +156,18 @@ configuration: MadiFullDuplexSessionConfiguration
             slotStartNanoseconds = timing.nextSlotStartNanoseconds
             guard timing.shouldTransmit else {
                 session.recordSocketDeadlineDrop()
+                skippedSlots += 1
                 continue
             }
+            try playSkippedSlots(
+                skippedSlots,
+                socket: socket,
+                session: &session,
+                deadlineNanoseconds: timing.nextSlotStartNanoseconds,
+                readiness: readiness,
+                receiveBuffer: &receiveBuffer
+            )
+            skippedSlots = 0
             try runPacketLoopIteration(
                 index: index,
                 timing: timing,
@@ -224,6 +175,45 @@ configuration: MadiFullDuplexSessionConfiguration
                 session: &session,
                 receiveBuffer: &receiveBuffer
             )
+        }
+        // Slots skipped at the very end count as well; what arrives now is still played below.
+        try playSkippedSlots(
+            skippedSlots,
+            socket: socket,
+            session: &session,
+            deadlineNanoseconds: DispatchTime.now().uptimeNanoseconds + intervalNanoseconds,
+            readiness: readiness,
+            receiveBuffer: &receiveBuffer
+        )
+    }
+
+    /// Playout time went on while this host skipped slots: what arrived meanwhile is played, and every other
+    /// skipped slot is an underrun. Without this, playout would stay behind, and a peer that skipped the same
+    /// slots would from then on be too far ahead for the receive buffer.
+    static func playSkippedSlots(
+        _ skippedSlots: Int,
+        socket: Int32,
+        session: inout MadiFullDuplexSession,
+        deadlineNanoseconds: UInt64,
+        readiness: MadiFullDuplexReadiness,
+        receiveBuffer: inout [UInt8]
+    ) throws {
+        guard skippedSlots > 0 else { return }
+        var rendered = 0
+        var drained = drainBatchLimit
+        while drained == drainBatchLimit {
+            let batch = try drainAvailable(
+                socket: socket,
+                session: &session,
+                deadlineNanoseconds: deadlineNanoseconds,
+                readiness: readiness,
+                receiveBuffer: &receiveBuffer
+            )
+            drained = batch.drained
+            rendered += batch.rendered
+        }
+        for _ in 0..<max(0, skippedSlots - rendered) {
+            _ = try session.renderRemoteAudioCallback()
         }
     }
 
@@ -262,7 +252,7 @@ configuration: MadiFullDuplexSessionConfiguration
             socket: context.socket,
             session: &session,
             deadlineNanoseconds: timing.nextSlotStartNanoseconds,
-            byteCount: context.configuration.maxTransmissionUnitBytes,
+            readiness: context.readiness,
             receiveBuffer: &receiveBuffer
         )
         if !renderAttempted {
@@ -271,24 +261,35 @@ configuration: MadiFullDuplexSessionConfiguration
         sleepUntilUptimeNanoseconds(timing.nextSlotStartNanoseconds)
     }
 
+    private static let tailQuietNanoseconds: UInt64 = 250_000_000
+
+    /// Plays what is still on its way after the last block was sent. The peer's stream ends here, so a turn
+    /// without anything to play is no underrun, and a lost block must not keep the wait going.
     private static func drainRemotePackets(
         socket: Int32,
         session: inout MadiFullDuplexSession,
         configuration: MadiFullDuplexSessionConfiguration,
+        readiness: MadiFullDuplexReadiness,
         expectedCompletedBlocks: Int
     ) throws {
-        var receiveBuffer = [UInt8](repeating: 0, count: configuration.maxTransmissionUnitBytes)
+        var receiveBuffer = [UInt8](repeating: 0, count: readiness.receiveByteCount)
         let deadline = DispatchTime.now().uptimeNanoseconds + 1_000_000_000
-        while DispatchTime.now().uptimeNanoseconds < deadline
+        var quietDeadline = DispatchTime.now().uptimeNanoseconds + tailQuietNanoseconds
+        var receivedFragments = session.metrics.receivedFragments
+        while DispatchTime.now().uptimeNanoseconds < min(deadline, quietDeadline)
             && session.metrics.renderedReceiveBlocks < expectedCompletedBlocks {
             let renderAttempted = try drainUntil(
                 socket: socket,
                 session: &session,
                 deadlineNanoseconds: DispatchTime.now().uptimeNanoseconds + 1_000_000,
-                byteCount: configuration.maxTransmissionUnitBytes,
+                readiness: readiness,
                 receiveBuffer: &receiveBuffer
             )
-            if !renderAttempted {
+            if session.metrics.receivedFragments != receivedFragments {
+                receivedFragments = session.metrics.receivedFragments
+                quietDeadline = DispatchTime.now().uptimeNanoseconds + tailQuietNanoseconds
+            }
+            if !renderAttempted, session.hasBufferedRemoteBlocks {
                 _ = try session.renderRemoteAudioCallback()
             }
         }
@@ -298,61 +299,73 @@ configuration: MadiFullDuplexSessionConfiguration
         socket: Int32,
         session: inout MadiFullDuplexSession,
         deadlineNanoseconds: UInt64,
-        byteCount: Int,
+        readiness: MadiFullDuplexReadiness,
         receiveBuffer: inout [UInt8]
     ) throws -> Bool {
         var renderAttempted = false
         while DispatchTime.now().uptimeNanoseconds < deadlineNanoseconds {
-            try waitForReadableSocket(socket, deadlineNanoseconds: deadlineNanoseconds)
-            var drained = 0
-            while drained < 64,
-                  DispatchTime.now().uptimeNanoseconds < deadlineNanoseconds,
-                  let data = try receiveDatagramIfAvailable(
+            try waitForReadableMadiSocket(socket, deadlineNanoseconds: deadlineNanoseconds)
+            let batch = try drainAvailable(
                 socket: socket,
-                byteCount: byteCount,
-                buffer: &receiveBuffer
-            ) {
-                drained += 1
-                if isReadinessDatagram(data) {
-                    continue
-                }
-                let packet: UdpPcmV2Packet
-                do {
-                    packet = try UdpPcmV2Packet.decode(data)
-                } catch {
-                    session.recordMalformedDatagram()
-                    continue
-                }
-                let results: [MadiReceivePacketResult]
-                do {
-                    results = try session.receiveRemotePackets(
-                        [packet],
-                        receivedAtHostTimeNanoseconds: DispatchTime.now().uptimeNanoseconds
-                    )
-                } catch let error as MadiReceiveError where error.isRemoteInputError {
-                    session.recordMalformedDatagram()
-                    continue
-                }
-                if results.contains(.queued) {
-                    _ = try session.renderRemoteAudioCallback()
-                    renderAttempted = true
-                }
-            }
+                session: &session,
+                deadlineNanoseconds: deadlineNanoseconds,
+                readiness: readiness,
+                receiveBuffer: &receiveBuffer
+            )
+            renderAttempted = renderAttempted || batch.rendered > 0
         }
         return renderAttempted
     }
 
-    private static func waitForReadableSocket(_ socket: Int32, deadlineNanoseconds: UInt64) throws {
-        let now = DispatchTime.now().uptimeNanoseconds
-        guard now < deadlineNanoseconds else {
-            return
+    private static let drainBatchLimit = 64
+
+    /// Takes what the socket already holds, at most one batch, and plays every block that it completes.
+    private static func drainAvailable(
+        socket: Int32,
+        session: inout MadiFullDuplexSession,
+        deadlineNanoseconds: UInt64,
+        readiness: MadiFullDuplexReadiness,
+        receiveBuffer: inout [UInt8]
+    ) throws -> (drained: Int, rendered: Int) {
+        var drained = 0
+        var rendered = 0
+        while drained < drainBatchLimit,
+              DispatchTime.now().uptimeNanoseconds < deadlineNanoseconds,
+              let datagram = try receiveDatagramWithSourceIfAvailable(
+            socket: socket,
+            byteCount: readiness.receiveByteCount,
+            buffer: &receiveBuffer
+        ) {
+            drained += 1
+            let data = datagram.data
+            if MadiFullDuplexReadiness.isReadinessDatagram(data) {
+                // The peer is still waiting if it announces: answer, also while audio already arrives.
+                try readiness.answer(datagram)
+                continue
+            }
+            let packet: UdpPcmV2Packet
+            do {
+                packet = try UdpPcmV2Packet.decode(data)
+            } catch {
+                session.recordMalformedDatagram()
+                continue
+            }
+            let results: [MadiReceivePacketResult]
+            do {
+                results = try session.receiveRemotePackets(
+                    [packet],
+                    receivedAtHostTimeNanoseconds: DispatchTime.now().uptimeNanoseconds
+                )
+            } catch let error as MadiReceiveError where error.isRemoteInputError {
+                session.recordMalformedDatagram()
+                continue
+            }
+            if results.contains(.queued) {
+                _ = try session.renderRemoteAudioCallback()
+                rendered += 1
+            }
         }
-        let waitNanoseconds = deadlineNanoseconds - now
-        let timeoutMicroseconds = max(1, (waitNanoseconds + 999) / 1_000)
-        _ = try waitForReadableSockets(
-            sockets: [socket],
-            timeoutMicroseconds: timeoutMicroseconds
-        )
+        return (drained, rendered)
     }
 
 }
@@ -361,6 +374,7 @@ private struct MadiFullDuplexPacketLoopContext {
     var socket: Int32
     var configuration: MadiFullDuplexSessionConfiguration
     var localMode: AudioTransportMode
+    var readiness: MadiFullDuplexReadiness
 }
 
 struct MadiRealtimeSlotTiming: Equatable, Sendable {
@@ -437,44 +451,6 @@ private struct MadiFullDuplexSocketModes {
             maxFragmentsPerDeadline: configuration.maxFragmentsPerDeadline,
             metadataRevision: configuration.metadataRevision,
             rxBufferProfile: configuration.rxBufferProfile
-        )
-    }
-}
-
-private struct MadiFullDuplexReadinessExchange {
-    var localReady: Data
-    var expectedPeerReady: Data
-    var receiveByteCount: Int
-    var deadlineNanoseconds: UInt64
-
-    init(configuration: MadiFullDuplexSessionConfiguration) throws {
-        guard configuration.peerBindTimeoutSeconds > 0 else {
-            throw MadiFullDuplexError.peerReadinessTimeout(
-                peerID: configuration.remotePeerID,
-                timeoutSeconds: configuration.peerBindTimeoutSeconds
-            )
-        }
-        localReady = MadiFullDuplexSocketRunner.readinessDatagram(
-            sessionID: configuration.sessionID,
-            peerID: configuration.localPeerID
-        )
-        expectedPeerReady = MadiFullDuplexSocketRunner.readinessDatagram(
-            sessionID: configuration.sessionID,
-            peerID: configuration.remotePeerID
-        )
-        receiveByteCount = max(
-            configuration.maxTransmissionUnitBytes,
-            localReady.count,
-            expectedPeerReady.count
-        )
-        deadlineNanoseconds = DispatchTime.now().uptimeNanoseconds
-            + UInt64((configuration.peerBindTimeoutSeconds * 1_000_000_000).rounded(.up))
-    }
-
-    func nextPollDeadline() -> UInt64 {
-        min(
-            deadlineNanoseconds,
-            DispatchTime.now().uptimeNanoseconds + MadiFullDuplexSocketRunner.readinessPollIntervalNanoseconds
         )
     }
 }

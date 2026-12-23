@@ -9,6 +9,21 @@ import OpenLolaCore
 import SwiftUI
 import os
 
+/// The system permission a capture needs; tests replace it so that nothing prompts.
+struct AppCapturePermission {
+    var status: @MainActor () -> AVAuthorizationStatus
+    var request: @MainActor (@escaping @Sendable (Bool) -> Void) -> Void
+
+    static let camera = AppCapturePermission(
+        status: { AVCaptureDevice.authorizationStatus(for: .video) },
+        request: { AVCaptureDevice.requestAccess(for: .video, completionHandler: $0) }
+    )
+    static let microphone = AppCapturePermission(
+        status: { AVCaptureDevice.authorizationStatus(for: .audio) },
+        request: { AVCaptureDevice.requestAccess(for: .audio, completionHandler: $0) }
+    )
+}
+
 @MainActor
 @Observable
 final class AppVideoPreviewController {
@@ -19,11 +34,30 @@ final class AppVideoPreviewController {
         didSet { onStatusChange?() }
     }
 
-    @ObservationIgnored private let queue = DispatchQueue(label: "de.hfmt.open-lola.app.video-preview")
+    @ObservationIgnored private let queue: DispatchQueue
+    @ObservationIgnored private let permission: AppCapturePermission
+    @ObservationIgnored private let startCapture: @Sendable (String) throws -> AppStartedVideoPreview
+    @ObservationIgnored private let faultMonitor: AppVideoFaultMonitor
+    /// Observers of the current session; a stop removes them.
+    @ObservationIgnored private var observation: AppCaptureObservation?
+    /// The generation the capture queue may still start; a stop moves it on before the queue gets there.
+    @ObservationIgnored private let wantedGeneration = OSAllocatedUnfairLock(initialState: 0)
     @ObservationIgnored private var session: AVCaptureSession?
     @ObservationIgnored weak var previewLayer: AVCaptureVideoPreviewLayer?
     @ObservationIgnored private var previewGeneration = 0
     @ObservationIgnored var onStatusChange: (() -> Void)?
+
+    init(
+        permission: AppCapturePermission = .camera,
+        queue: DispatchQueue = DispatchQueue(label: "de.hfmt.open-lola.app.video-preview"),
+        startCapture: @escaping @Sendable (String) throws -> AppStartedVideoPreview = makeStartedVideoPreview,
+        faultMonitor: AppVideoFaultMonitor = .notifications()
+    ) {
+        self.faultMonitor = faultMonitor
+        self.permission = permission
+        self.queue = queue
+        self.startCapture = startCapture
+    }
 
     func attach(_ layer: AVCaptureVideoPreviewLayer) {
         previewLayer = layer
@@ -44,15 +78,17 @@ final class AppVideoPreviewController {
             return
         }
 
-        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        switch permission.status() {
         case .authorized:
             startAuthorized(deviceID: deviceID)
         case .notDetermined:
             phase = .starting
             status = "Camera permission requested."
-            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+            let requested = previewGeneration
+            permission.request { [weak self] granted in
                 Task { @MainActor [weak self] in
-                    guard let self else {
+                    // An answer that arrives after a stop or a newer start changes nothing.
+                    guard let self, self.previewGeneration == requested else {
                         return
                     }
                     if granted {
@@ -72,11 +108,19 @@ final class AppVideoPreviewController {
 
     func stop() {
         previewGeneration += 1
+        let stopped = previewGeneration
+        wantedGeneration.withLock { $0 = stopped }
+        observation?.cancel()
+        observation = nil
+        releaseSession()
+        phase = .idle
+        status = "Video preview idle."
+    }
+
+    private func releaseSession() {
         let currentSession = session
         session = nil
         previewLayer?.session = nil
-        phase = .idle
-        status = "Video preview idle."
         queue.async {
             currentSession?.stopRunning()
         }
@@ -87,11 +131,15 @@ final class AppVideoPreviewController {
         let generation = previewGeneration
         phase = .starting
         status = "Video preview starting."
-        queue.async { [weak self] in
+        wantedGeneration.withLock { $0 = generation }
+        queue.async { [weak self, startCapture, wantedGeneration] in
+            guard wantedGeneration.withLock({ $0 }) == generation else {
+                return
+            }
             do {
-                let preview = try makeStartedVideoPreview(deviceID: deviceID)
+                let preview = try startCapture(deviceID)
                 Task { @MainActor [weak self] in
-                    self?.finishStartedPreview(preview, generation: generation)
+                    self?.finishStartedPreview(preview, deviceID: deviceID, generation: generation)
                 }
             } catch {
                 Task { @MainActor [weak self] in
@@ -101,7 +149,7 @@ final class AppVideoPreviewController {
         }
     }
 
-    private func finishStartedPreview(_ preview: AppStartedVideoPreview, generation: Int) {
+    private func finishStartedPreview(_ preview: AppStartedVideoPreview, deviceID: String, generation: Int) {
         guard previewGeneration == generation else {
             queue.async {
                 preview.session.stopRunning()
@@ -112,6 +160,42 @@ final class AppVideoPreviewController {
         previewLayer?.session = preview.session
         phase = .active
         status = "Live video preview: \(preview.deviceName)"
+        observation = faultMonitor.observe(preview.session, deviceID) { [weak self] fault in
+            Task { @MainActor [weak self] in
+                self?.handle(fault, generation: generation)
+            }
+        }
+    }
+
+    /// Only a fault of the session that is running now counts; nothing starts again by itself.
+    private func handle(_ fault: AppCaptureFault, generation: Int) {
+        guard previewGeneration == generation else {
+            return
+        }
+        let reason: String
+        switch fault {
+        case .runtimeError(let message):
+            reason = "capture error: \(message)"
+        case .interrupted:
+            reason = "the capture was interrupted."
+        case .interruptionEnded:
+            guard phase == .failed else {
+                return
+            }
+            reason = "the capture was interrupted. The interruption has ended."
+        case .disconnected:
+            reason = "the camera was disconnected."
+        case .streamChanged:
+            return
+        }
+        releaseSession()
+        // After an interruption the observers stay, so that its end can still be reported.
+        if fault != .interrupted, fault != .interruptionEnded {
+            observation?.cancel()
+            observation = nil
+        }
+        phase = .failed
+        status = "Video preview stopped: \(reason) Turn Video Preview off and on to restart it."
     }
 
     private func failPreviewStart(_ error: Error, generation: Int) {
@@ -137,7 +221,7 @@ final class AppVideoPreviewController {
     }
 }
 
-private struct AppStartedVideoPreview {
+struct AppStartedVideoPreview: @unchecked Sendable {
     let deviceName: String
     let session: AVCaptureSession
 }
@@ -148,7 +232,7 @@ private enum AppVideoPreviewStartError: Error {
     case sessionDidNotStart
 }
 
-private func makeStartedVideoPreview(deviceID: String) throws -> AppStartedVideoPreview {
+private func makeStartedVideoPreview(_ deviceID: String) throws -> AppStartedVideoPreview {
     guard let device = AVCaptureDevice(uniqueID: deviceID) else {
         throw AppVideoPreviewStartError.missingDevice
     }
@@ -211,14 +295,28 @@ final class AppAudioLevelMeter {
     var phase: AppPreviewReceiverState.Phase = .idle {
         didSet { onStatusChange?() }
     }
-    var levels = Array(repeating: 0.0, count: 8)
+    var levels: [Double] = []
+    var channelCount = 0
 
-    @ObservationIgnored private let tap = AppCoreAudioInputMeterTap()
+    @ObservationIgnored private let permission: AppCapturePermission
+    @ObservationIgnored private let tap: any AppInputMeterTapping
+    @ObservationIgnored private var generation = 0
     @ObservationIgnored private var timer: Timer?
-    @ObservationIgnored private var timerTarget: AppAudioLevelMeterTimerTarget?
+    @ObservationIgnored private let deviceMonitor: AppInputDeviceMonitor
+    @ObservationIgnored private var observation: AppCaptureObservation?
     @ObservationIgnored var onStatusChange: (() -> Void)?
 
-    func start(inputUID: String?, enabled: Bool, gain: Double) {
+    init(
+        permission: AppCapturePermission = .microphone,
+        tap: any AppInputMeterTapping = AppCoreAudioInputMeterTap(),
+        deviceMonitor: AppInputDeviceMonitor = .coreAudio()
+    ) {
+        self.permission = permission
+        self.tap = tap
+        self.deviceMonitor = deviceMonitor
+    }
+
+    func start(inputUID: String?, enabled: Bool) {
         stop()
         guard enabled else {
             phase = .disabled
@@ -231,19 +329,20 @@ final class AppAudioLevelMeter {
             return
         }
 
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        switch permission.status() {
         case .authorized:
-            startAuthorized(inputUID: inputUID, gain: gain)
+            startAuthorized(inputUID: inputUID)
         case .notDetermined:
             phase = .starting
             status = "Microphone permission requested."
-            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+            let requested = generation
+            permission.request { [weak self] granted in
                 Task { @MainActor [weak self] in
-                    guard let self else {
+                    guard let self, self.generation == requested else {
                         return
                     }
                     if granted {
-                        self.startAuthorized(inputUID: inputUID, gain: gain)
+                        self.startAuthorized(inputUID: inputUID)
                     } else {
                         self.setDeniedStatus()
                     }
@@ -258,38 +357,58 @@ final class AppAudioLevelMeter {
     }
 
     func stop() {
-        timer?.invalidate()
-        timer = nil
-        timerTarget = nil
-        tap.stop()
-        levels = Array(repeating: 0.0, count: levels.count)
+        generation += 1
+        release()
         phase = .idle
         status = "Audio meter idle."
     }
 
-    func setGain(_ gain: Double) {
-        timerTarget?.gain = gain
-        updateLevels(gain: gain)
+    private func release() {
+        timer?.invalidate()
+        timer = nil
+        observation?.cancel()
+        observation = nil
+        tap.stop()
+        levels = []
+        channelCount = 0
     }
 
-    private func startAuthorized(inputUID: String, gain: Double) {
+    private func startAuthorized(inputUID: String) {
         do {
             try tap.start(inputUID: inputUID)
             phase = .active
             status = "Live input meter: \(inputUID)"
-            let target = AppAudioLevelMeterTimerTarget(meter: self, gain: gain)
-            timerTarget = target
             timer = Timer.scheduledTimer(
                 timeInterval: 0.08,
-                target: target,
+                target: AppAudioLevelMeterTimerTarget(meter: self),
                 selector: #selector(AppAudioLevelMeterTimerTarget.updateLevels(_:)),
                 userInfo: nil,
                 repeats: true
             )
+            let started = generation
+            observation = try deviceMonitor.observe(inputUID) { [weak self] fault in
+                Task { @MainActor [weak self] in
+                    self?.handle(fault, generation: started)
+                }
+            }
         } catch {
+            release()
             phase = .failed
             status = "Audio meter unavailable: \(error)"
         }
+    }
+
+    /// Only a fault of the capture that is running now counts; nothing starts again by itself.
+    private func handle(_ fault: AppCaptureFault, generation faulted: Int) {
+        guard generation == faulted, phase == .active else {
+            return
+        }
+        release()
+        phase = .failed
+        let reason = fault == .streamChanged
+            ? "the input device changed its streams."
+            : "the input device is no longer there."
+        status = "Audio meter stopped: \(reason) Turn Audio Preview off and on to restart it."
     }
 
     private func setDeniedStatus() {
@@ -297,8 +416,17 @@ final class AppAudioLevelMeter {
         status = AppPreviewSetupRecoveryCopy.microphoneDenied
     }
 
-    fileprivate func updateLevels(gain: Double) {
-        levels = tap.snapshot(gain: gain)
+    func updateLevels() {
+        guard phase == .active else {
+            return
+        }
+        let snapshot = tap.snapshot()
+        if levels != snapshot.levels {
+            levels = snapshot.levels
+        }
+        if channelCount != snapshot.channelCount {
+            channelCount = snapshot.channelCount
+        }
     }
 }
 
@@ -324,11 +452,9 @@ enum AppPreviewSetupRecoveryCopy {
 @MainActor
 private final class AppAudioLevelMeterTimerTarget: NSObject {
     weak var meter: AppAudioLevelMeter?
-    var gain: Double
 
-    init(meter: AppAudioLevelMeter, gain: Double) {
+    init(meter: AppAudioLevelMeter) {
         self.meter = meter
-        self.gain = gain
     }
 
     @objc func updateLevels(_ timer: Timer) {
@@ -336,6 +462,6 @@ private final class AppAudioLevelMeterTimerTarget: NSObject {
             timer.invalidate()
             return
         }
-        meter.updateLevels(gain: gain)
+        meter.updateLevels()
     }
 }

@@ -12,9 +12,14 @@ enum AppRunFailureMessage {
     }
 
     /// Names the exit status, the last few stderr lines (when any) and the full stderr log path.
-    static func make(exitCode: Int32, stderrTail: String, stderrPath: String) -> String {
+    static func make(
+        subject: String = "Run failed",
+        exitCode: Int32,
+        stderrTail: String,
+        stderrPath: String
+    ) -> String {
         let lines = lastLines(of: stderrTail)
-        var message = "Run failed (exit status \(exitCode))."
+        var message = "\(subject) (exit status \(exitCode))."
         if lines.isEmpty {
             message += " Nothing was written to stderr."
         } else {

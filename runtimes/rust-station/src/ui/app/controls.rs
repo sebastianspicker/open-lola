@@ -1,7 +1,9 @@
 //! Interactive controls and their controller event handlers.
 
 use super::StationApp;
-use crate::ui::controller::ControllerCommand;
+use crate::ui::controller::{
+    ChatDelivery, ControllerCommand, StationUIController, DEFAULT_RECORD_DIR,
+};
 use eframe::egui;
 
 impl StationApp {
@@ -25,21 +27,20 @@ impl StationApp {
         ui.heading("Connection");
         self.ip_fields(ui, connected);
         self.peer_mode_selector(ui);
-        self.apply_ips_button(ui, connected);
-        ui.checkbox(&mut self.continuous, "continuous stream after connect");
         ui.horizontal_wrapped(|ui| {
             self.check_button(ui, connected);
         });
     }
 
     fn ip_fields(&mut self, ui: &mut egui::Ui, connected: bool) {
+        let state = self.controller.state_mut();
         ui.horizontal(|ui| {
             ui.label("Remote IP");
-            ui.add_enabled(!connected, egui::TextEdit::singleline(&mut self.remote_ip));
+            ui.add_enabled(!connected, egui::TextEdit::singleline(&mut state.remote_ip));
         });
         ui.horizontal(|ui| {
             ui.label("Local IP");
-            ui.add_enabled(!connected, egui::TextEdit::singleline(&mut self.local_ip));
+            ui.add_enabled(!connected, egui::TextEdit::singleline(&mut state.local_ip));
         });
     }
 
@@ -62,29 +63,16 @@ impl StationApp {
         }
     }
 
-    fn apply_ips_button(&mut self, ui: &mut egui::Ui, connected: bool) {
-        if ui
-            .add_enabled(!connected, egui::Button::new("Apply IPs"))
-            .clicked()
-        {
-            self.controller.set_remote_ip(&self.remote_ip);
-            self.controller.state_mut().local_ip = self.local_ip.clone();
-            self.push_log(format!("remote={} local={}", self.remote_ip, self.local_ip));
-        }
-    }
-
     fn check_button(&mut self, ui: &mut egui::Ui, connected: bool) {
         if ui
             .add_enabled(!connected, egui::Button::new("Check control"))
             .clicked()
         {
-            self.controller.set_remote_ip(&self.remote_ip);
             let result = self
                 .controller
                 .execute_command(ControllerCommand::CheckControl {
                     timeout: self.timeout as f64,
                 });
-            self.last_status = self.controller.get_state().status.clone();
             self.push_log(result.message);
         }
     }
@@ -92,13 +80,19 @@ impl StationApp {
     fn sessions_panel(&mut self, ui: &mut egui::Ui) {
         ui.separator();
         ui.heading("Sessions");
+        let unlocked = !self.controller.settings_are_locked();
         ui.horizontal(|ui| {
-            for tab_id in 1i32..=3 {
-                if ui.button(format!("Tab {tab_id}")).clicked() {
-                    let _ = self.controller.select_tab(tab_id);
-                    let _ = self.controller.enable_tab(tab_id, true);
-                    self.remote_ip = self.controller.get_state().remote_ip.clone();
-                    self.push_log(format!("selected tab {tab_id}"));
+            for tab_id in 1i32..=2 {
+                let button = egui::Button::new(format!("Tab {tab_id}"));
+                if ui.add_enabled(unlocked, button).clicked() {
+                    let selected = self
+                        .controller
+                        .select_tab(tab_id)
+                        .and_then(|_| self.controller.enable_tab(tab_id, true));
+                    match selected {
+                        Ok(()) => self.push_log(format!("selected tab {tab_id}")),
+                        Err(error) => self.push_log(format!("tab {tab_id} rejected: {error}")),
+                    }
                 }
             }
         });
@@ -127,18 +121,17 @@ impl StationApp {
         media: &str,
         label: &str,
     ) {
-        let value = match (direction, media) {
-            ("tx", "video") => &mut self.tx_video,
-            ("tx", "audio") => &mut self.tx_audio,
-            ("rx", "video") => &mut self.rx_video,
-            ("rx", "audio") => &mut self.rx_audio,
-            _ => unreachable!("fixed stream toggle mapping"),
-        };
+        let toggles = &self.controller.get_state().stream_toggles;
+        let mut value = *toggles
+            .get(&format!("{direction}_{media}"))
+            .unwrap_or(&true);
         if ui
-            .add_enabled(!connected, egui::Checkbox::new(value, label))
+            .add_enabled(!connected, egui::Checkbox::new(&mut value, label))
             .changed()
         {
-            let _ = self.controller.set_stream_toggle(direction, media, *value);
+            if let Err(error) = self.controller.set_stream_toggle(direction, media, value) {
+                self.push_log(format!("stream toggle rejected: {error}"));
+            }
         }
     }
 
@@ -147,9 +140,10 @@ impl StationApp {
         ui.heading("Record / Chat");
         ui.horizontal(|ui| {
             ui.label("path");
+            let path = &mut self.controller.state_mut().record_path;
             ui.add_enabled(
                 !connected,
-                egui::TextEdit::singleline(&mut self.record_path),
+                egui::TextEdit::singleline(path).hint_text(DEFAULT_RECORD_DIR),
             );
         });
         self.record_toggle(ui, connected);
@@ -161,19 +155,16 @@ impl StationApp {
     }
 
     fn record_toggle(&mut self, ui: &mut egui::Ui, connected: bool) {
+        let enabled = &mut self.controller.state_mut().record_enabled;
         if ui
-            .add_enabled(
-                !connected,
-                egui::Checkbox::new(&mut self.record_enabled, "Record"),
-            )
+            .add_enabled(!connected, egui::Checkbox::new(enabled, "Record"))
             .changed()
         {
-            self.controller
-                .set_record_enabled(self.record_enabled, Some(&self.record_path));
-            self.push_log(format!(
-                "record={} path={}",
-                self.record_enabled, self.record_path
-            ));
+            let record = self.controller.get_state().record_enabled;
+            self.push_log(format!("record={record}"));
+        }
+        if let Some(folder) = self.controller.recording_folder() {
+            ui.label(format!("recording into {}", folder.display()));
         }
     }
 
@@ -181,15 +172,18 @@ impl StationApp {
         ui.horizontal(|ui| {
             ui.text_edit_singleline(&mut self.chat_input);
             if ui.button("Send chat").clicked() {
-                let result = self.controller.send_chat(&self.chat_input);
-                self.push_log(format!(
-                    "chat ok={}",
-                    result
-                        .get("ok")
-                        .and_then(|value| value.as_bool())
-                        .unwrap_or(false)
-                ));
-                self.chat_input.clear();
+                match self.controller.send_chat(&self.chat_input) {
+                    Ok(delivery) => {
+                        self.push_log(match delivery {
+                            ChatDelivery::Sent => "chat sent",
+                            ChatDelivery::Kept => {
+                                "chat kept for the next start (only the latest is kept)"
+                            }
+                        });
+                        self.chat_input.clear();
+                    }
+                    Err(error) => self.push_log(format!("chat not sent: {error}")),
+                }
             }
         });
     }
@@ -199,7 +193,6 @@ impl StationApp {
         ui.heading("Productivity");
         self.audio_level_control(ui, connected);
         self.camera_control(ui, connected);
-        self.layout_controls(ui);
         self.performance_controls(ui);
         self.test_signal_controls(ui, connected);
     }
@@ -207,48 +200,29 @@ impl StationApp {
     fn audio_level_control(&mut self, ui: &mut egui::Ui, connected: bool) {
         ui.horizontal(|ui| {
             ui.label("TX audio level");
-            if ui
-                .add_enabled(!connected, egui::Slider::new(&mut self.tx_level, 1..=2))
-                .changed()
-            {
-                self.controller.set_tx_audio_level(self.tx_level);
-            }
+            let level = &mut self.controller.state_mut().tx_audio_level;
+            ui.add_enabled(!connected, egui::Slider::new(level, 1..=2));
         });
     }
 
     fn camera_control(&mut self, ui: &mut egui::Ui, connected: bool) {
         ui.horizontal(|ui| {
             ui.label("Camera #");
+            let index = &mut self.controller.state_mut().local_camera_index;
             if ui
-                .add_enabled(!connected, egui::Slider::new(&mut self.camera_index, 0..=3))
+                .add_enabled(!connected, egui::Slider::new(index, 0..=3))
                 .changed()
             {
-                let index = self.controller.set_local_camera(self.camera_index);
+                let index = self.controller.get_state().local_camera_index;
                 self.push_log(format!("camera_index={index}"));
             }
         });
     }
 
-    fn layout_controls(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            self.layout_button(ui, "tile_v");
-            self.layout_button(ui, "tile_h");
-            self.layout_button(ui, "max_remote");
-        });
-        ui.label(format!("layout={}", self.layout_mode));
-    }
-
-    fn layout_button(&mut self, ui: &mut egui::Ui, layout: &str) {
-        if ui.button(layout).clicked() {
-            self.layout_mode = layout.into();
-            let _ = self.controller.layout_windows(layout);
-        }
-    }
-
     fn performance_controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if ui.button("Refresh BW").clicked() {
-                self.bw_mbps = self.controller.estimate_bandwidth();
+                self.refresh_bandwidth();
                 self.push_log(format!("bw={:.3} Mbps", self.bw_mbps));
             }
             self.priority_button(ui, "Priority high", "high");
@@ -256,10 +230,21 @@ impl StationApp {
         });
     }
 
+    /// The estimate follows what the window shows, not the last Ready.
+    pub(super) fn refresh_bandwidth(&mut self) {
+        self.controller.set_settings_from_state();
+        self.bw_mbps = self.controller.estimate_bandwidth();
+    }
+
     fn priority_button(&mut self, ui: &mut egui::Ui, label: &str, level: &str) {
-        if ui.button(label).clicked() {
-            self.process_priority = self.controller.set_process_priority_level(level);
-            self.push_log(format!("priority={}", self.process_priority));
+        let supported = StationUIController::priority_supported();
+        if ui
+            .add_enabled(supported, egui::Button::new(label))
+            .on_disabled_hover_text("unsupported on this system")
+            .clicked()
+        {
+            let applied = self.controller.set_process_priority_level(level);
+            self.push_log(format!("priority={applied}"));
         }
     }
 

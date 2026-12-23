@@ -132,6 +132,7 @@ public enum LoLaCompatibilityMediaCodec {
         sequenceNumber: UInt32,
         channels: Int
     ) throws -> [LoLaCompatibilityMediaPacket] {
+        // A ramp for dry runs only; played as audio it is a near full-scale sawtooth.
         let byteCount = try LoLaCompatibilityMediaModel.audioPayloadByteCount(channels: channels)
         let audio = Data((0..<byteCount).map { UInt8(($0 + Int(sequenceNumber)) & 0xff) })
         return try audioFragments(sequenceNumber: sequenceNumber, channels: channels, payload: audio)

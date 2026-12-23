@@ -54,9 +54,15 @@ public enum NatRendezvousRunner {
         state: inout NatRendezvousRunnerState
     ) throws {
         let deadline = MonotonicDeadline(seconds: Double(configuration.timeoutSeconds))
+        // Set once every peer was answered: an answer can still be lost, so repeats are served a while longer.
+        var grace: MonotonicDeadline?
 
-        while deadline.hasTimeRemaining {
-            guard let datagram = try receiveRendezvousDatagram(socket: socket) else {
+        while deadline.hasTimeRemaining, grace?.hasTimeRemaining ?? true {
+            let remaining = min(deadline.remainingSeconds, grace?.remainingSeconds ?? deadline.remainingSeconds)
+            guard try waitForReadableSocket(
+                socket: socket,
+                timeoutMicroseconds: UInt64(max(1, remaining * 1_000_000))
+            ), let datagram = try receiveRendezvousDatagram(socket: socket) else {
                 continue
             }
             try handleRendezvousDatagram(
@@ -65,11 +71,13 @@ public enum NatRendezvousRunner {
                 configuration: configuration,
                 state: &state
             )
-            if rendezvousSessionIsComplete(configuration: configuration, state: state) {
-                break
+            if grace == nil, rendezvousSessionIsComplete(configuration: configuration, state: state) {
+                grace = MonotonicDeadline(seconds: completionGraceSeconds)
             }
         }
     }
+
+    private static let completionGraceSeconds = 2.0
 
     private static func handleRendezvousDatagram(
         _ datagram: (data: Data, source: sockaddr_in),
@@ -101,10 +109,12 @@ public enum NatRendezvousRunner {
             observedEndpoint: observedEndpoint,
             registrations: &state.registrations
         )
-        let peerEndpoints = rendezvousPeerEndpoints(for: request.peerID, registrations: state.registrations)
-        if !peerEndpoints.isEmpty {
-            state.completedPeerIDs.insert(request.peerID)
+        // An ID that was not registered is never announced to the others, so it gets no answer either.
+        guard state.registrations[request.peerID] != nil else {
+            state.skippedDatagrams.malformed += 1
+            return
         }
+        let peerEndpoints = rendezvousPeerEndpoints(for: request.peerID, registrations: state.registrations)
         do {
             try sendRendezvousResponse(NatRendezvousResponseSendRequest(
                 registrationRequest: request,
@@ -115,15 +125,15 @@ public enum NatRendezvousRunner {
                 socket: socket,
                 destination: datagram.source
             ))
-        } catch UdpPcmRouteProbeError.sendFailed(let code) where Self.perDestinationSendErrors.contains(code) {
+            if !peerEndpoints.isEmpty {
+                state.completedPeerIDs.insert(request.peerID)
+            }
+        } catch UdpPcmRouteProbeError.sendFailed(let code)
+            where code == EMSGSIZE || udpSendErrorDropsDatagram(code) {
             // One unanswerable peer must not end the run for the others; local socket failures still throw.
             state.skippedDatagrams.malformed += 1
         }
     }
-
-    private static let perDestinationSendErrors: Set<Int32> = [
-        EMSGSIZE, EHOSTUNREACH, ENETUNREACH, EHOSTDOWN, ECONNREFUSED, ENOBUFS
-    ]
 
     private static func decodeRendezvousRequest(
         _ data: Data,
@@ -272,7 +282,8 @@ public enum NatRendezvousClient {
 
         while deadline.hasTimeRemaining {
             attempts += 1
-            try sendDatagram(
+            // A request the kernel did not take is an unanswered attempt; the next one follows.
+            _ = try trySendDatagram(
                 requestData,
                 socket: socket,
                 host: configuration.rendezvousEndpoint.host,

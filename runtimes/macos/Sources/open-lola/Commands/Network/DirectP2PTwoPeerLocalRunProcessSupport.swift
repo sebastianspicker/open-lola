@@ -33,6 +33,8 @@ struct RunningDirectP2PProcess {
     var executionMode: DirectPeerTwoPeerRunExecutionMode
     var remoteTarget: String?
     var startedAt: String
+    /// The marker this peer writes once it is ready; nil when the caller does not wait for it.
+    var readyFilePath: String?
 
     /// A collection failure is recorded on the result so the supervisor report is still written.
     func result(
@@ -84,12 +86,19 @@ struct RunningDirectP2PProcess {
     }
 }
 
-func startDirectP2PProcess(
+/// Everything about a peer launch that can be refused, checked before anything is removed or started.
+struct PreparedDirectP2PProcess {
+    var command: DirectPeerTwoPeerRunCommand
+    var launchedArguments: [String]
+    var remoteTarget: String?
+    var readyFilePath: String?
+}
+
+func prepareDirectP2PProcess(
     command: DirectPeerTwoPeerRunCommand,
-    runDirectory: String,
     options: DirectP2PTwoPeerLocalRunOptions,
     readyFilePath: String?
-) throws -> RunningDirectP2PProcess {
+) throws -> PreparedDirectP2PProcess {
     guard !command.arguments.isEmpty else {
         throw CommandError.invalidArgument("empty child command for \(command.peerID)")
     }
@@ -105,6 +114,21 @@ func startDirectP2PProcess(
         options: options,
         remoteTarget: remoteTarget
     )
+    return PreparedDirectP2PProcess(
+        command: command,
+        launchedArguments: launchedArguments,
+        remoteTarget: remoteTarget,
+        readyFilePath: readyFilePath
+    )
+}
+
+func startDirectP2PProcess(
+    _ prepared: PreparedDirectP2PProcess,
+    runDirectory: String,
+    options: DirectP2PTwoPeerLocalRunOptions
+) throws -> RunningDirectP2PProcess {
+    let command = prepared.command
+    let launchedArguments = prepared.launchedArguments
     let stdoutPath = "\(runDirectory)/\(command.peerID)-stdout.log"
     let stderrPath = "\(runDirectory)/\(command.peerID)-stderr.log"
     // In SSH mode the supervisor holds ssh's standard input open; its EOF is what stops the remote peer.
@@ -122,8 +146,9 @@ func startDirectP2PProcess(
         stdoutPath: stdoutPath,
         stderrPath: stderrPath,
         executionMode: options.executionMode,
-        remoteTarget: remoteTarget,
-        startedAt: ISO8601DateFormatter().string(from: Date())
+        remoteTarget: prepared.remoteTarget,
+        startedAt: ISO8601DateFormatter().string(from: Date()),
+        readyFilePath: prepared.readyFilePath
     )
 }
 
@@ -219,7 +244,7 @@ func waitForDirectP2PReadyFile(_ process: RunningDirectP2PProcess, timeoutMillis
 
 /// Reports whether the readiness marker exists; throws when an SSH probe fails in a way waiting cannot fix.
 func directP2PReadyFileExists(_ process: RunningDirectP2PProcess, deadline: DispatchTime? = nil) throws -> Bool {
-    guard let readyFilePath = directP2PReadyFilePath(from: process.launchedArguments) else {
+    guard let readyFilePath = process.readyFilePath else {
         return true
     }
     guard process.executionMode == .ssh, let remoteTarget = process.remoteTarget else {
@@ -244,7 +269,9 @@ private func runDirectP2PReadinessProbe(
     _ readyFilePath: String,
     timeoutSeconds: Int
 ) -> RemoteReadinessProbeOutcome {
-    let stderrPath = NSTemporaryDirectory() + "open-lola-ssh-probe-\(UUID().uuidString).err"
+    // The run directory is private and known to be writable: the peer's own logs are there.
+    let stderrPath = URL(fileURLWithPath: process.stderrPath).deletingLastPathComponent()
+        .appendingPathComponent(".ssh-probe-\(UUID().uuidString).err").path
     defer { try? FileManager.default.removeItem(atPath: stderrPath) }
     let exitCode: Int32
     do {
@@ -277,14 +304,6 @@ private func directP2PReadinessProbeTimeoutSeconds(deadline: DispatchTime?) thro
     let remainingNanoseconds = deadlineNanoseconds - now
     let remainingSeconds = Int((remainingNanoseconds + 999_999_999) / 1_000_000_000)
     return max(1, remainingSeconds)
-}
-
-private func directP2PReadyFilePath(from arguments: [String]) -> String? {
-    guard let index = arguments.firstIndex(of: "--ready-file"),
-          index + 1 < arguments.count else {
-        return nil
-    }
-    return arguments[index + 1]
 }
 
 /// The remote peer is stopped with SIGTERM when ssh's standard input reaches EOF, which happens when the

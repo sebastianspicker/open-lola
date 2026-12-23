@@ -45,7 +45,9 @@ manifest_section() {
       fi
       continue
     fi
-    [[ "$in_section" -eq 1 ]] && printf '%s\n' "$line"
+    if [[ "$in_section" -eq 1 ]]; then
+      printf '%s\n' "$line"
+    fi
   done <"$release_boundary_policy"
 }
 
@@ -93,9 +95,14 @@ verify_repository_policy() {
   require_file "docs/release-manifest.md"
   require_file "docs/release-boundary.md"
 
+  # Read the section first: a failure inside a process substitution would go unnoticed.
+  require_file "$release_boundary_policy"
+  local required_patterns
+  required_patterns="$(manifest_section "gitignore-required")"
+  [[ -n "$required_patterns" ]] || fail "no [gitignore-required] entries in $release_boundary_policy"
   while IFS= read -r pattern; do
     require_gitignore_pattern "$pattern"
-  done < <(manifest_section "gitignore-required")
+  done <<<"$required_patterns"
   require_file_contains ".gitignore" "!.env.example"
 
   require_file_contains "docs/release-manifest.md" "tools/release-boundary-policy.txt"

@@ -12,33 +12,7 @@ import Foundation
 public struct LoLaSocketUdpMediaTransmitter: LoLaUdpMediaTransmitter {
     public var usesRealLink: Bool { true }
 
-    let send: (Data, Int32, String, UInt16) throws -> LoLaUdpMediaSendResult
-    let boundSocketForDatagram: ((LoLaUdpMediaDatagram) -> Int32)?
-    let deadline: DispatchTime?
-    let now: () -> DispatchTime
-    let sleepUntil: (DispatchTime) -> Void
-
-    public init() {
-        self.send = sendLoLaUdpMediaPayload
-        boundSocketForDatagram = nil
-        deadline = nil
-        now = DispatchTime.now
-        sleepUntil = { loLaUdpMediaSleepUntil($0) }
-    }
-
-    init(
-        boundSocketForDatagram: @escaping (LoLaUdpMediaDatagram) -> Int32,
-        send: @escaping (Data, Int32, String, UInt16) throws -> LoLaUdpMediaSendResult = sendLoLaUdpMediaPayload,
-        deadline: DispatchTime? = nil,
-        now: @escaping () -> DispatchTime = DispatchTime.now,
-        sleepUntil: @escaping (DispatchTime) -> Void = { loLaUdpMediaSleepUntil($0) }
-    ) {
-        self.boundSocketForDatagram = boundSocketForDatagram
-        self.send = send
-        self.deadline = deadline
-        self.now = now
-        self.sleepUntil = sleepUntil
-    }
+    public init() {}
 
     public func transmit(_ datagrams: [LoLaUdpMediaDatagram], localHost: String, peer: String) throws -> [Int] {
         let outcome = try transmitResult(datagrams, localHost: localHost, peer: peer)
@@ -48,60 +22,24 @@ public struct LoLaSocketUdpMediaTransmitter: LoLaUdpMediaTransmitter {
     public func transmitResult(
         _ datagrams: [LoLaUdpMediaDatagram], localHost: String, peer: String
     ) throws -> LoLaUdpMediaTransmitOutcome {
-        if let boundSocketForDatagram {
-            return try transmit(datagrams, peer: peer, socketForDatagram: boundSocketForDatagram)
-        }
         var sockets: [LoLaUdpMediaSocketCacheKey: Int32] = [:]
         defer {
             for descriptor in sockets.values {
                 close(descriptor)
             }
         }
-        return try transmit(datagrams, peer: peer) { datagram in
-            try socket(for: datagram.port, localHost: localHost, sockets: &sockets)
-        }
-    }
-
-    func transmit(
-        _ datagrams: [LoLaUdpMediaDatagram],
-        peer: String,
-        socketForDatagram: (LoLaUdpMediaDatagram) throws -> Int32
-    ) throws -> LoLaUdpMediaTransmitOutcome {
         var state = LoLaUdpMediaTransmitState()
         let orderedDatagrams = loLaUdpMediaLatencyPriorityOrder(datagrams)
-        for (index, datagram) in orderedDatagrams.enumerated() {
-            if transmissionDeadlineExpired {
-                state.recordAbandoned(orderedDatagrams[index...])
-                break
-            }
+        for datagram in orderedDatagrams {
             if state.shouldSkipAfterBackpressure(datagram) {
                 continue
             }
-            state.paceVideoIfNeeded(
-                datagram,
-                exchangeDeadline: deadline,
-                now: now,
-                sleepUntil: sleepUntil
-            )
-            // Pacing may have slept exactly to the shared exchange deadline.
-            // Never perform the socket lookup or send once that deadline has
-            // elapsed; account for the complete unsent suffix instead.
-            if transmissionDeadlineExpired {
-                state.recordAbandoned(orderedDatagrams[index...])
-                break
-            }
-            let descriptor = try socketForDatagram(datagram)
-            let result = try send(datagram.payload, descriptor, peer, datagram.port)
+            state.paceVideoIfNeeded(datagram)
+            let descriptor = try socket(for: datagram.port, localHost: localHost, sockets: &sockets)
+            let result = try sendLoLaUdpMediaPayload(datagram.payload, socket: descriptor, peer: peer, port: datagram.port)
             state.record(result, for: datagram)
         }
         return state.outcome
-    }
-
-    private var transmissionDeadlineExpired: Bool {
-        guard let deadline else {
-            return false
-        }
-        return now() >= deadline
     }
 
     private func socket(
@@ -143,22 +81,6 @@ func loLaUdpMediaLatencyPriorityOrder(
     return ordered
 }
 
-func loLaUdpMediaDeadlineAbandonment(
-    _ datagrams: [LoLaUdpMediaDatagram]
-) -> (audioPackets: Int, videoFrames: Int) {
-    let audioPackets = datagrams.count { $0.stream == .audio }
-    var videoSequences = Set<Int>()
-    var unsequencedVideoDatagrams = 0
-    for datagram in datagrams where datagram.stream == .video {
-        if let sequence = datagram.sequenceNumber {
-            videoSequences.insert(sequence)
-        } else {
-            unsequencedVideoDatagrams += 1
-        }
-    }
-    return (audioPackets, videoSequences.count + unsequencedVideoDatagrams)
-}
-
 private struct LoLaUdpMediaSocketCacheKey: Hashable {
     var port: UInt16
     var host: String
@@ -171,24 +93,14 @@ private struct LoLaUdpMediaTransmitState {
     private var droppedVideoSequence: Int?
     private var droppedAudioPackets = 0
     private var droppedVideoFrames = 0
-    private var deadlineAbandonedAudioPackets = 0
-    private var deadlineAbandonedVideoFrames = 0
     private var nextVideoFrameDeadline: DispatchTime?
 
     var outcome: LoLaUdpMediaTransmitOutcome {
         LoLaUdpMediaTransmitOutcome(
             sentByteCounts: sentByteCounts,
             droppedAudioPackets: droppedAudioPackets,
-            droppedVideoFrames: droppedVideoFrames,
-            deadlineAbandonedAudioPackets: deadlineAbandonedAudioPackets,
-            deadlineAbandonedVideoFrames: deadlineAbandonedVideoFrames
+            droppedVideoFrames: droppedVideoFrames
         )
-    }
-
-    mutating func recordAbandoned(_ datagrams: ArraySlice<LoLaUdpMediaDatagram>) {
-        let abandoned = loLaUdpMediaDeadlineAbandonment(Array(datagrams))
-        deadlineAbandonedAudioPackets += abandoned.audioPackets
-        deadlineAbandonedVideoFrames += abandoned.videoFrames
     }
 
     mutating func shouldSkipAfterBackpressure(_ datagram: LoLaUdpMediaDatagram) -> Bool {
@@ -204,12 +116,7 @@ private struct LoLaUdpMediaTransmitState {
         return datagram.stream == .video && datagram.sequenceNumber == droppedVideoSequence
     }
 
-    mutating func paceVideoIfNeeded(
-        _ datagram: LoLaUdpMediaDatagram,
-        exchangeDeadline: DispatchTime?,
-        now: () -> DispatchTime,
-        sleepUntil: (DispatchTime) -> Void
-    ) {
+    mutating func paceVideoIfNeeded(_ datagram: LoLaUdpMediaDatagram) {
         guard datagram.stream == .video,
               let sequence = datagram.sequenceNumber,
               let fps = datagram.videoFrameRate,
@@ -217,15 +124,10 @@ private struct LoLaUdpMediaTransmitState {
             return
         }
         if let nextVideoFrameDeadline {
-            sleepUntil(DispatchTime(
-                uptimeNanoseconds: min(
-                    nextVideoFrameDeadline.uptimeNanoseconds,
-                    exchangeDeadline?.uptimeNanoseconds ?? UInt64.max
-                )
-            ))
+            loLaUdpMediaSleepUntil(nextVideoFrameDeadline)
         }
         let frameDurationNanoseconds = Int(1_000_000_000 / Double(max(1, fps)))
-        nextVideoFrameDeadline = now() + .nanoseconds(frameDurationNanoseconds)
+        nextVideoFrameDeadline = DispatchTime.now() + .nanoseconds(frameDurationNanoseconds)
         lastVideoSequence = sequence
     }
 
@@ -318,7 +220,9 @@ func loLaUdpMediaSleepUntil(
     }
 }
 
-func retryLoLaUdpMediaSend(_ send: () -> Int) -> Int {
+/// Sends again after an interruption, and after a short pause when the system refused a send that may not wait:
+/// on macOS such a refusal is usually over a moment later, and a lost audio block is heard.
+func retryLoLaUdpMediaSend(pause: () -> Void = { usleep(200) }, _ send: () -> Int) -> Int {
     var lastErrno: Int32 = 0
     for attempt in 0..<6 {
         let result = send()
@@ -326,10 +230,12 @@ func retryLoLaUdpMediaSend(_ send: () -> Int) -> Int {
             return result
         }
         lastErrno = errno
-        guard lastErrno == EINTR, attempt < 5 else {
+        let refused = lastErrno == EAGAIN || lastErrno == ENOBUFS
+        guard refused || lastErrno == EINTR, attempt < 5 else {
             errno = lastErrno
             return result
         }
+        if refused { pause() }
     }
     errno = lastErrno
     return -1

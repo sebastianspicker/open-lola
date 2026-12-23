@@ -8,9 +8,11 @@ use super::device::{
 };
 use super::{
     convert_frame, mismatch_hint, pick_device, select_mode, MfConfig, MfDeviceInfo, MfError,
-    MfFrameLayout, MfMode, MfOutput, MfResult,
+    MfFrameLayout, MfMode, MfOutput, MfRatio, MfResult, SampleFreshness,
 };
 use std::ptr::null_mut;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Reader flags that ask the caller to re-read the media type.
 const MEDIA_TYPE_CHANGED: u32 =
@@ -19,17 +21,54 @@ const MEDIA_TYPE_CHANGED: u32 =
 /// Stream ticks and gaps tolerated before a read counts as failed.
 const MAX_EMPTY_READS: usize = 16;
 
+/// Held samples skipped per grab before one is used anyway.
+const MAX_STALE_READS: usize = 4;
+
+type SharedSource = Arc<Mutex<Option<MediaSource>>>;
+
+fn lock(source: &SharedSource) -> MutexGuard<'_, Option<MediaSource>> {
+    source.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Shuts down and releases the source on the capture thread, while COM and
+/// Media Foundation are still up, whoever else holds the slot.
+struct SourceOwner(SharedSource);
+
+impl Drop for SourceOwner {
+    fn drop(&mut self) {
+        drop(lock(&self.0).take());
+    }
+}
+
+/// Ends a pending `ReadSample` from the stopping thread.
+pub struct MfShutdownHandle(SharedSource);
+
+impl MfShutdownHandle {
+    pub fn shutdown(&self) {
+        // The lock keeps the capture thread from releasing the source, and so
+        // from leaving COM, during the call.
+        if let Some(source) = lock(&self.0).as_ref() {
+            source.shutdown();
+        }
+    }
+}
+
 /// Reader before source: fields drop in declaration order, so the reader is
 /// released before the source is shut down.
 struct Session {
     reader: ComPtr<IMFSourceReaderVtbl>,
-    _source: MediaSource,
+    _source: SourceOwner,
 }
 
 /// Field order is the teardown order: session, then MFShutdown, then COM.
 pub(super) struct Camera {
     session: Option<Session>,
+    source: SharedSource,
+    frame_rate: Option<MfRatio>,
     layout: MfFrameLayout,
+    frame_period: Duration,
+    opened: Instant,
+    freshness: SampleFreshness,
     _runtime: MfRuntime,
     _com: ComApartment,
 }
@@ -50,22 +89,49 @@ impl Camera {
         drop(devices);
         let reader = create_reader(api, &source)?;
         select_video_stream(&reader)?;
-        let layout = configure(&reader, config, name)?;
+        let (layout, frame_rate) = configure(&reader, config, name)?;
+        let source = Arc::new(Mutex::new(Some(source)));
         Ok(Self {
             session: Some(Session {
                 reader,
-                _source: source,
+                _source: SourceOwner(Arc::clone(&source)),
             }),
+            source,
+            frame_rate,
             layout,
+            frame_period: Duration::from_secs(1) / config.fps.max(1),
+            opened: Instant::now(),
+            freshness: SampleFreshness::default(),
             _runtime: runtime,
             _com: com,
         })
     }
 
+    pub(super) fn frame_rate(&self) -> Option<MfRatio> {
+        self.frame_rate
+    }
+
+    pub(super) fn shutdown_handle(&self) -> MfShutdownHandle {
+        MfShutdownHandle(Arc::clone(&self.source))
+    }
+
     pub(super) fn grab(&mut self, output: MfOutput) -> MfResult<Vec<u8>> {
         let session = self.session.as_ref().ok_or(MfError::Stopped)?;
+        let mut stale = 0;
         for _ in 0..MAX_EMPTY_READS {
-            if let Some(sample) = read_sample(&session.reader, &self.layout)? {
+            let asked = Instant::now();
+            if let Some((sample, time)) = read_sample(&session.reader, &self.layout)? {
+                // A held sample is older than the camera's next one: read on.
+                let held = self.freshness.is_stale(
+                    asked.elapsed(),
+                    self.opened.elapsed(),
+                    time,
+                    self.frame_period,
+                );
+                if held && stale < MAX_STALE_READS {
+                    stale += 1;
+                    continue;
+                }
                 return copy_sample(&sample, &self.layout, output);
             }
         }
@@ -85,7 +151,7 @@ fn configure(
     reader: &ComPtr<IMFSourceReaderVtbl>,
     config: &MfConfig,
     device: &str,
-) -> MfResult<MfFrameLayout> {
+) -> MfResult<(MfFrameLayout, Option<MfRatio>)> {
     let modes = native_modes(reader)?;
     let request = config.request();
     let selection = select_mode(&modes, &request)
@@ -96,7 +162,9 @@ fn configure(
         media_type.set_u64(&MF_MT_FRAME_RATE, rate.packed())?;
     }
     set_current_type(reader, &media_type)?;
-    current_layout(reader, &modes[selection.index])
+    let mode = &modes[selection.index];
+    let layout = current_layout(reader, mode)?;
+    Ok((layout, selection.set_frame_rate.or(mode.frame_rate)))
 }
 
 /// The reader's current media type as a frame layout, whatever it is.
@@ -139,11 +207,12 @@ fn current_layout(
     Ok(layout)
 }
 
-/// One synchronous `ReadSample`; `None` for a stream tick without a sample.
+/// One synchronous `ReadSample` with the sample's time stamp; `None` for a stream
+/// tick without a sample.
 fn read_sample(
     reader: &ComPtr<IMFSourceReaderVtbl>,
     selected: &MfFrameLayout,
-) -> MfResult<Option<ComPtr<IMFSampleVtbl>>> {
+) -> MfResult<Option<(ComPtr<IMFSampleVtbl>, i64)>> {
     let (mut stream, mut flags, mut timestamp, mut raw) = (0u32, 0u32, 0i64, null_mut());
     // SAFETY: synchronous reader (no callback), valid stream constant and out-pointers.
     let hr = unsafe {
@@ -169,7 +238,7 @@ fn read_sample(
             .ensure_unchanged(&current)
             .map_err(MfError::InvalidFrame)?;
     }
-    Ok(sample)
+    Ok(sample.map(|sample| (sample, timestamp)))
 }
 
 fn stream_flags_error(flags: u32) -> MfResult<()> {

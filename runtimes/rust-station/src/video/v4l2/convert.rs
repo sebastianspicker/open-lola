@@ -1,5 +1,7 @@
 use super::{NativeFormat, V4l2Error, V4l2Result};
 use crate::video::convert::{swap_red_blue, yuv_to_rgb};
+#[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
+// re-exported for the Linux capture
 pub(super) use crate::video::convert::{YuvMatrix, YuvRange, YuyvColorProfile};
 use crate::video::jpeg::gray_to_rgb;
 
@@ -96,6 +98,7 @@ pub(super) fn normalize_frame(
 }
 
 /// Return the dequeued buffer even if validation/conversion fails.
+#[cfg(any(target_os = "linux", test))]
 pub(super) fn process_then_requeue<T>(
     process: impl FnOnce() -> V4l2Result<T>,
     requeue: impl FnOnce() -> V4l2Result<()>,

@@ -10,6 +10,7 @@ func buildLoLaPlan(
     try validateTransmitPeer(configuration)
     try validateReceivePeer(configuration)
     _ = try lolaControlSessionID(configuration.sessionID)
+    try validateLoLaAudioPacketFit(configuration)
     let mediaProfile = try ExternalConnectorMediaProfile.build(configuration: configuration)
     let audioWireFrameBytes = try LoLaCompatibilityMediaModel.audioWireFrameByteCount(
         channels: configuration.channels
@@ -41,6 +42,29 @@ func buildLoLaPlan(
     )
 }
 
+/// One audio block travels in one datagram; a longer one would only fail after the handshake.
+private func validateLoLaAudioPacketFit(_ configuration: ExternalConnectorSessionConfiguration) throws {
+    let channels = configuration.channels
+    let frames = configuration.framesPerPacket
+    guard configuration.mediaMode.hasAudio, channels > 0, frames > 0 else { return }
+    let maxBytes = LoLaCompatibilityMediaCodec.maxAudioPayloadByteCount
+    let maxChannels = LoLaCompatibilityMediaModel.maxAudioChannels
+    guard channels <= maxChannels else {
+        throw ExternalConnectorSessionError.invalidPositiveInteger(
+            "--channels",
+            "\(channels) is above the maximum of \(maxChannels) for LoLa audio"
+        )
+    }
+    guard frames > maxBytes / (channels * 2) else { return }
+    let largestChannels = min(maxChannels, maxBytes / 2 / frames)
+    throw ExternalConnectorSessionError.invalidPositiveInteger(
+        "--frames",
+        "\(frames) with --channels \(channels) does not fit one LoLa audio packet; the largest --frames for "
+            + "\(channels) channel(s) is \(maxBytes / (channels * 2))"
+            + (largestChannels > 0 ? ", the largest --channels for \(frames) frames is \(largestChannels)" : "")
+    )
+}
+
 private func lolaMediaBpfFilter(
     _ configuration: ExternalConnectorSessionConfiguration
 ) -> String {
@@ -62,7 +86,7 @@ private func lolaConnectorArguments(
     _ configuration: ExternalConnectorSessionConfiguration
 ) -> [String] {
     let transportCommand = "internal-lola-control-\(configuration.controlTransport.rawValue)"
-    var arguments = [
+    return [
         transportCommand,
         "--role", configuration.role.rawValue,
         "--lola-control-side", configuration.effectiveLoLaControlSide.rawValue,
@@ -77,13 +101,6 @@ private func lolaConnectorArguments(
         "--video-compression", String(configuration.videoCompression),
         "--video-bayer", String(configuration.videoBayer)
     ]
-    if let interfaceName = configuration.rawLinkInterface {
-        arguments += [
-            "--raw-link-interface", interfaceName,
-            "--media-packets", String(configuration.mediaPacketCount)
-        ]
-    }
-    return arguments
 }
 
 private func lolaProtocolFacts(
@@ -117,8 +134,6 @@ private func lolaProtocolFacts(
         "control like TX while attaching combined media TX generation and " +
         "RX envelope-validation evidence",
         "control side is independent of media role: this plan runs the LoLa control " +
-        "\(configuration.effectiveLoLaControlSide.rawValue) (default: TX and TX-RX initiate, RX responds)",
-        "when raw-link options are supplied, LoLa media TX/RX uses macOS BPF raw-link " +
-        "runner shared lola-raw-link-* commands RX bounded by session duration"
+        "\(configuration.effectiveLoLaControlSide.rawValue) (default: TX and TX-RX initiate, RX responds)"
     ]
 }

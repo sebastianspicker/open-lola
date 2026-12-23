@@ -5,8 +5,6 @@ import OpenLolaTransport
 import OpenLolaMediaPlatform
 // Builds UltraGrid executable arguments for topology, devices, codecs, FEC, encryption, and control.
 enum UltraGridDeviceDefaults {
-    static let audioCapture = "coreaudio"
-    static let audioPlayback = "coreaudio"
     static let videoDisplay = "gl"
 
     static func videoCapture(width: Int, height: Int, frameRate: Int) -> String {
@@ -18,7 +16,11 @@ func buildUltraGridPlan(
     _ configuration: ExternalConnectorSessionConfiguration
 ) throws -> ExternalConnectorLaunchPlan {
     try validateUltraGridTopology(configuration)
+    if configuration.ultraGridTopologyMode == .directPeer {
+        try validateReceivePeer(configuration)
+    }
     try validateUltraGridVideoDefaults(configuration)
+    try validateUltraGridVideoFrame(configuration)
     return makeExternalConnectorLaunchPlan(
         configuration: configuration,
         details: ExternalConnectorLaunchPlanDetails(
@@ -37,15 +39,13 @@ func buildUltraGridPlan(
 private func ultraGridLaunchArguments(
     _ configuration: ExternalConnectorSessionConfiguration
 ) throws -> [String] {
-    let modules = try ultraGridMediaModules(configuration)
     let peerArgument = try validateExternalConnectorProcessArgument(
         configuration.peer,
         field: "peer",
         argumentClass: .peerHost
     )
     var arguments = try ultraGridBaseArguments(configuration)
-    arguments += ultraGridReceiveArguments(configuration, modules: modules)
-    arguments += ultraGridTransmitArguments(configuration, modules: modules)
+    arguments += try ultraGridMediaArguments(configuration)
     arguments += try ultraGridModeArguments(configuration)
     if configuration.ultraGridEncryptionMode != .none {
         arguments += ["--encryption-passphrase", "<redacted>"]
@@ -72,85 +72,47 @@ private func ultraGridBaseArguments(
     ]
 }
 
-private struct UltraGridMediaModules {
-    var videoCapture: String
-    var audioCapture: String
-    var videoDisplay: String
-    var audioPlayback: String
-}
-
-private func ultraGridMediaModules(
+/// Only what this role really uses is listed, under the name of the source that the runtime selects.
+private func ultraGridMediaArguments(
     _ configuration: ExternalConnectorSessionConfiguration
-) throws -> UltraGridMediaModules {
-    UltraGridMediaModules(
-        videoCapture: try ultraGridVideoCaptureArgument(configuration),
-        audioCapture: try ultraGridModuleArgument(
-            configuration.audioCapture ?? UltraGridDeviceDefaults.audioCapture,
-            field: "audioCapture"
-        ),
-        videoDisplay: try ultraGridModuleArgument(
-            configuration.videoDisplay ?? UltraGridDeviceDefaults.videoDisplay,
-            field: "videoDisplay"
-        ),
-        audioPlayback: try ultraGridModuleArgument(
-            configuration.audioPlayback ?? UltraGridDeviceDefaults.audioPlayback,
-            field: "audioPlayback"
-        )
-    )
-}
-
-private func ultraGridVideoCaptureArgument(
-    _ configuration: ExternalConnectorSessionConfiguration
-) throws -> String {
-    try ultraGridModuleArgument(
-        configuration.videoCapture
-            ?? UltraGridDeviceDefaults.videoCapture(
-                width: configuration.videoWidth,
-                height: configuration.videoHeight,
-                frameRate: configuration.videoFrameRate
-            ),
-        field: "videoCapture"
-    )
-}
-
-private func ultraGridModuleArgument(_ value: String, field: String) throws -> String {
-    try validateExternalConnectorProcessArgument(
-        value,
-        field: field,
-        argumentClass: .ultraGridModule
-    )
-}
-
-private func ultraGridReceiveArguments(
-    _ configuration: ExternalConnectorSessionConfiguration,
-    modules: UltraGridMediaModules
-) -> [String] {
-    guard configuration.role.receives || ultraGridBidirectionalEndpoint(configuration) else {
-        return []
+) throws -> [String] {
+    try validateUltraGridModuleArguments(configuration)
+    var arguments: [String] = []
+    if configuration.role.receives {
+        if configuration.mediaMode.hasVideo, configuration.videoDisplay == "appkit" {
+            arguments += ["--video-display", "appkit"]
+        }
+        if configuration.mediaMode.hasAudio, let playback = configuration.audioPlayback,
+           playback.hasPrefix("coreaudio:") {
+            arguments += ["--audio-playback", playback]
+        }
     }
-    var arguments = ["--video-display", modules.videoDisplay]
-    if configuration.mediaMode.hasAudio {
-        arguments += ["--audio-playback", modules.audioPlayback]
+    if configuration.role.transmits {
+        if configuration.mediaMode.hasVideo {
+            let source = try UltraGridSessionMediaProvider.videoSource(configuration)
+            let device = source.isLive ? configuration.videoCapture : nil
+            arguments += ["--video-capture", device ?? source.reportLabel]
+        }
+        if configuration.mediaMode.hasAudio {
+            let source = try UltraGridSessionMediaProvider.audioSource(configuration)
+            let device = source.isLive ? configuration.audioCapture : nil
+            arguments += ["--audio-capture", device ?? source.reportLabel]
+        }
     }
     return arguments
 }
 
-private func ultraGridTransmitArguments(
-    _ configuration: ExternalConnectorSessionConfiguration,
-    modules: UltraGridMediaModules
-) -> [String] {
-    guard configuration.role.transmits || ultraGridBidirectionalEndpoint(configuration) else {
-        return []
+private func validateUltraGridModuleArguments(_ configuration: ExternalConnectorSessionConfiguration) throws {
+    let values = [
+        ("videoCapture", configuration.videoCapture),
+        ("audioCapture", configuration.audioCapture),
+        ("videoDisplay", configuration.videoDisplay),
+        ("audioPlayback", configuration.audioPlayback)
+    ]
+    for (field, value) in values {
+        guard let value else { continue }
+        _ = try validateExternalConnectorProcessArgument(value, field: field, argumentClass: .ultraGridModule)
     }
-    var arguments = ["--video-capture", modules.videoCapture]
-    if configuration.mediaMode.hasAudio {
-        arguments += ["--audio-capture", modules.audioCapture]
-    }
-    return arguments
-}
-
-private func ultraGridBidirectionalEndpoint(_ configuration: ExternalConnectorSessionConfiguration) -> Bool {
-    configuration.role == .txRx || (configuration.fullDuplex && !configuration.peer.isEmpty)
 }
 
 private func ultraGridModeArguments(
@@ -252,6 +214,36 @@ private func validateUltraGridVideoDefaults(_ configuration: ExternalConnectorSe
     try validateUltraGridPositiveInteger(configuration.videoWidth, "videoWidth")
     try validateUltraGridPositiveInteger(configuration.videoHeight, "videoHeight")
     try validateUltraGridPositiveInteger(configuration.videoFrameRate, "videoFrameRate")
+}
+
+/// Refuses, before anything is opened, a picture that the sender or the receiver could only fail on later.
+private func validateUltraGridVideoFrame(_ configuration: ExternalConnectorSessionConfiguration) throws {
+    guard configuration.mediaMode.hasVideo else { return }
+    guard [8, 24, 32].contains(configuration.videoBitsPerPixel) else {
+        throw ExternalConnectorSessionError.unsupportedRuntimeMode(
+            "--video-bpp \(configuration.videoBitsPerPixel) is not supported for UltraGrid raw video; use 8, 24 or 32"
+        )
+    }
+    guard configuration.ultraGridFECMode == .singleParity, configuration.role.transmits else { return }
+    let frameBytes = try ultraGridRawVideoWireFrameByteCount(
+        width: configuration.videoWidth,
+        height: configuration.videoHeight,
+        bitsPerPixel: configuration.videoBitsPerPixel
+    )
+    let fragments = (frameBytes + ultraGridVideoFragmentByteCount - 1) / ultraGridVideoFragmentByteCount
+    let limit = UltraGridFECPayloadHeader.maximumPacketCount
+    guard fragments > limit else { return }
+    let bytesPerPixel = configuration.videoBitsPerPixel == 32 ? 4 : 3
+    let pixels = limit * ultraGridVideoFragmentByteCount / bytesPerPixel
+    // The largest frame of the same shape.
+    let aspect = Double(configuration.videoWidth) / Double(configuration.videoHeight)
+    let width = max(1, min(pixels, Int((Double(pixels) * aspect).squareRoot())))
+    throw ExternalConnectorSessionError.unsupportedRuntimeMode(
+        "--ultragrid-fec single-parity covers at most \(limit) fragments per frame, and "
+            + "\(configuration.videoWidth)x\(configuration.videoHeight) at \(configuration.videoBitsPerPixel) bpp "
+            + "needs \(fragments); the largest frame that works has \(pixels) pixels, "
+            + "for example \(width)x\(pixels / width)"
+    )
 }
 
 private func validateUltraGridPositiveInteger(_ value: Int, _ field: String) throws {

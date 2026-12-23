@@ -19,7 +19,7 @@ extension RxBufferTargetChangeEvent {
 
 extension RxBufferRuntimeSnapshot {
     public mutating func recordBufferedPacketCount(_ count: Int) {
-        maximumObservedBufferedPackets = max(maximumObservedBufferedPackets, count)
+        maximumObservedBufferedPackets = max(maximumObservedBufferedPackets ?? 0, count)
         hiddenGrowthDetected = hiddenGrowthDetected || count > policy.maximumTargetPackets
     }
 
@@ -33,16 +33,16 @@ extension RxBufferRuntimeSnapshot {
         try policy.validate()
         try RxBufferPolicyValidator.requireNonNegative(currentTargetFrames, "currentTargetFrames")
         try RxBufferPolicyValidator.requireNonNegative(maximumObservedTargetFrames, "maximumObservedTargetFrames")
-        try RxBufferPolicyValidator.requireNonNegative(maximumObservedBufferedPackets, "maximumObservedBufferedPackets")
-        try RxBufferPolicyValidator.requireNonNegative(latePackets, "latePackets")
-        try RxBufferPolicyValidator.requireNonNegative(futurePackets, "futurePackets")
-        try RxBufferPolicyValidator.requireNonNegative(lostPackets, "lostPackets")
-        try RxBufferPolicyValidator.requireNonNegative(fragmentLostPackets, "fragmentLostPackets")
-        try RxBufferPolicyValidator.requireNonNegative(duplicatePackets, "duplicatePackets")
-        try RxBufferPolicyValidator.requireNonNegative(reorderedPackets, "reorderedPackets")
-        try RxBufferPolicyValidator.requireNonNegative(underruns, "underruns")
-        try RxBufferPolicyValidator.requireNonNegative(overruns, "overruns")
-        try RxBufferPolicyValidator.requireNonNegative(plcEvents, "plcEvents")
+        try RxBufferPolicyValidator.requireNonNegative(maximumObservedBufferedPackets ?? 0, "maximumObservedBufferedPackets")
+        try RxBufferPolicyValidator.requireNonNegative(latePackets ?? 0, "latePackets")
+        try RxBufferPolicyValidator.requireNonNegative(futurePackets ?? 0, "futurePackets")
+        try RxBufferPolicyValidator.requireNonNegative(lostPackets ?? 0, "lostPackets")
+        try RxBufferPolicyValidator.requireNonNegative(fragmentLostPackets ?? 0, "fragmentLostPackets")
+        try RxBufferPolicyValidator.requireNonNegative(duplicatePackets ?? 0, "duplicatePackets")
+        try RxBufferPolicyValidator.requireNonNegative(reorderedPackets ?? 0, "reorderedPackets")
+        try RxBufferPolicyValidator.requireNonNegative(underruns ?? 0, "underruns")
+        try RxBufferPolicyValidator.requireNonNegative(overruns ?? 0, "overruns")
+        try RxBufferPolicyValidator.requireNonNegative(plcEvents ?? 0, "plcEvents")
         for event in targetChangeEvents {
             try event.validate()
         }

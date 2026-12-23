@@ -232,9 +232,9 @@ func inferredRouteKind(forPeer peer: String) -> UdpPcmRouteKind {
 package func packetAgeMetrics(for ages: [Double]) -> UdpPcmPacketAgeMetrics {
     let sortedAges = ages.sorted()
     return UdpPcmPacketAgeMetrics(
-        p50Microseconds: percentile(sortedValues: sortedAges, rank: 0.50),
-        p95Microseconds: percentile(sortedValues: sortedAges, rank: 0.95),
-        p99Microseconds: percentile(sortedValues: sortedAges, rank: 0.99),
+        p50Microseconds: percentile(sortedAges, 0.50, rank: .ceilingIndex),
+        p95Microseconds: percentile(sortedAges, 0.95, rank: .ceilingIndex),
+        p99Microseconds: percentile(sortedAges, 0.99, rank: .ceilingIndex),
         maxMicroseconds: ages.max() ?? 0
     )
 }
@@ -244,19 +244,7 @@ func jitterP99Microseconds(for ages: [Double]) -> Double {
         return 0
     }
     let sortedJitter = zip(ages.dropFirst(), ages).map { abs($0 - $1) }.sorted()
-    return percentile(sortedValues: sortedJitter, rank: 0.99)
-}
-
-func percentile(_ values: [Double], rank: Double) -> Double {
-    percentile(sortedValues: values.sorted(), rank: rank)
-}
-
-func percentile(sortedValues: [Double], rank: Double) -> Double {
-    guard !sortedValues.isEmpty else {
-        return 0
-    }
-    let index = Int((Double(sortedValues.count - 1) * rank).rounded(.up))
-    return sortedValues[min(max(index, 0), sortedValues.count - 1)]
+    return percentile(sortedJitter, 0.99, rank: .ceilingIndex)
 }
 
 func requireRouteNonEmpty(_ value: String, _ field: String) throws {

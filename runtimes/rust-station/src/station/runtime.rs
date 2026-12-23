@@ -8,11 +8,11 @@ use crate::config::{
     default_settings, AudioBackend, MediaTransportKind, StationSettings, VideoBackend,
 };
 use crate::station::bounded::push_bounded;
-#[cfg(any(feature = "gui", test))]
+#[cfg(test)]
 use crate::station::session::VideoPreviewUpdate;
 use crate::station::session::{
-    check_queued_control, run_session, SessionOptions, SessionPhase, SessionResult,
-    SessionRuntimeControl,
+    check_queued_control, is_cancellation, run_session, SessionOptions, SessionPhase,
+    SessionResult, SessionRuntimeControl,
 };
 use crate::station::sync::lock_unpoison;
 pub use crate::station::SessionError;
@@ -22,6 +22,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 mod guard;
+mod preview;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionState {
@@ -144,6 +145,8 @@ struct RuntimeInner {
     worker: Option<JoinHandle<()>>,
     session_control: Option<SessionRuntimeControl>,
     control_settings: Option<StationSettings>,
+    /// Set by the GUI, the only caller that shows pictures.
+    preview_enabled: bool,
 }
 
 #[derive(Clone)]
@@ -171,6 +174,7 @@ impl SessionRuntime {
                     worker: None,
                     session_control: None,
                     control_settings: None,
+                    preview_enabled: false,
                 }),
                 Condvar::new(),
             )),
@@ -187,28 +191,6 @@ impl SessionRuntime {
 
     pub(crate) fn status_snapshot(&self) -> SessionSnapshot {
         snapshot(&self.inner, false)
-    }
-
-    #[cfg(feature = "gui")]
-    pub(crate) fn latest_local_video_update(&self, generation: Option<u64>) -> VideoPreviewUpdate {
-        let (lock, _) = &*self.inner;
-        lock_unpoison(lock)
-            .session_control
-            .as_ref()
-            .map_or(VideoPreviewUpdate::Empty, |control| {
-                control.latest_local_video_update(generation)
-            })
-    }
-
-    #[cfg(any(feature = "gui", test))]
-    pub(crate) fn latest_video_update(&self, generation: Option<u64>) -> VideoPreviewUpdate {
-        let (lock, _) = &*self.inner;
-        lock_unpoison(lock)
-            .session_control
-            .as_ref()
-            .map_or(VideoPreviewUpdate::Empty, |control| {
-                control.latest_video_update(generation)
-            })
     }
 
     pub fn start(&self, config: SessionConfig) -> Result<SessionHandle, SessionError> {
@@ -263,6 +245,9 @@ impl SessionRuntime {
         config.options.runtime_control = Some(session_control.clone());
         {
             let mut inner = lock_unpoison(lock);
+            if inner.preview_enabled {
+                session_control.enable_preview();
+            }
             inner.session_control = Some(session_control);
             inner.control_settings = Some(config.settings.clone());
         }
@@ -283,6 +268,7 @@ impl SessionRuntime {
                 let mut result = guard::run_guarded(|| run(config));
                 let mut inner = lock_unpoison(lock);
                 normalize_requested_stop(&mut result, inner.snapshot.stop_requested);
+                result.ensure_failure_message();
                 inner.snapshot.state = terminal_state(&result);
                 // A frozen last frame must not look live once the session ended.
                 if let Some(control) = inner.session_control.as_ref() {
@@ -343,6 +329,23 @@ impl SessionHandle {
         Ok(())
     }
 
+    /// Chat received from the peer since the last call.
+    pub(crate) fn take_received_chat(&self) -> Vec<String> {
+        let (lock, _) = &*self.inner;
+        let control = lock_unpoison(lock).session_control.clone();
+        control.map_or_else(Vec::new, |control| control.take_received_chat())
+    }
+
+    /// Chat that the ended session never sent; empty while one runs.
+    pub(crate) fn take_unsent_chat(&self) -> Vec<String> {
+        let inner = lock_unpoison(&self.inner.0);
+        let ended = inner
+            .session_control
+            .as_ref()
+            .filter(|_| !inner.snapshot.is_active());
+        ended.map_or_else(Vec::new, |control| control.take_unsent_chat())
+    }
+
     /// Request shutdown. Repeated calls are deliberately harmless.
     pub fn stop(&self) -> SessionSnapshot {
         let (lock, cvar) = &*self.inner;
@@ -390,7 +393,7 @@ impl SessionHandle {
     }
 }
 
-fn validate_control_command(message: &str) -> Result<(), SessionError> {
+pub(crate) fn validate_control_command(message: &str) -> Result<(), SessionError> {
     if message.trim().is_empty() {
         return Err(SessionError::Configuration(
             "control message must not be empty".into(),
@@ -470,8 +473,7 @@ fn terminal_state(result: &SessionResult) -> SessionState {
 
 pub(crate) fn normalize_requested_stop(result: &mut SessionResult, stop_requested: bool) {
     if stop_requested
-        && result.cleanup_warnings.is_empty()
-        && (matches!(result.failure, Some(SessionError::PeerDisconnect(_)))
+        && (result.failure.as_ref().is_some_and(is_cancellation)
             || (result.failure.is_none() && result.error.is_empty()))
     {
         result.ok = true;

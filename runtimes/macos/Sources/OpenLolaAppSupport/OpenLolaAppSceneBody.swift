@@ -27,9 +27,9 @@ extension OpenLolaAppScene {
         Window("Local Preview", id: "receiver") {
             AppReceiverWindowView(
                 operatorSurface: $operatorSurface,
-                previewState: previewState,
-                executionPhase: executionController.phase
+                previewState: previewState
             )
+            .onAppear(perform: installQuitGuard)
             .modifier(AppAppearanceModifier())
         }
         .defaultSize(width: 920, height: 680)
@@ -60,67 +60,15 @@ extension OpenLolaAppScene {
                 contract: surfaceContract,
                 syntheticMetricsRefreshState: syntheticMetricsRefreshState,
                 refreshReport: refreshSyntheticMetrics,
-                refreshInventory: refreshInventory
+                refreshInventory: refreshInventory,
+                requestStop: requestStop
             )
         )
         .task { await refreshSyntheticMetricsAsync() }
         .task { refreshInventory() }
         .onAppear(perform: installQuitGuard)
-        .modifier(
-            AppQuitConfirmationDialog(
-                isPresented: $quitConfirmationPresented,
-                confirmQuit: confirmQuitWhileRunning
-            )
-        )
-        .modifier(
-            AppMenuStopConfirmationDialog(
-                isPresented: $stopConfirmationPresented,
-                confirmStop: confirmMenuStop
-            )
-        )
-    }
-}
-
-private struct AppQuitConfirmationDialog: ViewModifier {
-    @Binding var isPresented: Bool
-    let confirmQuit: () -> Void
-
-    func body(content: Content) -> some View {
-        content.confirmationDialog(
-            AppTransportStopConfirmationPolicy.quitConfirmationTitle,
-            isPresented: $isPresented,
-            titleVisibility: .visible
-        ) {
-            Button(
-                AppTransportStopConfirmationPolicy.quitConfirmationButtonTitle,
-                role: .destructive,
-                action: confirmQuit
-            )
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(AppTransportStopConfirmationPolicy.quitConfirmationMessage)
-        }
-    }
-}
-
-private struct AppMenuStopConfirmationDialog: ViewModifier {
-    @Binding var isPresented: Bool
-    let confirmStop: () -> Void
-
-    func body(content: Content) -> some View {
-        content.confirmationDialog(
-            AppTransportStopConfirmationPolicy.stopConfirmationTitle,
-            isPresented: $isPresented,
-            titleVisibility: .visible
-        ) {
-            Button(
-                AppTransportStopConfirmationPolicy.stopConfirmationButtonTitle,
-                role: .destructive,
-                action: confirmStop
-            )
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(AppTransportStopConfirmationPolicy.stopConfirmationMessage)
-        }
+        .background(AppMainWindowReader(mainWindow: mainWindow))
+        .modifier(AppStopConfirmationDialog(confirmation: stopConfirmation, question: .quit))
+        .modifier(AppStopConfirmationDialog(confirmation: stopConfirmation, question: .stop))
     }
 }

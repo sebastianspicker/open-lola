@@ -100,7 +100,9 @@ public struct LoLaCompatibilityMediaSessionReport: ReportValidatingArtifact, Pre
     public var capturedAt: String
     public var role: LoLaCompatibilityMediaSessionRole
     public var mediaMode: ExternalConnectorMediaMode
+    /// In a live session a sample of the media; `totalWireBytes` and `envelopeValidatedFrameCount` cover it.
     public var frames: [LoLaCompatibilityMediaFrame]
+    /// Datagrams of the session, one per wire frame, sent and received.
     public var audioFrameCount: Int
     public var videoFrameCount: Int
     public var totalWireBytes: Int
@@ -117,6 +119,12 @@ public struct LoLaCompatibilityMediaSessionReport: ReportValidatingArtifact, Pre
     public var sentBytesTotal: Int?
     /// RX video reassembly, decode and display counts; nil unless `--video-display appkit` was on.
     public var videoDisplay: LoLaVideoDisplayReport?
+    /// Frame completeness and unusable datagrams among the received ones kept as evidence.
+    public var receivedMedia: LoLaReceivedMediaValidationSummary?
+    /// Live video send counts; nil unless a live session sent video.
+    public var videoCapture: LoLaVideoCaptureReport?
+    /// Order of the whole received audio stream; nil unless a live session played it.
+    public var audioSequence: LoLaAudioSequenceReport?
     public var evidenceBoundary: String
     public var notes: String
 
@@ -177,17 +185,14 @@ public struct LoLaCompatibilityMediaSessionReport: ReportValidatingArtifact, Pre
         }
     }
 
+    /// A live report counts its whole session, so its stream counts may exceed the frames it keeps.
     private func validateLoLaMediaSessionFrameCounts() throws {
-        try requireLoLaMediaSessionCount(
-            audioFrameCount,
-            expected: frames.filter { $0.stream == .audio }.count,
-            field: "audioFrameCount"
-        )
-        try requireLoLaMediaSessionCount(
-            videoFrameCount,
-            expected: frames.filter { $0.stream == .video }.count,
-            field: "videoFrameCount"
-        )
+        for (count, stream, field) in [
+            (audioFrameCount, LoLaCompatibilityMediaStream.audio, "audioFrameCount"),
+            (videoFrameCount, LoLaCompatibilityMediaStream.video, "videoFrameCount")
+        ] where count < frames.filter({ $0.stream == stream }).count {
+            throw ExternalConnectorSessionError.invalidPositiveInteger(field, String(count))
+        }
         try requireLoLaMediaSessionCount(
             totalWireBytes,
             expected: frames.map(\.wireByteCount).reduce(0, +),

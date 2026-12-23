@@ -27,7 +27,7 @@ final class LoLaControlTerminalSession: @unchecked Sendable {
     let destinationIP: String
     let sessionID: Int
     /// Set by the retry responder when the pinned peer sends `/MESG_DISCONNECT`.
-    let cancellation = LoLaSessionCancellation()
+    let cancellation: LoLaSessionCancellation
     private let send: (String) throws -> Int
     private let duplicateSocket: (() throws -> Int32)?
     private var finished = false
@@ -37,8 +37,10 @@ final class LoLaControlTerminalSession: @unchecked Sendable {
         destinationIP: String,
         sessionID: Int,
         send: @escaping (String) throws -> Int,
-        duplicateSocketForRetryResponder: (() throws -> Int32)? = nil
+        duplicateSocketForRetryResponder: (() throws -> Int32)? = nil,
+        cancellation: LoLaSessionCancellation = LoLaSessionCancellation()
     ) {
+        self.cancellation = cancellation
         self.sourceIP = sourceIP
         self.destinationIP = destinationIP
         self.sessionID = sessionID
@@ -98,7 +100,8 @@ func makeLoLaControlTerminalSession(
     configuration: ExternalConnectorSessionConfiguration,
     exchange: LoLaControlExchange,
     send: @escaping (String) throws -> Int,
-    duplicateSocketForRetryResponder: (() throws -> Int32)? = nil
+    duplicateSocketForRetryResponder: (() throws -> Int32)? = nil,
+    cancellation: LoLaSessionCancellation = LoLaSessionCancellation()
 ) throws -> LoLaControlTerminalSession {
     let sourceIP = exchange.fields["DSTIP"] ?? configuration.localHost
     let destinationIP: String
@@ -117,7 +120,8 @@ func makeLoLaControlTerminalSession(
         destinationIP: destinationIP,
         sessionID: try lolaControlSessionID(sessionID),
         send: send,
-        duplicateSocketForRetryResponder: duplicateSocketForRetryResponder
+        duplicateSocketForRetryResponder: duplicateSocketForRetryResponder,
+        cancellation: cancellation
     )
 }
 

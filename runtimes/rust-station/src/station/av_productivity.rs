@@ -36,35 +36,29 @@ pub fn estimate_tx_bandwidth_mbps(
 
 /// Apply TX preamp. level 1 = 0 dB, level 2 = +6 dB (~×2.0 linear).
 pub fn apply_tx_audio_level(pcm: &[u8], level: f64, bits: u16) -> Vec<u8> {
-    if pcm.is_empty() {
-        return Vec::new();
+    let mut out = Vec::new();
+    apply_tx_audio_level_into(pcm, level, bits, &mut out);
+    out
+}
+
+/// `apply_tx_audio_level` into a caller's buffer. Samples are signed
+/// little-endian, like the PortAudio/ALSA device formats.
+pub fn apply_tx_audio_level_into(pcm: &[u8], level: f64, bits: u16, out: &mut Vec<u8>) {
+    out.clear();
+    if level <= 1.0 || !matches!(bits, 8 | 16 | 24 | 32) {
+        out.extend_from_slice(pcm);
+        return;
     }
-    if level <= 1.0 {
-        return pcm.to_vec();
+    let gain = level.min(2.0);
+    let width = usize::from(bits / 8);
+    let peak = 1i64 << (bits - 1);
+    for sample in pcm.chunks_exact(width) {
+        let mut word = [0u8; 8];
+        word[8 - width..].copy_from_slice(sample);
+        let value = i64::from_le_bytes(word) >> (64 - bits);
+        let scaled = ((value as f64 * gain).round() as i64).clamp(-peak, peak - 1);
+        out.extend_from_slice(&scaled.to_le_bytes()[..width]);
     }
-    let gain = if level >= 2.0 { 2.0 } else { level.max(1.0) };
-    if bits == 16 {
-        let n = pcm.len() / 2;
-        let mut out = vec![0u8; n * 2];
-        for i in 0..n {
-            let sample = i16::from_le_bytes([pcm[i * 2], pcm[i * 2 + 1]]);
-            let mut v = (f64::from(sample) * gain).round() as i32;
-            v = v.clamp(-32768, 32767);
-            let b = (v as i16).to_le_bytes();
-            out[i * 2] = b[0];
-            out[i * 2 + 1] = b[1];
-        }
-        return out;
-    }
-    if bits == 8 {
-        let mut out = vec![0u8; pcm.len()];
-        // Signed, like the PortAudio/ALSA 8-bit device formats.
-        for (i, &b) in pcm.iter().enumerate() {
-            out[i] = (f64::from(b as i8) * gain).round().clamp(-128.0, 127.0) as i8 as u8;
-        }
-        return out;
-    }
-    pcm.to_vec()
 }
 
 /// Scale frame so camera content stays centered (FEAT-110-centered-scale).
@@ -92,6 +86,24 @@ pub fn centered_crop_or_scale(
         return Err(format!("buffer too short: {} < {}", data.len(), expected));
     }
 
+    let (x0, y0, crop_w, crop_h) = centered_crop((src_w, src_h), (dst_w, dst_h));
+
+    if x0 == 0 && y0 == 0 && crop_w == src_w && crop_h == src_h {
+        return Ok(resize_nn(data, src_w, src_h, dst_w, dst_h, bpp));
+    }
+
+    let mut cropped = vec![0u8; (crop_w * crop_h * bpp) as usize];
+    for row in 0..crop_h {
+        let src_off = (((y0 + row) * src_w + x0) * bpp) as usize;
+        let dst_off = (row * crop_w * bpp) as usize;
+        let row_bytes = (crop_w * bpp) as usize;
+        cropped[dst_off..dst_off + row_bytes].copy_from_slice(&data[src_off..src_off + row_bytes]);
+    }
+    Ok(resize_nn(&cropped, crop_w, crop_h, dst_w, dst_h, bpp))
+}
+
+/// The centred part of the source with the destination's aspect: x, y, width, height.
+fn centered_crop((src_w, src_h): (u32, u32), (dst_w, dst_h): (u32, u32)) -> (u32, u32, u32, u32) {
     let src_aspect = f64::from(src_w) / f64::from(src_h);
     let dst_aspect = f64::from(dst_w) / f64::from(dst_h);
     let mut crop_w = src_w;
@@ -107,19 +119,41 @@ pub fn centered_crop_or_scale(
             y0 = (src_h - crop_h) / 2;
         }
     }
+    (x0, y0, crop_w, crop_h)
+}
 
-    if x0 == 0 && y0 == 0 && crop_w == src_w && crop_h == src_h {
-        return Ok(resize_nn(data, src_w, src_h, dst_w, dst_h, bpp));
+/// Scales a raw mosaic in whole 2x2 cells, so every target site takes a source
+/// site of the same filter colour. A source without one whole cell is refused.
+pub(crate) fn scale_mosaic(
+    data: &[u8],
+    (src_w, src_h): (u32, u32),
+    (dst_w, dst_h): (u32, u32),
+    centered: bool,
+) -> Option<Vec<u8>> {
+    if dst_w == 0 || dst_h == 0 || data.len() < src_w as usize * src_h as usize {
+        return None;
     }
-
-    let mut cropped = vec![0u8; (crop_w * crop_h * bpp) as usize];
-    for row in 0..crop_h {
-        let src_off = (((y0 + row) * src_w + x0) * bpp) as usize;
-        let dst_off = (row * crop_w * bpp) as usize;
-        let row_bytes = (crop_w * bpp) as usize;
-        cropped[dst_off..dst_off + row_bytes].copy_from_slice(&data[src_off..src_off + row_bytes]);
+    let (x0, y0, crop_w, crop_h) = if centered {
+        centered_crop((src_w, src_h), (dst_w, dst_h))
+    } else {
+        (0, 0, src_w, src_h)
+    };
+    // An even offset keeps the pattern's phase.
+    let (x0, y0) = (x0 & !1, y0 & !1);
+    let (cells_x, cells_y) = (crop_w / 2, crop_h / 2);
+    if cells_x == 0 || cells_y == 0 {
+        return None;
     }
-    Ok(resize_nn(&cropped, crop_w, crop_h, dst_w, dst_h, bpp))
+    let site = |target: u32, targets: u32, cells: u32| {
+        let cell = u64::from(target / 2) * u64::from(cells) / u64::from(targets.div_ceil(2));
+        cell as u32 * 2 + target % 2
+    };
+    let mut out = Vec::with_capacity(dst_w as usize * dst_h as usize);
+    for y in 0..dst_h {
+        let row = (y0 + site(y, dst_h, cells_y)) as usize * src_w as usize;
+        out.extend((0..dst_w).map(|x| data[row + (x0 + site(x, dst_w, cells_x)) as usize]));
+    }
+    Some(out)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

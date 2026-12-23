@@ -162,20 +162,21 @@ public extension RxBufferProfile {
 }
 
 /// Captures the active receive policy, target, and observed queue high-water marks.
+/// A packet or playout counter that the producing path does not measure is left out.
 public struct RxBufferRuntimeSnapshot: Codable, Equatable, Sendable {
     public var policy: RxBufferPolicy
     public var currentTargetFrames: Int
     public var maximumObservedTargetFrames: Int
-    public var maximumObservedBufferedPackets: Int
-    public var latePackets: Int
-    public var futurePackets: Int
-    public var lostPackets: Int
-    public var fragmentLostPackets: Int
-    public var duplicatePackets: Int
-    public var reorderedPackets: Int
-    public var underruns: Int
-    public var overruns: Int
-    public var plcEvents: Int
+    public var maximumObservedBufferedPackets: Int?
+    public var latePackets: Int?
+    public var futurePackets: Int?
+    public var lostPackets: Int?
+    public var fragmentLostPackets: Int?
+    public var duplicatePackets: Int?
+    public var reorderedPackets: Int?
+    public var underruns: Int?
+    public var overruns: Int?
+    public var plcEvents: Int?
     public var hiddenGrowthDetected: Bool
     /// The most recent `maximumRetainedTargetChangeEvents` events; older ones are dropped.
     public var targetChangeEvents: [RxBufferTargetChangeEvent]
@@ -208,14 +209,14 @@ public struct RxBufferRuntimeSnapshot: Codable, Equatable, Sendable {
     public struct TargetObservation: Equatable, Sendable {
         public var currentTargetFrames: Int?
         public var maximumObservedTargetFrames: Int?
-        public var maximumObservedBufferedPackets: Int
+        public var maximumObservedBufferedPackets: Int?
         public var hiddenGrowthDetected: Bool
         public var targetChangeEvents: [RxBufferTargetChangeEvent]
 
         public init(
             currentTargetFrames: Int? = nil,
             maximumObservedTargetFrames: Int? = nil,
-            maximumObservedBufferedPackets: Int = 0,
+            maximumObservedBufferedPackets: Int? = 0,
             hiddenGrowthDetected: Bool = false,
             targetChangeEvents: [RxBufferTargetChangeEvent] = []
         ) {
@@ -228,20 +229,20 @@ public struct RxBufferRuntimeSnapshot: Codable, Equatable, Sendable {
     }
 
     public struct PacketCounters: Equatable, Sendable {
-        public var latePackets: Int
-        public var futurePackets: Int
-        public var lostPackets: Int
-        public var fragmentLostPackets: Int
-        public var duplicatePackets: Int
-        public var reorderedPackets: Int
+        public var latePackets: Int?
+        public var futurePackets: Int?
+        public var lostPackets: Int?
+        public var fragmentLostPackets: Int?
+        public var duplicatePackets: Int?
+        public var reorderedPackets: Int?
 
         public init(
-            latePackets: Int = 0,
-            futurePackets: Int = 0,
-            lostPackets: Int = 0,
-            fragmentLostPackets: Int = 0,
-            duplicatePackets: Int = 0,
-            reorderedPackets: Int = 0
+            latePackets: Int? = 0,
+            futurePackets: Int? = 0,
+            lostPackets: Int? = 0,
+            fragmentLostPackets: Int? = 0,
+            duplicatePackets: Int? = 0,
+            reorderedPackets: Int? = 0
         ) {
             self.latePackets = latePackets
             self.futurePackets = futurePackets
@@ -253,11 +254,11 @@ public struct RxBufferRuntimeSnapshot: Codable, Equatable, Sendable {
     }
 
     public struct PlayoutCounters: Equatable, Sendable {
-        public var underruns: Int
-        public var overruns: Int
-        public var plcEvents: Int
+        public var underruns: Int?
+        public var overruns: Int?
+        public var plcEvents: Int?
 
-        public init(underruns: Int = 0, overruns: Int = 0, plcEvents: Int = 0) {
+        public init(underruns: Int? = 0, overruns: Int? = 0, plcEvents: Int? = 0) {
             self.underruns = underruns
             self.overruns = overruns
             self.plcEvents = plcEvents

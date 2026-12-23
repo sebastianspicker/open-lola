@@ -94,6 +94,16 @@ parity_output_dir() {
   mktemp -d "${TMPDIR:-/tmp}/open-lola-$suffix.XXXXXX"
 }
 
+# Reject a stress-trial count that would run no comparison at all.
+parity_require_trial_count() {
+  local trials="$1"
+
+  if [[ ! "$trials" =~ ^[1-9][0-9]*$ ]]; then
+    echo "OPEN_LOLA_ULTRAGRID_PARITY_TRIALS must be a positive integer: $trials" >&2
+    exit 64
+  fi
+}
+
 # Run Docker in the foreground while ensuring its named container stops on exit or signal.
 parity_run_docker_foreground() {
   parity_docker_foreground_container_name="$1"
@@ -133,11 +143,32 @@ parity_assert_ultragrid_runtime_log() {
   parity_require_text "$label" "$path" "Audio dec stats (cumulative):"
   parity_require_text "$label" "$path" "Video dec stats (cumulative):"
   if [[ "$require_lossless_stats" == true ]]; then
-    parity_require_text "$label" "$path" "100.0000%"
-    parity_require_text "$label" "$path" "0 lost"
-    parity_require_text "$label" "$path" "0 drop"
-    parity_require_text "$label" "$path" "0 miss"
+    parity_require_lossless_stats "$label" "$path"
   fi
+}
+
+# Parse every packet and video count with the metrics parsers; any loss, drop or miss fails.
+parity_require_lossless_stats() {
+  local label="$1"
+  local path="$2"
+
+  python3 - "$parity_lib_dir/write-ultragrid-parity-metrics.py" "$path" <<'PY' ||
+import runpy
+import sys
+from pathlib import Path
+
+parsers = runpy.run_path(sys.argv[1])
+text = parsers["load_runtime_text"](Path(sys.argv[2]))
+packets = parsers["packet_totals_from_text"](text).values()
+videos = [video for video in map(parsers["video_decode_from_text"], text.splitlines()) if video]
+lossless = (
+    bool(packets and videos)
+    and all(totals["lost"] == 0 and totals["minPercent"] == 100.0 for totals in packets)
+    and all(video["dropped"] == 0 and video["missed"] == 0 for video in videos)
+)
+sys.exit(0 if lossless else 1)
+PY
+    fail "$label lacks lossless statistics (lost, drop and miss must all be 0): $path"
 }
 
 # Return success only when a log exists and contains every requested marker.

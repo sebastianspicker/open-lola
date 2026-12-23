@@ -19,9 +19,9 @@ struct VideoTransportReportMetrics {
     var streamBandwidth: Double
     var audioPriorityProtected: Bool?
     var audioPriorityEvidence: VideoAudioPriorityEvidence
-    var frameAge: UdpPcmPacketAgeMetrics
+    var frameAge: UdpPcmPacketAgeMetrics?
     var audioRouteAge: UdpPcmPacketAgeMetrics
-    var avOffset: UdpPcmPacketAgeMetrics
+    var avOffset: UdpPcmPacketAgeMetrics?
     var avJitter: UdpPcmPacketAgeMetrics
     var drift: MediaClockDriftEstimate
 }
@@ -55,8 +55,8 @@ func videoTransportReportMetrics(
     context: VideoTransportRunContext
 ) -> VideoTransportReportMetrics {
     let audioImpact = videoTransportModelledAudioImpactMetrics()
-    let frameAge = context.frameAges.metrics
-    let avOffset = abs(frameAge.p50Microseconds - audioImpact.baselineCallbackP99Microseconds)
+    let frameAge = context.frameAges.samples.isEmpty ? nil : context.frameAges.metrics
+    let avOffset = frameAge.map { abs($0.p50Microseconds - audioImpact.baselineCallbackP99Microseconds) }
     return VideoTransportReportMetrics(
         framesScheduled: videoTransportTotalFramesScheduled(context.streamStates),
         framesGenerated: videoTransportTotalFramesGenerated(context.streamStates),
@@ -74,7 +74,7 @@ func videoTransportReportMetrics(
         audioPriorityEvidence: .notMeasured,
         frameAge: frameAge,
         audioRouteAge: videoTransportAudioRouteAgeMetrics(audioImpact),
-        avOffset: videoTransportConstantPacketAgeMetrics(avOffset),
+        avOffset: avOffset.map(videoTransportConstantPacketAgeMetrics),
         avJitter: videoTransportConstantPacketAgeMetrics(0),
         drift: videoTransportModelledDriftEstimate()
     )

@@ -16,7 +16,7 @@ extension AppOperatorPrototypePlan {
     var topologyRemotePeer: String {
         switch sessionMode {
         case .directMacPeer:
-            return macB?.peerID ?? "remote Mac"
+            return macB?.peerID ?? "second peer"
         case .windowsLoLa:
             return "Windows LoLa"
         case .jackTrip, .ultraGrid:

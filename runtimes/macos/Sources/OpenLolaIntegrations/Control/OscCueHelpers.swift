@@ -66,6 +66,30 @@ func receiveUdpOscMessage(socket: Int32, timeoutMilliseconds: Int = 1_000) throw
     return try OscCueMessage.decodePacket(data)
 }
 
+/// Waits for the cue just sent; anything else that reaches the port is dropped.
+func receiveOscCue(
+    matching sent: OscCueMessage,
+    socket: Int32,
+    timeoutMilliseconds: Int = 1_000
+) throws -> OscCueMessage {
+    let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(timeoutMilliseconds) * 1_000_000
+    while true {
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard now < deadline else {
+            throw OscCueError.receiveFailed(ETIMEDOUT)
+        }
+        do {
+            let received = try receiveUdpOscMessage(
+                socket: socket,
+                timeoutMilliseconds: Int((deadline - now) / 1_000_000) + 1
+            )
+            if received == sent { return received }
+        } catch is OscCuePacketError {
+            continue
+        }
+    }
+}
+
 private func waitForUdpOscRead(socket: Int32, timeoutMilliseconds: Int) throws {
     var readSet = fd_set()
     openLolaFDZero(&readSet)

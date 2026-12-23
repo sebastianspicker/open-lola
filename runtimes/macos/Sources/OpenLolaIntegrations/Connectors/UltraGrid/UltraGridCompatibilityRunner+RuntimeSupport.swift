@@ -6,38 +6,6 @@ import OpenLolaMediaPlatform
 // Binds UltraGrid media transport, coordinates paired transmit and receive, and records runtime outcomes.
 import Foundation
 
-final class UltraGridGeneratedDatagramLedger: @unchecked Sendable {
-    private let lock = NSLock()
-    private let evidenceLimit = 256
-    private let observer: UltraGridIncrementalReceiveObserver
-    private var attemptedDatagramCount = 0
-    private var evidence: [UltraGridCompatibilityDatagram] = []
-
-    init(encryptionConfiguration: UltraGridEncryptionConfiguration?) {
-        observer = UltraGridIncrementalReceiveObserver(
-            encryptionConfiguration: encryptionConfiguration
-        )
-    }
-
-    func record(_ datagram: UltraGridCompatibilityDatagram) {
-        lock.lock()
-        attemptedDatagramCount += 1
-        observer.record(datagram)
-        if evidence.count < evidenceLimit { evidence.append(datagram) }
-        lock.unlock()
-    }
-
-    func observationSummary() -> UltraGridIncrementalReceiveSummary {
-        observer.finish()
-    }
-
-    func snapshot() -> (attempted: Int, evidence: [UltraGridCompatibilityDatagram]) {
-        lock.lock()
-        defer { lock.unlock() }
-        return (attemptedDatagramCount, evidence)
-    }
-}
-
 extension UltraGridCompatibilityRunner {
     struct RuntimeMediaAnalysis {
         var lost: Int
@@ -50,35 +18,18 @@ extension UltraGridCompatibilityRunner {
         var videoFrameRecoveryFailed: Bool
     }
 
-    struct RuntimeSequenceAnalysis {
-        var lost: Int
-        var duplicates: Int
-        var outOfOrder: Int
-        var ssrcChanges: Int
-        var timestampRegressions: Int
-        var jitterLikeArrivalDeltaChanges: Int
-    }
-
-    struct RuntimeSequenceTimingAnalysis {
-        var outOfOrder: Int
-        var timestampRegressions: Int
-        var jitterLikeArrivalDeltaChanges: Int
-    }
-
-    struct VideoFrameReassemblyAnalysis {
-        var failureCount: Int
-        var recoveryFailed: Bool
-    }
-
     struct RuntimeMediaExchange {
         var expectedReceiveCount: Int
         var transmittedDatagramCount: Int
         var receivedDatagrams: [UltraGridCompatibilityDatagram]
         var receivedDatagramCount: Int
         var reportDatagrams: [UltraGridCompatibilityDatagram]
-        var incrementalAnalysis: RuntimeMediaAnalysis?
-        var incrementalSink: ExternalConnectorMediaSinkReport?
-        var rejectedDatagramCount = 0
+        var receiveSummary: UltraGridIncrementalReceiveSummary?
+        var refusals = ExternalConnectorRefusals()
+        var senderTakeoverCount = 0
+        var totals: UltraGridStreamTotals?
+        var attemptedDatagramCount = 0
+        var videoSendFailure: String?
     }
 
     struct RuntimeEvidenceSummary {
@@ -99,6 +50,11 @@ extension UltraGridCompatibilityRunner {
         var observedEvidenceClasses: [ExternalConnectorEvidenceClass]
         var missingEvidenceClassesForPass: [ExternalConnectorEvidenceClass]
         var runtimeError: String?
+        var stoppedBeforeTransmission = false
+        var refusals = ExternalConnectorRefusals()
+        var senderTakeoverCount = 0
+        var totals: UltraGridStreamTotals?
+        var tallies = UltraGridReceiveTallies()
     }
 
     struct RuntimeMediaExchangeRequest {
@@ -112,6 +68,7 @@ extension UltraGridCompatibilityRunner {
         var audioPlayout: (any UltraGridReceiveAudioPlayout)?
         var durationDeadline: UltraGridRuntimeDeadline?
         var clock: (any UltraGridMonotonicClock)?
+        var cancellation: LoLaSessionCancellation?
     }
 
     static func mediaProviderLifecycle(
@@ -145,7 +102,8 @@ extension UltraGridCompatibilityRunner {
             previewAdapter: request.previewAdapter,
             audioPlayout: request.audioPlayout,
             durationDeadline: request.durationDeadline,
-            clock: request.clock
+            clock: request.clock,
+            cancellation: request.cancellation
         ).run()
     }
 
@@ -159,7 +117,7 @@ extension UltraGridCompatibilityRunner {
                 height: configuration.videoHeight,
                 bitsPerPixel: configuration.videoBitsPerPixel
             )
-            let fragmentBytes = 1_200 - UltraGridVideoRawFragmentPayload.headerByteCount
+            let fragmentBytes = ultraGridVideoFragmentByteCount
             let fragments = (frameBytes + fragmentBytes - 1) / fragmentBytes
             perPacket += fragments + (configuration.ultraGridFECMode == .singleParity ? 1 : 0)
         }
@@ -198,10 +156,26 @@ extension UltraGridCompatibilityRunner {
         expectedReceiveCount: Int,
         receivedDatagramCount: Int,
         analysis: RuntimeMediaAnalysis,
-        sink: ExternalConnectorMediaSinkReport
+        sink: ExternalConnectorMediaSinkReport,
+        stopped: Bool = false,
+        videoSendFailure: String? = nil,
+        tallies: UltraGridReceiveTallies = UltraGridReceiveTallies(),
+        refusals: ExternalConnectorRefusals = ExternalConnectorRefusals()
     ) -> String? {
+        if configuration.usesDurationBoundedRuntime, !configuration.dryRun, configuration.role.receives {
+            let errors = ExternalConnectorReceiveJudgement.errors(
+                connector: "UltraGrid",
+                durationSeconds: configuration.durationSeconds,
+                receivedDatagramCount: receivedDatagramCount,
+                refusals: refusals,
+                streams: receiveStreams(configuration, tallies),
+                stopped: stopped
+            ) + [videoSendFailure].compactMap { $0 }
+            return errors.isEmpty ? nil : errors.joined(separator: "; ")
+        }
         let errors = [
-            receiveCountError(
+            // A stopped session has not failed to receive what there was no time for.
+            stopped ? nil : receiveCountError(
                 configuration: configuration,
                 expectedReceiveCount: expectedReceiveCount,
                 receivedDatagramCount: receivedDatagramCount,
@@ -209,9 +183,33 @@ extension UltraGridCompatibilityRunner {
             ),
             rejectedSinkError(sink),
             videoRecoveryError(analysis),
-            videoReassemblyError(analysis)
+            videoReassemblyError(analysis),
+            videoSendFailure
         ].compactMap { $0 }
         return errors.isEmpty ? nil : errors.joined(separator: "; ")
+    }
+
+    private static func receiveStreams(
+        _ configuration: ExternalConnectorSessionConfiguration,
+        _ tallies: UltraGridReceiveTallies
+    ) -> [ExternalConnectorReceiveJudgement.Stream] {
+        var streams: [ExternalConnectorReceiveJudgement.Stream] = []
+        if configuration.mediaMode.hasAudio {
+            streams.append(.init(
+                unit: "audio blocks",
+                expected: tallies.audioBlocksExpected,
+                usable: tallies.audioBlocksUsable,
+                minimumSample: ExternalConnectorReceiveJudgement.minimumAudioSample(configuration)
+            ))
+        }
+        if configuration.mediaMode.hasVideo {
+            streams.append(.init(
+                unit: "video frames",
+                expected: tallies.videoFramesExpected,
+                usable: tallies.videoFramesUsable
+            ))
+        }
+        return streams
     }
 
     static func rejectedSinkError(_ sink: ExternalConnectorMediaSinkReport) -> String? {
@@ -261,11 +259,8 @@ extension UltraGridCompatibilityRunner {
         UltraGridRuntimeMediaReportBuilder(context: context).report()
     }
 
+    /// A configured peer limits the sender in every topology role.
     static func receivePeer(_ configuration: ExternalConnectorSessionConfiguration) -> String {
-        if configuration.ultraGridTopologyMode == .serverClient,
-           configuration.ultraGridTopologyRole == .server {
-            return "0.0.0.0"
-        }
         return configuration.peer.isEmpty ? "0.0.0.0" : configuration.peer
     }
 

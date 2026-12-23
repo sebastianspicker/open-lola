@@ -22,6 +22,8 @@ struct LoLaRetryResponderFailure: Error, CustomStringConvertible {
 /// Thread-safe record of what the retry responder hit after it started, read
 /// by the session runner when it writes the report.
 final class LoLaControlRetryResponderMonitor: @unchecked Sendable {
+    /// Held by the responder loop until it has closed its socket.
+    let loopRunning = DispatchGroup()
     private let lock = NSLock()
     private var errorCount = 0
     private var consecutiveFailures = 0

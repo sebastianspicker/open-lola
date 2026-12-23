@@ -11,7 +11,6 @@ public enum ExternalConnectorConnectionPlanRunner {
     public static func run(
         configuration: ExternalConnectorConnectionPlanConfiguration
     ) throws -> ExternalConnectorConnectionPlanReport {
-        try validateRawLinkConfiguration(configuration)
         let endpoints = try connectionEndpointRoles(configuration).map {
             try endpoint(configuration, side: $0.side, direction: .bidirectional, role: $0.role)
         }
@@ -85,10 +84,16 @@ public enum ExternalConnectorConnectionPlanRunner {
   input.videoCapture = configuration.videoCapture
   input.videoDisplay = configuration.videoDisplay
   input.sessionID = configuration.sessionID
-  input.rawLinkInterface = rawLinkInterface(configuration, side: context.side)
-  input.sourceMAC = rawLinkSourceMAC(configuration, side: context.side, role: context.role)
-  input.destinationMAC = rawLinkDestinationMAC(configuration, side: context.side, role: context.role)
+  // Both LoLa ends are tx-rx, which initiates by default; one of them has to wait for the other.
+  let isResponder = configuration.connector == .lola && context.side == .remote
+  input.lolaControlSide = isResponder ? .responder : nil
+  // By default a responder waits only as long as its session lasts, too short to start two computers by hand.
+  let startWindowSeconds = 30
+  input.handshakeTimeoutSeconds =
+      isResponder && configuration.durationSeconds < startWindowSeconds ? startWindowSeconds : nil
   input.mediaPacketCount = configuration.mediaPacketCount
+  // LoLa counts packets; the others would send one packet and end.
+  input.durationBoundedRuntime = configuration.connector == .lola ? nil : true
   input.fullDuplex = true
   input.ultraGridTopologyMode = configuration.ultraGridTopologyMode
   input.ultraGridTopologyRole = ultraGridTopologyRole(configuration, side: context.side)
@@ -107,6 +112,9 @@ public enum ExternalConnectorConnectionPlanRunner {
         }
         if session.controlPort > 0 {
             command += ["--control-port", String(session.controlPort)]
+        }
+        if session.durationBoundedRuntime == true {
+            command += ["--duration-bounded-runtime", "true"]
         }
         if session.connector == .jackTrip, let peerAudioPort = session.peerAudioPort {
             command += ["--peer-audio-port", String(peerAudioPort)]
@@ -143,8 +151,10 @@ public enum ExternalConnectorConnectionPlanRunner {
         to command: inout [String]
     ) {
         if session.connector == .jackTrip {
+            if let depth = session.jackTrip.playoutTargetBlocks {
+                command += ["--jacktrip-queue-depth", String(depth)]
+            }
             command += [
-                "--jacktrip-queue-depth", String(session.jackTrip.queueDepth),
                 "--jacktrip-redundancy", String(session.jackTrip.redundancy),
                 "--jacktrip-bit-resolution", String(session.jackTrip.bitResolutionBits),
                 "--jacktrip-audio-backend", session.jackTrip.audioBackend.rawValue,
@@ -180,16 +190,11 @@ public enum ExternalConnectorConnectionPlanRunner {
         to command: inout [String]
     ) {
         command += ["--media-packets", String(session.mediaPacketCount)]
-        if let rawLinkInterface = session.rawLinkInterface {
-            command += ["--raw-link-interface", rawLinkInterface]
-            if session.role.transmits,
-               let sourceMAC = session.sourceMAC,
-               let destinationMAC = session.destinationMAC {
-                command += [
-                    "--source-mac", ethernetAddressCLIValue(sourceMAC),
-                    "--destination-mac", ethernetAddressCLIValue(destinationMAC)
-                ]
-            }
+        if let controlSide = session.lolaControlSide {
+            command += ["--lola-control-side", controlSide.rawValue]
+        }
+        if let handshakeTimeout = session.handshakeTimeoutSeconds {
+            command += ["--handshake-timeout", String(handshakeTimeout)]
         }
     }
 
@@ -220,21 +225,13 @@ public enum ExternalConnectorConnectionPlanRunner {
         peerKnownFullDuplex: Bool,
         to command: inout [String]
     ) {
-        if shouldAppendUltraGridAudioCapture(session, peerKnownFullDuplex: peerKnownFullDuplex),
+        if shouldAppendAudioCapture(session, peerKnownFullDuplex: peerKnownFullDuplex),
            let audioCapture = session.audioCapture {
             command += ["--audio-capture", audioCapture]
         }
-        if shouldAppendUltraGridAudioPlayback(session, peerKnownFullDuplex: peerKnownFullDuplex),
+        if shouldAppendAudioPlayback(session, peerKnownFullDuplex: peerKnownFullDuplex),
            let audioPlayback = session.audioPlayback {
             command += ["--audio-playback", audioPlayback]
-        }
-        if session.connector == .jackTrip, session.mediaMode.hasAudio {
-            if let audioCapture = session.audioCapture {
-                command += ["--audio-capture", audioCapture]
-            }
-            if let audioPlayback = session.audioPlayback {
-                command += ["--audio-playback", audioPlayback]
-            }
         }
     }
 

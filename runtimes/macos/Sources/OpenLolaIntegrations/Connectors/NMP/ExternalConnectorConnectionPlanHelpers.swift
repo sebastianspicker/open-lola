@@ -96,6 +96,11 @@ func connectionPlanPort(
     kind: ExternalConnectorConnectionPlanPortKind
 ) throws -> UInt16 {
     let basePort = configuredPort ?? defaultConnectionPlanPort(for: connector, kind: kind)
+    // LoLa and UltraGrid send to the port they receive on, and so does the UltraGrid video beside JackTrip.
+    // Only JackTrip audio is told its peer's port.
+    guard connector == .jackTrip, kind != .video else {
+        return basePort
+    }
     return try sideScopedPort(basePort, side: side, label: kind.argumentLabel)
 }
 
@@ -119,21 +124,19 @@ func mediaArgumentPeerKnownFullDuplex(_ session: ExternalConnectorSessionConfigu
         && (session.connector == .mvtpUltraGrid || session.connector == .jackTrip)
 }
 
-func shouldAppendUltraGridAudioCapture(
+func shouldAppendAudioCapture(
     _ session: ExternalConnectorSessionConfiguration,
     peerKnownFullDuplex: Bool
 ) -> Bool {
     (session.role.transmits || peerKnownFullDuplex)
-        && session.connector == .mvtpUltraGrid
         && session.mediaMode.hasAudio
 }
 
-func shouldAppendUltraGridAudioPlayback(
+func shouldAppendAudioPlayback(
     _ session: ExternalConnectorSessionConfiguration,
     peerKnownFullDuplex: Bool
 ) -> Bool {
     (session.role.receives || peerKnownFullDuplex)
-        && session.connector == .mvtpUltraGrid
         && session.mediaMode.hasAudio
 }
 
@@ -154,7 +157,8 @@ func shouldAppendVideoDisplay(
 func connectionEndpointRoles(
     _ configuration: ExternalConnectorConnectionPlanConfiguration
 ) -> [(side: ExternalConnectorConnectionSide, role: ExternalConnectorSessionRole)] {
-    if configuration.connector == .jackTrip {
+    // A hub is only described, never run, so its server and client keep one role each.
+    if configuration.connector == .jackTrip, configuration.jackTrip.topologyMode == .hubVirtualStudio {
         return [(.local, .rx), (.remote, .tx)]
     }
     if configuration.connector == .mvtpUltraGrid, configuration.ultraGridTopologyMode == .serverClient {
@@ -167,7 +171,8 @@ func expectedConnectionEndpointSet(
     connector: ExternalConnectorKind,
     endpoints: [ExternalConnectorConnectionEndpoint]
 ) -> Set<String> {
-    if connector == .jackTrip {
+    // Also what earlier releases planned for two direct JackTrip peers; their reports still load.
+    if connector == .jackTrip, endpoints.contains(where: { $0.role != .txRx }) {
         return Set(["local-bidirectional-rx", "remote-bidirectional-tx"])
     }
     if connector == .mvtpUltraGrid,
@@ -202,6 +207,7 @@ func jackTripRunConfiguration(
     }
     return JackTripRunConfiguration { input in
         input.queueDepth = configuration.jackTrip.queueDepth
+        input.queueDepthRequested = configuration.jackTrip.queueDepthRequested
         input.redundancy = configuration.jackTrip.redundancy
         input.bitResolutionBits = configuration.jackTrip.bitResolutionBits
         input.audioBackend = configuration.jackTrip.audioBackend
@@ -232,9 +238,8 @@ func connectionPlanNotes(_ connector: ExternalConnectorKind) -> String {
     if connector == .jackTrip {
         return [
             "Bidirectional JackTrip A/V connection plan.",
-            "It emits a P2P server endpoint and a P2P client endpoint so the audio leg follows",
-            "JackTrip-to-JackTrip launch semantics; PASS still requires both peers to run",
-            "and measured route/media evidence to be attached."
+            "It emits one endpoint command for each computer. The audio runs inside open-lola;",
+            "PASS still requires both peers to run and measured route/media evidence to be attached."
         ].joined(separator: " ")
     }
     return [
@@ -244,21 +249,15 @@ func connectionPlanNotes(_ connector: ExternalConnectorKind) -> String {
     ].joined(separator: " ")
 }
 
+/// Only the video program of JackTrip is started as a process; everything else runs inside open-lola.
 func preflightCommand(_ configuration: ExternalConnectorConnectionPlanConfiguration) -> [String]? {
-    guard configuration.connector != .lola, configuration.connector != .mvtpUltraGrid else {
+    guard configuration.connector == .jackTrip, configuration.mediaMode.hasVideo else {
         return nil
     }
-    var command = [
+    return [
         "external-connector-executable-preflight-run", "--output",
         connectionPlanPreflightOutputPath(configuration),
-        "--connector", connectorCLIValue(configuration.connector)
+        "--connector", connectorCLIValue(.mvtpUltraGrid),
+        "--ultragrid-executable", configuration.videoExecutable ?? "uv"
     ]
-    if configuration.connector == .jackTrip {
-        command += ["--jacktrip-executable", configuration.executable ?? "jacktrip"]
-    }
-    let ultraGridExecutable = configuration.connector == .mvtpUltraGrid
-        ? configuration.executable ?? "uv"
-        : configuration.videoExecutable ?? "uv"
-    command += ["--ultragrid-executable", ultraGridExecutable]
-    return command
 }

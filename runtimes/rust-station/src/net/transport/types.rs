@@ -59,8 +59,8 @@ pub enum TransportError {
     Npcap(String),
     #[error("media transport backpressure: {0}")]
     Backpressure(String),
-    /// A send fault expected to clear by itself (no buffers, no route yet,
-    /// refused by a peer that is restarting). The datagram is dropped.
+    /// A fault expected to clear by itself (no buffers, no route yet, refused by
+    /// a peer that is restarting). A datagram being sent is dropped.
     #[error("media transport transient fault: {0}")]
     Transient(String),
 }
@@ -78,29 +78,56 @@ impl TransportError {
     }
 }
 
-/// How long every send may keep failing with a transient fault before the
-/// fault is treated as a dead path rather than a passing one.
-const SUSTAINED_SEND_FAULT_LIMIT: Duration = Duration::from_secs(2);
+/// How long sends, or receives, may keep failing with a transient fault before
+/// the fault is treated as a dead path rather than a passing one.
+const SUSTAINED_FAULT_LIMIT: Duration = Duration::from_secs(2);
 
-/// A transient fault is a per-datagram drop until it has persisted for
-/// `SUSTAINED_SEND_FAULT_LIMIT` without a single successful send; a path
-/// that stays down (firewall deny, dead route) then fails the session
-/// instead of silently dropping all media.
+/// A transient fault costs one datagram, or one empty poll, until it has
+/// persisted for `SUSTAINED_FAULT_LIMIT` without a single success; a path that
+/// stays down (firewall deny, dead route) then fails the session instead of
+/// silently dropping all media.
 #[derive(Debug, Default)]
-pub(crate) struct SendFaultTimer {
-    /// When the current run of consecutive transient send faults began.
+pub(crate) struct FaultTimer {
+    /// When the current run of consecutive transient faults began.
     since: Option<Instant>,
 }
 
-impl SendFaultTimer {
+impl FaultTimer {
     pub(crate) fn classify(&mut self, error: TransportError) -> TransportError {
+        self.classify_as("sends", error)
+    }
+
+    /// The receive side of `classify`: a transient fault is counted in `faults`
+    /// and reads as an empty socket, and a poll that works ends the run.
+    pub(crate) fn absorb_receive(
+        &mut self,
+        received: Result<DatagramPoll, TransportError>,
+        faults: &mut u64,
+    ) -> Result<DatagramPoll, TransportError> {
+        match received {
+            Ok(poll) => {
+                self.clear();
+                Ok(poll)
+            }
+            Err(error @ TransportError::Transient(_)) => {
+                *faults += 1;
+                match self.classify_as("receives", error) {
+                    TransportError::Transient(_) => Ok(DatagramPoll::Empty),
+                    lasting => Err(lasting),
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn classify_as(&mut self, direction: &str, error: TransportError) -> TransportError {
         let TransportError::Transient(detail) = &error else {
             return error;
         };
         let since = *self.since.get_or_insert_with(Instant::now);
-        if since.elapsed() >= SUSTAINED_SEND_FAULT_LIMIT {
+        if since.elapsed() >= SUSTAINED_FAULT_LIMIT {
             return TransportError::Io(format!(
-                "media sends have failed for {SUSTAINED_SEND_FAULT_LIMIT:?}: {detail}"
+                "media {direction} have failed for {SUSTAINED_FAULT_LIMIT:?}: {detail}"
             ));
         }
         error
@@ -111,8 +138,8 @@ impl SendFaultTimer {
     }
 }
 
-/// Raw OS errors that a datagram sender treats as a dropped packet instead of
-/// a failed session: ENOBUFS, EHOSTUNREACH, ENETUNREACH, ENETDOWN, EHOSTDOWN,
+/// Raw OS errors that media treats as a passing fault instead of a failed
+/// session: ENOBUFS, EHOSTUNREACH, ENETUNREACH, ENETDOWN, EHOSTDOWN,
 /// ECONNREFUSED, ECONNRESET, EPERM and EINTR.
 #[cfg(unix)]
 pub(crate) fn is_transient_os_error(code: i32) -> bool {
@@ -131,11 +158,12 @@ pub(crate) fn is_transient_os_error(code: i32) -> bool {
 }
 
 /// Winsock equivalents (WSAEINTR, WSAENETDOWN, WSAENETUNREACH, WSAECONNRESET,
-/// WSAENOBUFS, WSAECONNREFUSED, WSAEHOSTDOWN, WSAEHOSTUNREACH, WSAEACCES).
+/// WSAENOBUFS, WSAECONNREFUSED, WSAEHOSTDOWN, WSAEHOSTUNREACH, WSAEACCES,
+/// WSAENETRESET).
 #[cfg(windows)]
 pub(crate) fn is_transient_os_error(code: i32) -> bool {
     [
-        10004, 10050, 10051, 10054, 10055, 10061, 10064, 10065, 10013,
+        10004, 10050, 10051, 10052, 10054, 10055, 10061, 10064, 10065, 10013,
     ]
     .contains(&code)
 }

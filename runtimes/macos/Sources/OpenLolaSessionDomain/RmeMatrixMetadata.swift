@@ -103,10 +103,6 @@ public struct RmeMatrixMetadataSnapshot: Codable, Equatable, Sendable {
     public var routes: [RmeMatrixRouteMetadata]
     public var notes: String
 
-    public var requiresMetadataForPlayback: Bool {
-        false
-    }
-
     public init(
         identity: Identity,
         provenance: Provenance,

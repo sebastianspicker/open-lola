@@ -163,7 +163,7 @@ extension RealtimeAudioEngineReport {
             (handoff.directInputBlocks, "runtime.handoff.directInputBlocks"),
             (handoff.remappedInputBlocks, "runtime.handoff.remappedInputBlocks"),
             (handoff.packetFragmentCount, "runtime.handoff.packetFragmentCount"),
-            (handoff.allocationWarnings, "runtime.handoff.allocationWarnings"),
+            (handoff.allocationWarnings ?? 0, "runtime.handoff.allocationWarnings"),
             (handoff.maximumCaptureRingOccupancyBlocks, "runtime.handoff.maximumCaptureRingOccupancyBlocks"),
             (handoff.maximumPlayoutQueueDepthBlocks, "runtime.handoff.maximumPlayoutQueueDepthBlocks")
         ] {

@@ -14,6 +14,8 @@ let atemProbeMaximumTimeoutMilliseconds = 30_000
 /// Classifies read-only ATEM reachability and probe health.
 public enum AtemReadOnlyHealth: String, Codable, Equatable, Sendable {
     case connected
+    /// The host answered, but the TCP port is closed.
+    case refused
     case unavailable
     case timeout
     case error

@@ -97,7 +97,8 @@ struct IntegratedAvReportDraft {
     var capturedAt: String
     var runMode: ReportRunMode
     var durationSeconds: Double
-    var runWindow: IntegratedAvRunWindowEvidence?
+    /// Only the synthetic smoke fills callback times and frame counters with source-validation constants.
+    var usesModelledConstants: Bool
     var proof: IntegratedProofEvidence?
     var baselineReportId: String
     var videoTransportReport: VideoTransportReport?
@@ -110,8 +111,7 @@ func makeIntegratedAvReport(_ draft: IntegratedAvReportDraft) -> IntegratedAvRep
             title: draft.title,
             capturedAt: draft.capturedAt,
             runMode: draft.runMode,
-            durationSeconds: draft.durationSeconds,
-            runWindow: draft.runWindow
+            durationSeconds: draft.durationSeconds
         ),
         sync: .audioMaster,
         evidence: IntegratedAvReport.Evidence(
@@ -123,11 +123,13 @@ func makeIntegratedAvReport(_ draft: IntegratedAvReportDraft) -> IntegratedAvRep
             ),
             audio: makeIntegratedAudioMetrics(
                 baselineReportId: draft.baselineReportId,
-                measured: draft.runMode == .measured
+                measured: draft.runMode == .measured,
+                usesModelledConstants: draft.usesModelledConstants
             ),
             video: makeIntegratedVideoMetrics(
                 durationSeconds: draft.durationSeconds,
-                videoTransportReport: draft.videoTransportReport
+                videoTransportReport: draft.videoTransportReport,
+                usesModelledConstants: draft.usesModelledConstants
             ),
             systemLoad: makeIntegratedSystemLoadMetrics(
                 videoTransportReport: draft.videoTransportReport,
@@ -136,25 +138,32 @@ func makeIntegratedAvReport(_ draft: IntegratedAvReportDraft) -> IntegratedAvRep
             proof: draft.proof
         ),
         verdict: .partial,
-        notes: makeIntegratedAvNotes(videoTransportReport: draft.videoTransportReport)
+        notes: makeIntegratedAvNotes(
+            videoTransportReport: draft.videoTransportReport,
+            usesModelledConstants: draft.usesModelledConstants
+        )
     )
 }
 
 // A measured run has no audio-lane sampler yet, so its packet health is reported as not measured;
 // only the synthetic smoke keeps the deterministic source-validation values.
-func makeIntegratedAudioMetrics(baselineReportId: String, measured: Bool) -> IntegratedAudioMetrics {
+func makeIntegratedAudioMetrics(
+    baselineReportId: String,
+    measured: Bool,
+    usesModelledConstants: Bool
+) -> IntegratedAudioMetrics {
     IntegratedAudioMetrics(
         verdicts: IntegratedAudioMetrics.Verdicts(
             baselineRouteReportId: baselineReportId,
             baselineVerdict: .partial,
             integratedVerdict: .partial
         ),
-        callbackTiming: IntegratedAudioMetrics.CallbackTiming(
+        callbackTiming: usesModelledConstants ? IntegratedAudioMetrics.CallbackTiming(
             baselineP99Microseconds: SourceValidationMetrics.callback.p99Microseconds,
             integratedP99Microseconds: SourceValidationMetrics.callback.p99Microseconds,
             baselineMaxMicroseconds: SourceValidationMetrics.callback.maxMicroseconds,
             integratedMaxMicroseconds: SourceValidationMetrics.callback.maxMicroseconds
-        ),
+        ) : .notMeasured,
         playoutTargets: IntegratedAudioMetrics.PlayoutTargets(
             baselineFrames: 32,
             integratedFrames: 32
@@ -186,22 +195,33 @@ func makeIntegratedSystemLoadMetrics(
     )
 }
 
-func makeIntegratedAvNotes(videoTransportReport: VideoTransportReport?) -> String {
+func makeIntegratedAvNotes(videoTransportReport: VideoTransportReport?, usesModelledConstants: Bool) -> String {
+    let unmeasured = usesModelledConstants ? "" : " This command runs no media: audio callback times, "
+        + "video frame-order counts, rendered stale frames and the run window were not measured, and "
+        + "durationSeconds is the requested one."
     if videoTransportReport == nil {
-        return "Synthetic integrated A/V report; no 30-minute hardware stress run."
+        return "Synthetic integrated A/V report; no 30-minute hardware stress run." + unmeasured
     }
     return "Measured partial integrated A/V aggregate from a video transport report. Audio baseline, "
         + "RME hardware, Blackmagic/ATEM source, external control, and 30-minute physical evidence "
         + "remain required for PASS. Audio packet health and CPU/GPU load were not measured; "
         + "systemLoad.networkMegabitsPerSecond is a video-format estimate, not a measured rate."
+        + unmeasured
 }
 
 func makeIntegratedVideoMetrics(
     durationSeconds: Double,
-    videoTransportReport: VideoTransportReport?
+    videoTransportReport: VideoTransportReport?,
+    usesModelledConstants: Bool
 ) -> IntegratedVideoMetrics {
     guard let videoTransportReport else {
-        return makeSyntheticIntegratedVideoMetrics(durationSeconds: durationSeconds)
+        var metrics = makeSyntheticIntegratedVideoMetrics(durationSeconds: durationSeconds)
+        if !usesModelledConstants {
+            metrics.frameTiming.nonMonotonicTimestampCount = nil
+            metrics.frameTiming.duplicateFrameIdentityCount = nil
+            metrics.renderSync.staleFramesRendered = nil
+        }
+        return metrics
     }
 
     return IntegratedVideoMetrics(
@@ -219,14 +239,15 @@ func makeIntegratedVideoMetrics(
         ),
         frameTiming: makeIntegratedVideoFrameTiming(
             durationSeconds: videoTransportReport.durationSeconds,
-            frameCount: videoTransportReport.transmitted.framesSent
+            frameCount: videoTransportReport.transmitted.framesSent,
+            orderCounts: nil
         ),
         renderSync: IntegratedVideoRenderSync(
             selectionPolicy: .nearestUseful,
             staleFrameLimitMicroseconds: 100_000,
             renderedFrameAge: videoTransportReport.frameAge,
             staleFramesDropped: videoTransportReport.receiver.droppedFrames,
-            staleFramesRendered: 0,
+            staleFramesRendered: nil,
             audioHoldEvents: videoTransportReport.avSync?.audioDelayFramesAddedForVideo ?? 0
         ),
         degradation: videoTransportReport.degradation
@@ -269,7 +290,8 @@ func makeSyntheticIntegratedVideoMetrics(durationSeconds: Double) -> IntegratedV
 
 func makeIntegratedVideoFrameTiming(
     durationSeconds: Double,
-    frameCount: Int? = nil
+    frameCount: Int? = nil,
+    orderCounts: Int? = 0
 ) -> IntegratedVideoFrameTiming {
     let frameCount = frameCount ?? max(1, Int((durationSeconds * 30).rounded()))
     return IntegratedVideoFrameTiming(
@@ -279,8 +301,8 @@ func makeIntegratedVideoFrameTiming(
         lastFrameId: frameCount,
         firstFrameMonotonicNanoseconds: 0,
         lastFrameMonotonicNanoseconds: max(0, Int(durationSeconds * 1_000_000_000)),
-        nonMonotonicTimestampCount: 0,
-        duplicateFrameIdentityCount: 0
+        nonMonotonicTimestampCount: orderCounts,
+        duplicateFrameIdentityCount: orderCounts
     )
 }
 

@@ -15,7 +15,11 @@ final class AppExecutionController {
     var stderrPath: String
     var previousStdoutPath: String
     var previousStderrPath: String
+    var validationStdoutPath: String
+    var validationStderrPath: String
     var lastExitCode: Int?
+    /// How the last run ended; nil while it runs and when this app has not seen it end.
+    var lastRunEnding: AppRunEnding?
     var lastValidationExitCode: Int?
     var lastValidationResult: AppValidationResult = .unknown
     var lastValidationFinishedAt: String?
@@ -32,10 +36,18 @@ final class AppExecutionController {
 
     @ObservationIgnored var process: ManagedProcess?
     @ObservationIgnored var startedAt: String?
-    @ObservationIgnored var wasRunning = false
+    /// Command and start of the last run; `lastCommand` and `startedAt` also describe a validation.
+    @ObservationIgnored var runCommand: [String]?
+    @ObservationIgnored var runStartedAt: String?
+    /// False while a start has not touched what the earlier run left.
+    @ObservationIgnored var replacedEarlierRun = false
+    /// When the running session was launched; nil when none runs. Validating and preflight do not count.
+    @ObservationIgnored var runStartDate: Date?
     @ObservationIgnored var stopWasRequested = false
     @ObservationIgnored var executionKind: AppExecutionKind = .directMacPeer
     @ObservationIgnored var externalConnectorReportPath: String?
+    /// True until this app starts a run or drops its evidence; only then may a token left on disk be taken over.
+    @ObservationIgnored var sessionTokenMayBeRestored = true
 
     init(settings: NativeAppShellExecutionSettings = NativeAppShellExecutionSettings()) {
         self.settings = settings
@@ -44,6 +56,8 @@ final class AppExecutionController {
         self.stderrPath = logURLs.stderr.path
         self.previousStdoutPath = logURLs.previousStdout.path
         self.previousStderrPath = logURLs.previousStderr.path
+        self.validationStdoutPath = logURLs.validationStdout.path
+        self.validationStderrPath = logURLs.validationStderr.path
     }
 
     var isRunning: Bool {
@@ -68,21 +82,27 @@ final class AppExecutionController {
         return "Last validated \(lastValidationFinishedAt): \(lastValidationResult.displayTitle)"
     }
 
+    /// Whole seconds between the two dates, so time the Mac slept is counted.
+    static func elapsedSeconds(start: Date, now: Date) -> Int {
+        max(0, Int(now.timeIntervalSince(start)))
+    }
+
+    /// Leaves the last value standing once the run has ended.
+    func updateElapsedSeconds(now: Date = Date()) {
+        guard let runStartDate else {
+            return
+        }
+        elapsedSeconds = Self.elapsedSeconds(start: runStartDate, now: now)
+    }
+
     func runElapsedTimer() async {
         while !Task.isCancelled {
+            updateElapsedSeconds()
             do {
                 try await Task.sleep(for: .seconds(1))
             } catch {
                 return
             }
-            let running = isRunning
-            if running {
-                if !wasRunning {
-                    elapsedSeconds = 0
-                }
-                elapsedSeconds += 1
-            }
-            wasRunning = running
         }
     }
 
@@ -114,7 +134,7 @@ final class AppExecutionController {
         }
         switch AppRuntimeEvidenceScope.sessionTokenMatchResult(
             reportPath: trimmedPath,
-            currentSessionToken: sessionToken
+            currentSessionToken: sessionToken ?? restorableSessionToken(reportPath: trimmedPath)
         ) {
         case .match:
             break
@@ -128,11 +148,14 @@ final class AppExecutionController {
         return .ready
     }
 
+    /// The token a run of this app left beside `reportPath`, so its report can be validated after a restart.
+    func restorableSessionToken(reportPath: String) -> String? {
+        sessionTokenMayBeRestored ? AppRuntimeEvidenceScope.storedSessionToken(reportPath: reportPath) : nil
+    }
+
     func stop() {
         armedForExecution = false
         guard let process else {
-            status = "No active process."
-            phase = .idle
             return
         }
         stopWasRequested = true
@@ -170,6 +193,7 @@ final class AppExecutionController {
         lastCaptureReport = nil
         lastError = nil
         sessionToken = nil
+        sessionTokenMayBeRestored = false
         status = "Configuration changed. Revalidate before starting."
         phase = .idle
     }

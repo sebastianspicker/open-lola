@@ -42,6 +42,7 @@ enum AppSettingsCommitFeedback: Equatable {
     case saved
     case discarded
     case conflict(String)
+    case invalid
 
     init(_ result: AppSettingsDraftCommitResult) {
         switch result {
@@ -49,6 +50,8 @@ enum AppSettingsCommitFeedback: Equatable {
             self = .saved
         case .conflict(let message):
             self = .conflict(message)
+        case .invalid:
+            self = .invalid
         }
     }
 
@@ -60,6 +63,8 @@ enum AppSettingsCommitFeedback: Equatable {
             return "Discarded"
         case .conflict(let message):
             return message
+        case .invalid:
+            return "Not saved. Correct the fields listed here."
         }
     }
 
@@ -69,7 +74,7 @@ enum AppSettingsCommitFeedback: Equatable {
             return "checkmark.circle.fill"
         case .discarded:
             return "arrow.uturn.backward.circle"
-        case .conflict:
+        case .conflict, .invalid:
             return "exclamationmark.triangle.fill"
         }
     }
@@ -80,7 +85,7 @@ enum AppSettingsCommitFeedback: Equatable {
             return AppDesignSystem.stateLive
         case .discarded:
             return AppDesignSystem.stateReady
-        case .conflict:
+        case .conflict, .invalid:
             return AppDesignSystem.stateWarning
         }
     }

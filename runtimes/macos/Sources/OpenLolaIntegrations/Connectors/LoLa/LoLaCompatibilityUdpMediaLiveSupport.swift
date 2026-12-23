@@ -27,26 +27,31 @@ func receiveLoLaLiveSocketMedia(
     try bridge?.start()
     defer { bridge?.stop() }
     let counters = LoLaAudioReceiveFreshnessCounters()
-    let datagrams = try receiver.receive(
-        request: .init(
-            configuration: receiveConfiguration,
-            // A live consumer (playout or preview) needs the whole session, not the evidence quota.
-            runUntilDeadline: bridge != nil || videoDisplay != nil
-        ),
-        afterBind: { _ in },
-        // Every clustered block is admitted; the playout ring bounds the
-        // latency a burst can add. Reducing a burst to its newest block would
-        // turn ordinary arrival clustering into dropped audio.
-        audioFreshnessCounters: counters,
-        cancellation: cancellation,
-        onDatagram: {
-            videoDisplay?.consume($0)
-            try enqueueLoLaLiveAudioIfNeeded($0, audioBridge: bridge)
-        }
-    )
-    var report = try LoLaUdpMediaReceiveRunner.report(configuration: receiveConfiguration, datagrams: datagrams)
+    var report: LoLaCompatibilityMediaSessionReport
+    do {
+        let datagrams = try receiver.receive(
+            // A session runs until its time is over or it is stopped, with or without a live consumer.
+            request: .init(configuration: receiveConfiguration, runUntilDeadline: true),
+            afterBind: { _ in },
+            // Every clustered block is admitted; the playout ring bounds the
+            // latency a burst can add. Reducing a burst to its newest block would
+            // turn ordinary arrival clustering into dropped audio.
+            audioFreshnessCounters: counters,
+            cancellation: cancellation,
+            onDatagram: {
+                videoDisplay?.consume($0)
+                try enqueueLoLaLiveAudioIfNeeded($0, audioBridge: bridge)
+            }
+        )
+        report = LoLaUdpMediaReceiveRunner.liveReport(configuration: receiveConfiguration, datagrams: datagrams)
+    } catch ExternalConnectorSessionError.receiveTimedOut {
+        report = LoLaUdpMediaReceiveRunner.timeoutReport(configuration: receiveConfiguration)
+    }
+    report.countLiveSession(received: counters.snapshot)
     report.videoDisplay = videoDisplay?.finish()
-    report.notes += " " + loLaAudioReceiveFreshnessNote(counters.snapshot) + loLaLiveAudioSnapshotNote(bridge?.snapshot)
+    let audioSnapshot = bridge?.snapshot
+    report.audioSequence = audioSnapshot.map { LoLaAudioSequenceReport($0.playoutSequence) }
+    report.notes += " " + loLaAudioReceiveFreshnessNote(counters.snapshot) + loLaLiveAudioSnapshotNote(audioSnapshot)
     if let reason = cancellation?.reason {
         report.notes += " Receive ended before the session deadline: \(reason)."
     }
@@ -60,12 +65,11 @@ func enqueueLoLaLiveAudioIfNeeded(
     guard datagram.stream == .audio, let audioBridge else {
         return
     }
-    // A datagram that is not a valid audio quantum is dropped, not played and not fatal.
-    guard let body = try? LoLaCompatibilityMediaCodec.decodeAudioDatagram(datagram.payload) else {
-        return
-    }
+    // A datagram that is not a valid audio quantum is not played; the receiver counts the error.
+    let body = try LoLaCompatibilityMediaCodec.decodeAudioDatagram(datagram.payload)
     try audioBridge.enqueueLoLaPlaybackPayload(
         body.payload,
+        sequence: body.sequence,
         hostTimeNanoseconds: DispatchTime.now().uptimeNanoseconds
     )
 }
@@ -80,6 +84,7 @@ func loLaLiveAudioSnapshotNote(_ snapshot: LoLaCoreAudioLiveSnapshot?) -> String
         + "LoLa audio packet(s) for socket delivery, received \(snapshot.receivedAudioPackets) LoLa audio packet(s), "
         + "queued \(snapshot.queuedPlayoutBlocks) playout block(s), and dropped "
         + "\(snapshot.droppedPlayoutBlocks) playout block(s). "
+        + LoLaAudioSequenceReport(snapshot.playoutSequence).note
 }
 
 func loLaAudioReceiveFreshnessNote(_ snapshot: LoLaAudioReceiveFreshnessSnapshot?) -> String {

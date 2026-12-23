@@ -11,6 +11,7 @@ struct AppShellRootDependencies {
     var syntheticMetricsRefreshState: AppSyntheticMetricsRefreshState
     var refreshReport: () -> Void
     var refreshInventory: () -> Void
+    var requestStop: () -> Void
 }
 
 struct AppShellRootView: View {
@@ -24,6 +25,7 @@ struct AppShellRootView: View {
     let syntheticMetricsRefreshState: AppSyntheticMetricsRefreshState
     let refreshReport: () -> Void
     let refreshInventory: () -> Void
+    let requestStop: () -> Void
     @SceneStorage(AppStorageKeys.selectedSection) private var selectedSection = NativeAppShellSurfaceSectionID.session
     @State private var derivedSurface: AppShellDerivedSurface
     @State private var isEvidenceInspectorPresented = false
@@ -51,6 +53,7 @@ struct AppShellRootView: View {
         self.syntheticMetricsRefreshState = dependencies.syntheticMetricsRefreshState
         self.refreshReport = dependencies.refreshReport
         self.refreshInventory = dependencies.refreshInventory
+        self.requestStop = dependencies.requestStop
         self._selectedSection = SceneStorage(
             wrappedValue: initialSelectedSection,
             AppStorageKeys.selectedSection
@@ -132,9 +135,6 @@ struct AppShellRootView: View {
                 executionController.invalidateRuntimeEvidenceAfterConfigurationChange()
             }
             scheduleDerivedSurfaceRefresh()
-        }
-        .onChange(of: operatorSurface.inventory.selection) { _, selection in
-            AppShellStoredDefaults.persistLocalMediaSelection(selection)
         }
         .onChange(of: operatorSurface.remoteInventory) { _, inventory in
             AppShellStoredDefaults.persistRemoteInventory(inventory)
@@ -261,7 +261,8 @@ struct AppShellRootView: View {
             operatorSurface: $operatorSurface,
             executionController: executionController,
             plan: derivedSurface.operatorPlan,
-            sessionState: derivedSurface.sessionState
+            sessionState: derivedSurface.sessionState,
+            requestStop: requestStop
         )
         .padding(.horizontal, AppSpacing.xl)
         .padding(.vertical, AppSpacing.m)

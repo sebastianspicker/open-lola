@@ -13,7 +13,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const REQUESTED_BUFFER_COUNT: u32 = 4;
-const MINIMUM_BUFFER_COUNT: u32 = 2;
 const MAX_MAPPED_BUFFER_BYTES: usize = crate::protocol::MAX_MEDIA_FRAME_SIZE;
 const MAX_TOTAL_MAPPED_BYTES: usize = 128 * 1024 * 1024;
 
@@ -176,7 +175,10 @@ impl Camera {
                 |wait| poll_readable(file_descriptor, wait),
             )?;
             match dequeue_buffer(self.resources.file()?) {
-                Ok(buffer) => return self.process_buffer(buffer),
+                Ok(buffer) => {
+                    let newest = self.newest_ready(buffer)?;
+                    return self.process_buffer(newest);
+                }
                 Err(V4l2Error::Io { source, .. })
                     if matches!(
                         source.kind(),
@@ -189,6 +191,37 @@ impl Camera {
 
     pub(super) fn stop(&mut self) -> V4l2Result<()> {
         stop_capture(&mut self.resources, &mut self.queued, &mut self.streaming)
+    }
+
+    /// Older frames waiting behind `first` would only add their age to the video.
+    fn newest_ready(&mut self, first: Buffer) -> V4l2Result<Buffer> {
+        let limit = self.resources.buffers.len();
+        let file = self.resources.file()?;
+        let queued = &mut self.queued;
+        dequeue_newest(
+            first,
+            limit,
+            || match dequeue_buffer(file) {
+                Ok(buffer) => Ok(Some(buffer)),
+                Err(V4l2Error::Io { source, .. })
+                    if matches!(
+                        source.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    Ok(None)
+                }
+                Err(error) => Err(error),
+            },
+            |older| {
+                let index = older.index;
+                queue_buffer(file.as_raw_fd(), index).inspect_err(|_| {
+                    if let Some(flag) = queued.get_mut(index as usize) {
+                        *flag = false;
+                    }
+                })
+            },
+        )
     }
 
     fn process_buffer(&mut self, buffer: Buffer) -> V4l2Result<(Vec<u8>, String)> {
@@ -418,9 +451,9 @@ fn map_capture_buffers(file: &File, minimum_length: u32) -> V4l2Result<Vec<Mappe
         ..RequestBuffers::default()
     };
     ioctl_mut(file, VIDIOC_REQBUFS, &mut request, "VIDIOC_REQBUFS")?;
-    if !(MINIMUM_BUFFER_COUNT..=REQUESTED_BUFFER_COUNT).contains(&request.count) {
+    if !usable_buffer_count(request.count) {
         return Err(V4l2Error::InvalidFrame(format!(
-            "driver allocated {} mmap buffers; require {MINIMUM_BUFFER_COUNT}..={REQUESTED_BUFFER_COUNT}",
+            "driver allocated {} mmap buffers, outside the usable count",
             request.count
         )));
     }

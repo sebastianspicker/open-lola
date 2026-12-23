@@ -62,13 +62,12 @@ struct AppReportsView: View {
         }
 
         if let report = executionController.lastExternalConnectorReport {
-            GroupBox("LoLa evidence") {
+            let evidence = AppConnectorEvidenceBox.make(report)
+            GroupBox(evidence.title) {
                 MetricsGrid {
-                    LabeledContent("Control", value: report.lolaControl == nil ? "not measured" : "recorded")
-                    LabeledContent("Media", value: report.lolaMedia?.verdict.rawValue ?? "not measured")
-                    LabeledContent("Control port", value: "\(report.plan.controlPort)")
-                    LabeledContent("Audio port", value: "\(report.plan.audioPort)")
-                    LabeledContent("Video port", value: "\(report.plan.videoPort)")
+                    ForEach(evidence.fields, id: \.label) { field in
+                        LabeledContent(field.label, value: field.value)
+                    }
                 }
             }
         }
@@ -90,6 +89,48 @@ struct AppReportsView: View {
                 .foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+/// The evidence box of a connector report: titled by its connector, with only the fields that connector has.
+struct AppConnectorEvidenceBox: Equatable {
+    struct Field: Equatable {
+        let label: String
+        let value: String
+    }
+
+    let title: String
+    let fields: [Field]
+
+    static func make(_ report: ExternalConnectorSessionReport) -> AppConnectorEvidenceBox {
+        let plan = report.plan
+        let title: String
+        var fields: [Field] = []
+        var ports: [(String, UInt16)] = []
+        let media: MeasurementVerdict?
+        switch report.connector {
+        case .lola:
+            title = "LoLa evidence"
+            fields.append(Field(label: "Control", value: report.lolaControl == nil ? "not measured" : "recorded"))
+            media = report.lolaMedia?.verdict
+            ports = [("Control port", plan.controlPort), ("Audio port", plan.audioPort), ("Video port", plan.videoPort)]
+        case .jackTrip:
+            title = "JackTrip evidence"
+            media = report.jackTripMedia?.verdict
+            ports = [("Audio port", plan.audioPort)]
+        case .mvtpUltraGrid:
+            title = "UltraGrid evidence"
+            media = report.ultraGridMedia?.verdict
+            if plan.mediaProfile.audioEnabled {
+                ports.append(("Audio port", plan.audioPort))
+            }
+            if plan.mediaProfile.videoEnabled {
+                ports.append(("Video port", plan.videoPort))
+            }
+        }
+        fields.append(Field(label: "Media", value: media?.rawValue ?? "not measured"))
+        fields += ports.filter { $0.1 != 0 }.map { Field(label: $0.0, value: "\($0.1)") }
+        return AppConnectorEvidenceBox(title: title, fields: fields)
     }
 }
 
@@ -134,6 +175,16 @@ struct AppLogsView: View {
                     value: executionController.previousStderrPath,
                     monospaced: true
                 )
+                AppReadableMetric(
+                    label: "Validation stdout",
+                    value: executionController.validationStdoutPath,
+                    monospaced: true
+                )
+                AppReadableMetric(
+                    label: "Validation stderr",
+                    value: executionController.validationStderrPath,
+                    monospaced: true
+                )
             }
             VStack(alignment: .leading, spacing: AppSpacing.xs) {
                 HStack(spacing: AppSpacing.xs) {
@@ -143,6 +194,10 @@ struct AppLogsView: View {
                 HStack(spacing: AppSpacing.xs) {
                     openLogButton(label: "previous stdout", path: executionController.previousStdoutPath)
                     openLogButton(label: "previous stderr", path: executionController.previousStderrPath)
+                }
+                HStack(spacing: AppSpacing.xs) {
+                    openLogButton(label: "validation stdout", path: executionController.validationStdoutPath)
+                    openLogButton(label: "validation stderr", path: executionController.validationStderrPath)
                 }
                 ForEach(unavailableLogReasons, id: \.self) { reason in
                     AppDisabledControlReasonText(reason: reason)

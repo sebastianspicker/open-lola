@@ -10,12 +10,23 @@ use crate::station::monitor::NetworkMonitor;
 use crate::station::tabs::SessionTabBoard;
 use crate::ui::state::StationUIState;
 use serde_json::{json, Value};
+use settings_file::SettingsFiles;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
+mod chat;
 mod connection;
 mod productivity;
+mod session_view;
+mod settings_file;
 mod signal_desk;
+pub use chat::ChatDelivery;
+pub use session_view::*;
+pub use settings_file::SaveOutcome;
 pub use signal_desk::*;
+
+/// Folder a recording goes to when no path is given.
+pub const DEFAULT_RECORD_DIR: &str = "record_out";
+
 /// Pure logic controller — binds to real run_session / settings / live service.
 pub struct StationUIController {
     settings: StationSettings,
@@ -23,6 +34,13 @@ pub struct StationUIController {
     session_board: SessionTabBoard,
     monitor: NetworkMonitor,
     live: LiveStationService,
+    /// A chat typed while no session ran; the next one sends it.
+    unsent_chat: Option<String>,
+    settings_files: SettingsFiles,
+    /// Why the last session or start failed, until the next start.
+    session_error: Option<String>,
+    /// Log lines about ended sessions that the window has not shown yet.
+    notices: Vec<String>,
     reachability_rx: Option<Receiver<Value>>,
     check_in_progress: bool,
     ready_fingerprint: Option<u64>,
@@ -51,6 +69,10 @@ impl StationUIController {
             session_board: SessionTabBoard::new(),
             monitor: NetworkMonitor::new(),
             live,
+            unsent_chat: None,
+            settings_files: SettingsFiles::default(),
+            session_error: None,
+            notices: Vec::new(),
             reachability_rx: None,
             check_in_progress: false,
             ready_fingerprint: None,
@@ -66,6 +88,7 @@ impl StationUIController {
             device_inventory_fingerprint: None,
         };
         ctrl.sync_state_from_settings();
+        ctrl.store_active_tab();
         ctrl
     }
 
@@ -119,7 +142,6 @@ impl StationUIController {
         self.state.tx_audio_level = s.audio.tx_audio_level;
         self.state.input_offset = s.audio.input_offset;
         self.state.local_audio_loop = s.audio.local_audio_loop;
-        self.state.incomplete_frame_threshold_pct = s.video.incomplete_frame_threshold_pct;
         self.state.local_camera_index = s.video.local_camera_index;
         self.state.audio_only = s.video.audio_only;
         self.state.record_mode = s.recording.mode.clone();
@@ -143,11 +165,7 @@ impl StationUIController {
         if self.settings_are_locked() {
             return;
         }
-        self.state.remote_ip = if ip.trim().is_empty() {
-            "127.0.0.1".into()
-        } else {
-            ip.trim().into()
-        };
+        self.state.remote_ip = ip.trim().into();
         self.settings.network.remote_ip = self.state.remote_ip.clone();
     }
 
@@ -157,9 +175,9 @@ impl StationUIController {
         }
         let st = &self.state;
         let s = &mut self.settings;
-        s.network.remote_ip = st.remote_ip.clone();
-        s.network.local_ip = st.local_ip.clone();
-        s.network.bind_ip = st.bind_ip.clone();
+        s.network.remote_ip = st.remote_ip.trim().into();
+        s.network.local_ip = st.local_ip.trim().into();
+        s.network.bind_ip = st.bind_ip.trim().into();
         s.network.control_port = st.control_port;
         s.network.audio_port = st.audio_port;
         s.network.video_port = st.video_port;
@@ -174,7 +192,11 @@ impl StationUIController {
         s.video.bpp = st.video_bpp;
         s.video.bayer = st.video_bayer;
         s.recording.enabled = st.record_enabled;
-        s.recording.path = st.record_path.clone();
+        s.recording.path = if st.record_enabled && st.record_path.trim().is_empty() {
+            DEFAULT_RECORD_DIR.into()
+        } else {
+            st.record_path.clone()
+        };
         s.video.backend = match st.camera_backend.trim().to_ascii_lowercase().as_str() {
             "software" | "diagnostic" => VideoBackend::Diagnostic,
             "v4l2" => VideoBackend::V4l2,
@@ -219,7 +241,6 @@ impl StationUIController {
         s.audio.tx_audio_level = st.tx_audio_level;
         s.audio.input_offset = st.input_offset;
         s.audio.local_audio_loop = st.local_audio_loop;
-        s.video.incomplete_frame_threshold_pct = st.incomplete_frame_threshold_pct;
         s.video.local_camera_index = st.local_camera_index;
         s.video.audio_only = st.audio_only;
         s.recording.mode = st.record_mode.clone();
@@ -229,26 +250,6 @@ impl StationUIController {
         s.network.video_receive_queue_depth = st.video_receive_queue_depth;
         s.network.video_receive_prefill = st.video_receive_prefill;
         s
-    }
-
-    pub fn send_chat(&mut self, text: &str) -> Value {
-        let t = text.trim();
-        if t.is_empty() {
-            return json!({"ok": false, "error": "empty chat"});
-        }
-        self.state.chat_text = t.into();
-        if !self.state.last_chat.contains(&t.to_string()) {
-            self.state.last_chat.push(t.into());
-        }
-        if self.live.is_running() {
-            self.live.send_chat(t);
-        }
-        json!({
-            "ok": true,
-            "queued": true,
-            "chat_text": t,
-            "status": self.state.status,
-        })
     }
 
     pub fn set_record_enabled(&mut self, enabled: bool, path: Option<&str>) {
@@ -265,7 +266,13 @@ impl StationUIController {
         }
     }
 
+    /// Switch tabs; the tab left keeps the address and SID shown for it.
     pub fn select_tab(&mut self, tab_id: i32) -> Result<Value, String> {
+        if self.settings_are_locked() {
+            return Err("runtime settings are locked while a session is active".into());
+        }
+        self.session_board.get(tab_id)?;
+        self.store_active_tab();
         let tab_json = {
             let tab = self.session_board.select(tab_id)?;
             self.state.session_id = tab.session_id;
@@ -279,9 +286,21 @@ impl StationUIController {
     }
 
     pub fn enable_tab(&mut self, tab_id: i32, enabled: bool) -> Result<(), String> {
+        if self.settings_are_locked() {
+            return Err("runtime settings are locked while a session is active".into());
+        }
         self.session_board.set_enabled(tab_id, enabled)?;
         self.state.session_tabs = self.session_board.to_dict();
         Ok(())
+    }
+
+    fn store_active_tab(&mut self) {
+        let id = self.session_board.active_tab_id();
+        if let Ok(tab) = self.session_board.get_mut(id) {
+            tab.session_id = self.state.session_id;
+            tab.remote_ip = self.state.remote_ip.clone();
+        }
+        self.state.session_tabs = self.session_board.to_dict();
     }
 
     /// Start a reachability probe without blocking the egui update thread.
@@ -289,7 +308,7 @@ impl StationUIController {
         if self.reachability_rx.is_some() {
             return json!({"ok": true, "pending": true});
         }
-        let host = self.state.remote_ip.clone();
+        let host = self.state.remote_ip.trim().to_string();
         let timeout_ms = self.state.reachability_timeout_ms;
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::spawn(move || {

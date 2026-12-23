@@ -135,7 +135,8 @@ extension RealtimeAudioEngineReport {
               runtime.handoff.latePackets == 0,
               runtime.handoff.fullCaptureRingBlocks == 0,
               runtime.handoff.invalidInputBlocks == 0,
-              runtime.handoff.allocationWarnings == 0 else {
+              // Nothing counts allocations yet, so an absent count does not block; a counted one does.
+              (runtime.handoff.allocationWarnings ?? 0) == 0 else {
             throw RealtimeAudioEngineValidationError.passWithHandoffDropsOrUnderruns
         }
         guard runtime.handoff.maximumBufferedBlocks <= runtime.handoff.ringCapacityBlocks else {
@@ -215,8 +216,13 @@ extension RealtimeAudioEngineReport {
                     configurationFrames: configuration.playoutTargetFrames
                 )
             }
+            guard let bufferedPackets = observed.maximumObservedBufferedPackets else {
+                throw RealtimeAudioEngineValidationError.passWithRxBufferDegradation(
+                    "runtime.handoff.rxBuffer.maximumObservedBufferedPackets"
+                )
+            }
             guard observed.maximumObservedTargetFrames <= observed.policy.maximumTargetFrames,
-                  observed.maximumObservedBufferedPackets <= observed.policy.maximumTargetPackets,
+                  bufferedPackets <= observed.policy.maximumTargetPackets,
                   !observed.hiddenGrowthDetected else {
                 throw RealtimeAudioEngineValidationError.passWithHiddenPlayoutGrowth
             }
@@ -225,7 +231,7 @@ extension RealtimeAudioEngineReport {
     }
 
     private func requireNoPassRxBufferDegradation(_ snapshot: RxBufferRuntimeSnapshot) throws {
-        let counters: [(String, Int)] = [
+        let counters: [(String, Int?)] = [
             ("runtime.handoff.rxBuffer.latePackets", snapshot.latePackets),
             ("runtime.handoff.rxBuffer.futurePackets", snapshot.futurePackets),
             ("runtime.handoff.rxBuffer.lostPackets", snapshot.lostPackets),
@@ -236,7 +242,8 @@ extension RealtimeAudioEngineReport {
             ("runtime.handoff.rxBuffer.overruns", snapshot.overruns),
             ("runtime.handoff.rxBuffer.plcEvents", snapshot.plcEvents)
         ]
-        for (field, value) in counters where value > 0 {
+        // The engine measures every one of them, so a missing counter is no evidence.
+        for (field, value) in counters where (value ?? 1) > 0 {
             throw RealtimeAudioEngineValidationError.passWithRxBufferDegradation(field)
         }
     }

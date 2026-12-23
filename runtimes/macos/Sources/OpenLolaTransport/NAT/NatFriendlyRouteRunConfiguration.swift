@@ -215,4 +215,6 @@ public enum NatFriendlyRouteRunConfigurationError: Error, Equatable, Sendable {
     case invalidRole(String)
     case invalidMode(String)
     case conflictingPorts(String)
+    case invalidPeerID(String)
+    case unsupportedPeerCount(String)
 }

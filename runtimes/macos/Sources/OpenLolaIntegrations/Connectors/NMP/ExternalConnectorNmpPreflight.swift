@@ -18,24 +18,13 @@ public struct ExternalConnectorNmpPreflightConfiguration: Equatable, Sendable {
     }
 
     public static func parse(_ arguments: [String]) throws -> ExternalConnectorNmpPreflightConfiguration {
-        let allowed = ["--plan", "--output"]
-        var values: [String: String] = [:]
-        var index = 0
-        while index < arguments.count {
-            let argument = arguments[index]
-            guard allowed.contains(argument) else {
-                throw ExternalConnectorSessionError.unknownArgument(argument)
-            }
-            guard values[argument] == nil else {
-                throw ExternalConnectorSessionError.duplicateArgument(argument)
-            }
-            let valueIndex = index + 1
-            guard valueIndex < arguments.count, !arguments[valueIndex].hasPrefix("--") else {
-                throw ExternalConnectorSessionError.missingValue(argument)
-            }
-            values[argument] = arguments[valueIndex]
-            index += 2
-        }
+        let values = try KeyValueArgumentParser.parseValuesCheckingDuplicatesFirst(
+            arguments,
+            allowed: ["--plan", "--output"],
+            unknown: ExternalConnectorSessionError.unknownArgument,
+            duplicate: ExternalConnectorSessionError.duplicateArgument,
+            missingValue: ExternalConnectorSessionError.missingValue
+        )
         return ExternalConnectorNmpPreflightConfiguration(
             planPath: try requiredExternalConnectorValue("--plan", values),
             outputPath: try requiredExternalConnectorValue("--output", values)
@@ -60,6 +49,10 @@ public struct ExternalConnectorNmpPreflightReport: ReportValidatingArtifact, Pre
     public var results: [ExternalConnectorNmpPreflightResult]
     public var verdict: MeasurementVerdict
     public var notes: String
+
+    private enum CodingKeys: String, CodingKey {
+        case id, capturedAt, planID, planPath, results, verdict, notes
+    }
 
     public func validate() throws {
         try requireExternalConnectorSessionNonEmpty(id, "id")
@@ -88,8 +81,28 @@ public struct ExternalConnectorNmpPreflightReport: ReportValidatingArtifact, Pre
         if verdict == .pass, results.contains(where: { $0.report?.verdict == .fail }) {
             throw ExternalConnectorExecutablePreflightError.passWithFailingProbe("nmp-preflight")
         }
+        if verdict == .pass, aggregateNmpPreflightVerdict(results) != .pass {
+            throw ExternalConnectorExecutablePreflightError.passWithoutPassingProbe
+        }
         if verdict == .fail, !results.contains(where: { $0.report?.verdict == .fail }) {
             throw ExternalConnectorExecutablePreflightError.failWithoutFailingProbe
+        }
+    }
+}
+
+extension ExternalConnectorNmpPreflightReport {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        capturedAt = try container.decode(String.self, forKey: .capturedAt)
+        planID = try container.decode(String.self, forKey: .planID)
+        planPath = try container.decode(String.self, forKey: .planPath)
+        results = try container.decode([ExternalConnectorNmpPreflightResult].self, forKey: .results)
+        verdict = try container.decode(MeasurementVerdict.self, forKey: .verdict)
+        notes = try container.decode(String.self, forKey: .notes)
+        // Earlier files say PASS when no probe ran; they still load, as PARTIAL.
+        if verdict == .pass, aggregateNmpPreflightVerdict(results) == .partial {
+            verdict = .partial
         }
     }
 }
@@ -98,10 +111,11 @@ public struct ExternalConnectorNmpPreflightReport: ReportValidatingArtifact, Pre
 public enum ExternalConnectorNmpPreflightRunner {
     public static func run(
         configuration: ExternalConnectorNmpPreflightConfiguration,
-        plan: ExternalConnectorNmpPlanReport
+        plan: ExternalConnectorNmpPlanReport,
+        cancellation: LoLaSessionCancellation? = nil
     ) throws -> ExternalConnectorNmpPreflightReport {
         try plan.validate()
-        let results = try plan.plans.map(preflightResult)
+        let results = try plan.plans.map { try preflightResult($0, cancellation: cancellation) }
         return ExternalConnectorNmpPreflightReport(
             id: "external-connector-nmp-preflight",
             capturedAt: ISO8601DateFormatter().string(from: Date()),
@@ -115,7 +129,8 @@ public enum ExternalConnectorNmpPreflightRunner {
 }
 
 private func preflightResult(
-    _ plan: ExternalConnectorConnectionPlanReport
+    _ plan: ExternalConnectorConnectionPlanReport,
+    cancellation: LoLaSessionCancellation?
 ) throws -> ExternalConnectorNmpPreflightResult {
     guard let command = plan.preflightCommand else {
         return ExternalConnectorNmpPreflightResult(
@@ -129,7 +144,9 @@ private func preflightResult(
     return ExternalConnectorNmpPreflightResult(
         connector: plan.connector,
         preflightCommand: command,
-        report: ExternalConnectorExecutablePreflightRunner.run(configuration: configuration),
+        report: ExternalConnectorExecutablePreflightRunner.run(
+            configuration: configuration, cancellation: cancellation
+        ),
         skippedReason: nil
     )
 }
@@ -151,10 +168,13 @@ private func nmpPreflightSkippedReason(_ connector: ExternalConnectorKind) -> St
 private func aggregateNmpPreflightVerdict(
     _ results: [ExternalConnectorNmpPreflightResult]
 ) -> MeasurementVerdict {
-    if results.contains(where: { $0.report?.verdict == .fail }) {
+    let reports = results.compactMap(\.report)
+    if reports.contains(where: { $0.verdict == .fail }) {
         return .fail
     }
-    if results.contains(where: { $0.report?.verdict == .partial }) {
+    // PASS needs a probe that ran; connectors without an external executable have none.
+    guard reports.contains(where: { $0.probes.contains(where: \.launched) }),
+          reports.allSatisfy({ $0.verdict == .pass }) else {
         return .partial
     }
     return .pass

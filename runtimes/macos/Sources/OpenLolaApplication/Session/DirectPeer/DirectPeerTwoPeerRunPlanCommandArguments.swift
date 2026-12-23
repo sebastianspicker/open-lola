@@ -85,13 +85,9 @@ extension DirectPeerTwoPeerRunPlanner {
             "--preview", configuration.preview.rawValue,
             "--quality-policy", DirectPeerSessionAVRunQualityPolicy.requireUsefulMedia.rawValue,
             "--timeout-seconds", "\(configuration.timeoutSeconds)",
-            "--rx-proof-output", rxProofPath(for: outputPath),
+            "--rx-proof-output", DirectPeerTwoPeerChildArtifactResolver.receiveProofPath(for: outputPath),
             "--output", outputPath
         ]
-    }
-
-    private static func rxProofPath(for reportPath: String) -> String {
-        reportPath.replacingOccurrences(of: ".json", with: "-rx-proof.json")
     }
 
     private static func channelCSV(count: Int) throws -> String {

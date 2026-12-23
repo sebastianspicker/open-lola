@@ -4,7 +4,7 @@ use crate::station::SessionRuntimeControl;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Exit status for a run ended by an interrupt (128 + SIGINT).
 pub(super) const INTERRUPTED_EXIT_CODE: i32 = 130;
@@ -13,6 +13,47 @@ const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
 
 const WATCH_INTERVAL: Duration = Duration::from_millis(50);
+/// Windows ends the process about five seconds after a close, logoff or shutdown.
+#[cfg(windows)]
+const CLOSE_WAIT: Duration = Duration::from_secs(4);
+
+static RUN_FINISHED: AtomicBool = AtomicBool::new(false);
+
+/// What the console handler does with a control event.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsoleEvent {
+    Ignore,
+    /// Ctrl-C or Ctrl-Break: ask the run to stop and return.
+    Stop,
+    /// The process ends when the handler returns: ask, then wait for the run.
+    StopAndWait,
+}
+
+#[doc(hidden)]
+pub fn console_event(event: u32) -> ConsoleEvent {
+    match event {
+        // CTRL_C_EVENT, CTRL_BREAK_EVENT
+        0 | 1 => ConsoleEvent::Stop,
+        // CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT
+        2 | 5 | 6 => ConsoleEvent::StopAndWait,
+        _ => ConsoleEvent::Ignore,
+    }
+}
+
+/// Blocks until `finished` is set or `limit` has passed.
+#[doc(hidden)]
+pub fn wait_for_finish(finished: &AtomicBool, limit: Duration) {
+    let started = Instant::now();
+    while !finished.load(Ordering::SeqCst) && started.elapsed() < limit {
+        thread::sleep(WATCH_INTERVAL);
+    }
+}
+
+/// The run has sent its goodbye, closed its files and printed its result.
+pub(super) fn run_finished() {
+    RUN_FINISHED.store(true, Ordering::SeqCst);
+}
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 /// Signal number of the first interrupt (0 = none); written before `INTERRUPTED`.
@@ -80,18 +121,21 @@ extern "system" {
 
 #[cfg(windows)]
 unsafe extern "system" fn on_ctrl_event(event: u32) -> i32 {
-    // CTRL_C_EVENT, CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT
-    if event > 2 {
+    let action = console_event(event);
+    if action == ConsoleEvent::Ignore {
         return 0;
     }
     SIGNAL.store(SIGINT, Ordering::SeqCst);
-    if INTERRUPTED.swap(true, Ordering::SeqCst) {
+    let again = INTERRUPTED.swap(true, Ordering::SeqCst);
+    if action == ConsoleEvent::StopAndWait {
+        wait_for_finish(&RUN_FINISHED, CLOSE_WAIT);
+    } else if again {
         std::process::exit(INTERRUPTED_EXIT_CODE);
     }
     1
 }
 
-/// Route console Ctrl-C/Break/Close events to the interrupt flag.
+/// Route console Ctrl-C, Break, Close, logoff and shutdown events to the interrupt flag.
 #[cfg(windows)]
 pub(super) fn install() {
     // SAFETY: `on_ctrl_event` matches the PHANDLER_ROUTINE signature and stays valid for
@@ -145,7 +189,6 @@ impl Drop for CancelWatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     #[test]
     fn watcher_cancels_control_when_flag_is_raised() {
@@ -174,8 +217,8 @@ mod tests {
         let started = Instant::now();
         let result = crate::station::run_session(crate::config::default_settings(), 30.0, options);
         assert!(started.elapsed() < Duration::from_secs(5), "{result:?}");
-        assert!(!result.ok, "{result:?}");
-        assert!(result.error.contains("cancelled"), "{result:?}");
+        assert!(result.ok, "{result:?}");
+        assert!(result.error.is_empty(), "{result:?}");
     }
 
     #[test]

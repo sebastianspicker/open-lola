@@ -4,6 +4,7 @@ use crate::test_alloc::{measure_allocations, samples, timing_json};
 #[test]
 fn preview_generation_reuses_shared_pixels_and_public_boundary_owns_bytes() {
     let control = SessionRuntimeControl::default();
+    control.enable_preview();
     control.publish_remote_video(2, 1, &[1, 2, 3, 4, 5, 6], "RGB24");
     let VideoPreviewUpdate::Changed(first) = control.latest_video_update(None) else {
         panic!("first preview must be new");
@@ -29,6 +30,7 @@ fn preview_generation_reuses_shared_pixels_and_public_boundary_owns_bytes() {
 #[test]
 fn grayscale_publish_expands_exactly_and_invalid_input_does_not_advance() {
     let control = SessionRuntimeControl::default();
+    control.enable_preview();
     assert!(matches!(
         control.latest_video_update(None),
         VideoPreviewUpdate::Empty
@@ -48,11 +50,13 @@ fn grayscale_publish_expands_exactly_and_invalid_input_does_not_advance() {
 #[test]
 fn preview_generation_is_unique_across_session_controls() {
     let first = SessionRuntimeControl::default();
+    first.enable_preview();
     first.publish_remote_video(1, 1, &[1, 2, 3], "RGB24");
     let VideoPreviewUpdate::Changed(first_frame) = first.latest_video_update(None) else {
         panic!("first session frame");
     };
     let second = SessionRuntimeControl::default();
+    second.enable_preview();
     second.publish_remote_video(1, 1, &[4, 5, 6], "RGB24");
     assert!(matches!(
         second.latest_video_update(Some(first_frame.generation)),
@@ -67,6 +71,7 @@ fn preview_generation_benchmark() {
     let output_path = std::env::var("RUSTY_LOLA_PREVIEW_BENCHMARK_OUTPUT")
         .expect("set an external benchmark output path");
     let control = SessionRuntimeControl::default();
+    control.enable_preview();
     let pixels = vec![0x5a; 128 * 72 * 3];
     control.publish_remote_video(128, 72, &pixels, "RGB24");
     let VideoPreviewUpdate::Changed(frame) = control.latest_video_update(None) else {
@@ -146,6 +151,7 @@ fn preview_generation_benchmark() {
 #[test]
 fn local_and_remote_previews_are_independent_and_cleared_together() {
     let control = SessionRuntimeControl::default();
+    control.enable_preview();
     control.publish_local_video(1, 1, &[1, 2, 3], "RGB24");
     assert!(matches!(
         control.latest_video_update(None),

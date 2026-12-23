@@ -22,6 +22,21 @@ func physicalInputs(
             .allSatisfy { $0 == .pass }
 }
 
+// The latency and performance reports state no duration, so only the other inputs bound the claim.
+func shortestInputDuration(
+    integratedAv: IntegratedAvReport,
+    videoTransport: VideoTransportReport,
+    sessions: E2EBenchmarkSessionInputs
+) -> (seconds: Double, reportId: String) {
+    var shortest = (seconds: integratedAv.durationSeconds, reportId: integratedAv.id)
+    let others: [(Double?, String)] = [(videoTransport.durationSeconds, videoTransport.id)]
+        + sessions.reports.map { ($0.mediaTraffic?.durationSeconds, $0.id) }
+    for case let (seconds?, reportId) in others where seconds < shortest.seconds {
+        shortest = (seconds, reportId)
+    }
+    return shortest
+}
+
 func e2eVerdict(
     physicalInputs: Bool,
     durationSeconds: Double,
@@ -85,6 +100,7 @@ func e2eKnownValue(_ value: String) -> String {
 
 struct E2EBenchmarkProfileBuildContext {
     let audioBenchmark: LatencyBenchmarkReport
+    let audioMode: AudioMode
     let integratedAv: IntegratedAvReport
     let videoTransport: VideoTransportReport
     let performanceAudit: PerformanceAuditReport
@@ -107,6 +123,7 @@ struct E2EBenchmarkProfileRowContext {
 func profiles(context: E2EBenchmarkProfileBuildContext) -> [E2EBenchmarkProfileRun] {
     let audio = audioMetrics(
         from: context.audioBenchmark,
+        mode: context.audioMode,
         integratedAv: context.integratedAv,
         performanceAudit: context.performanceAudit
     )
@@ -175,16 +192,11 @@ func resourceMetrics(
 
 func audioMetrics(
     from report: LatencyBenchmarkReport,
+    mode audioMode: AudioMode,
     integratedAv: IntegratedAvReport,
     performanceAudit: PerformanceAuditReport
 ) -> E2EBenchmarkAudioMetrics {
-    let audioMode = report.mediaMode.audio ?? AudioMode(
-        sampleRateHertz: 48_000,
-        framesPerBuffer: 32,
-        channelCount: 2,
-        sampleFormat: "int16"
-    )
-    return E2EBenchmarkAudioMetrics(
+    E2EBenchmarkAudioMetrics(
         sampleRateHertz: audioMode.sampleRateHertz,
         channelCount: audioMode.channelCount,
         framesPerBuffer: audioMode.framesPerBuffer,
@@ -196,8 +208,9 @@ func audioMetrics(
         overruns: report.faults.overruns,
         configuredChannelCount: audioMode.channelCount,
         hiddenBufferGrowthDetected: integratedAv.audio.hiddenPlayoutGrowthDetected,
-        audioP99DeltaFromBaselineMicroseconds: integratedAv.audio.integratedCallbackP99Microseconds
-            - integratedAv.audio.baselineCallbackP99Microseconds
+        audioP99DeltaFromBaselineMicroseconds: integratedAv.audio.integratedCallbackP99Microseconds.flatMap { p99 in
+            integratedAv.audio.baselineCallbackP99Microseconds.map { p99 - $0 }
+        }
     )
 }
 
@@ -270,18 +283,24 @@ func impairments() -> [E2EBenchmarkImpairmentRun] {
     }
 }
 
+// A row keeps PASS only when its fields are measured, the run lasted long enough and the thresholds hold.
 // PASS needs every gating field measured; GPU, impairment, reconnect, and receive-render fields still have no
 // source, so a physical run stops at PARTIAL and the notes name the fields that withheld PASS.
 func withholdingUnmeasuredPass(_ report: E2EBenchmarkReport) -> E2EBenchmarkReport {
     var report = report
     for index in report.profiles.indices
-        where report.profiles[index].verdict == .pass && !report.profiles[index].unmeasuredFields.isEmpty {
-        report.profiles[index].verdict = .partial
+        where report.profiles[index].verdict == .pass {
+        let row = report.profiles[index]
+        if !row.unmeasuredFields.isEmpty
+            || report.durationSeconds < E2EBenchmarkReport.minimumPassDurationSeconds
+            || (try? report.validatePassThresholds(of: row)) == nil {
+            report.profiles[index].verdict = .partial
+        }
     }
     let unmeasured = report.unmeasuredPassFields
         + report.impairments.filter { !$0.measured }.map { "impairments[\($0.profile.rawValue)]" }
     guard report.verdict == .pass, !unmeasured.isEmpty else {
-        return report
+        return downgradedUnlessPassValidates(report)
     }
     report.verdict = .partial
     report.notes += " PASS withheld because these fields were not measured: "

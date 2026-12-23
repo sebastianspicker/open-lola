@@ -18,10 +18,15 @@ unbounded work on the audio callback.
 
 ## What the code does
 
-- OSC message parsing, UDP loopback runs, and external OSC peer runs, with
-  timing summaries and audio-impact checks;
-- lighting safety and report models for Art-Net and sACN fixture workflows;
-- a read-only ATEM reachability probe.
+- OSC message parsing and UDP loopback runs, with one-way delay summaries (the
+  report fields are named `jitter`). `osc-cue-external-run` also sends to
+  loopback only: what it records about an external peer is your statement, and
+  nothing is sent to that peer. No audio impact is measured;
+- lighting safety and report models for Art-Net and sACN fixture workflows.
+  `lighting-gate-run` only takes the gate decision: nothing is sent, captured, or
+  measured. The destination must be an IPv4 address that fits the network mode,
+  sACN universes are 1 to 63999, and Art-Net universes 0 to 32767;
+- a read-only ATEM TCP probe (see [Blackmagic and ATEM video](video-blackmagic-atem.md)).
 
 ## Safety rules for live output
 

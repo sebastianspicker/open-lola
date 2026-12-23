@@ -15,8 +15,7 @@ public final class VideoFrameReassembler: Equatable, @unchecked Sendable {
     private var metricsStorage: VideoReassemblyMetrics
     private var activeFrames: [VideoFrameReassemblyKey: VideoFrameReassemblyBucket]
     private var activeFrameOrder: [VideoFrameReassemblyKey]
-    private var activeFrameOrderCursor: Int
-    private var latestCompletedFrameSequenceNumbersByStreamID: [UInt32: UInt64]
+    private var completedStreamStates: [UInt32: VideoCompletedStreamState]
     private var completedStreamOrder: [UInt32]
 
     public init(
@@ -39,8 +38,7 @@ public final class VideoFrameReassembler: Equatable, @unchecked Sendable {
         )
         activeFrames = [:]
         activeFrameOrder = []
-        activeFrameOrderCursor = 0
-        latestCompletedFrameSequenceNumbersByStreamID = [:]
+        completedStreamStates = [:]
         completedStreamOrder = []
     }
 
@@ -66,7 +64,7 @@ public final class VideoFrameReassembler: Equatable, @unchecked Sendable {
                 dropActiveFrame(frame)
             }
             activeFrames.removeAll()
-            resetActiveFrameOrder()
+            activeFrameOrder.removeAll(keepingCapacity: true)
         }
     }
 }
@@ -117,8 +115,11 @@ private extension VideoFrameReassembler {
     }
 
     private func rejectLateFragmentLocked(_ fragment: VideoTransportFragment) -> Bool {
-        if let latestCompleted = latestCompletedFrameSequenceNumbersByStreamID[fragment.streamID],
-           videoFrameSequenceIsLate(fragment.frameSequenceNumber, after: latestCompleted) {
+        if let completed = completedStreamStates[fragment.streamID],
+           videoFrameSequenceIsLate(fragment.frameSequenceNumber, after: completed.sequenceNumber) {
+            if restartStreamAfterLateFrameLocked(fragment, completed: completed) {
+                return false
+            }
             metricsStorage.lateFragments = saturatingOpenLolaCounterSum(metricsStorage.lateFragments, 1)
             return true
         }
@@ -127,6 +128,28 @@ private extension VideoFrameReassembler {
             return true
         }
         return false
+    }
+
+    /// A sender that restarted counts from the beginning again. After enough late frames with none completed
+    /// in between, the stream forgets its history and accepts the fragment.
+    private func restartStreamAfterLateFrameLocked(
+        _ fragment: VideoTransportFragment,
+        completed: VideoCompletedStreamState
+    ) -> Bool {
+        var completed = completed
+        guard completed.latestLateSequenceNumber != fragment.frameSequenceNumber else {
+            return false
+        }
+        guard completed.lateFrames >= videoLateFramesBeforeStreamRestart else {
+            completed.lateFrames += 1
+            completed.latestLateSequenceNumber = fragment.frameSequenceNumber
+            completedStreamStates[fragment.streamID] = completed
+            return false
+        }
+        completedStreamStates.removeValue(forKey: fragment.streamID)
+        completedStreamOrder.removeAll { $0 == fragment.streamID }
+        dropActiveFrames { $0.streamID == fragment.streamID }
+        return true
     }
 
     private func hasNewerActiveFrameLocked(_ fragment: VideoTransportFragment) -> Bool {
@@ -163,9 +186,7 @@ private extension VideoFrameReassembler {
             streamID: fragment.streamID,
             before: fragment.frameSequenceNumber
         )
-        while activeFrames.count >= maxActiveFramesStorage {
-            dropOldestActiveFrame()
-        }
+        while activeFrames.count >= maxActiveFramesStorage, dropOldestActiveFrame() {}
 
         let bucket = VideoFrameReassemblyBucket(firstFragment: fragment, firstFragmentReceivedAt: receivedAt)
         activeFrames[key] = bucket
@@ -184,7 +205,6 @@ private extension VideoFrameReassembler {
         recordCompletedFrameSequenceNumber(completed.sequenceNumber, streamID: completed.streamID)
         activeFrames.removeValue(forKey: key)
         removeActiveFrameOrderKey(key)
-        resetActiveFrameOrderIfEmpty()
         return completed
     }
 
@@ -202,24 +222,23 @@ private extension VideoFrameReassembler {
         )
         activeFrames.removeValue(forKey: key)
         removeActiveFrameOrderKey(key)
-        resetActiveFrameOrderIfEmpty()
         return completed
     }
 
     private func recordCompletedFrameSequenceNumber(_ sequenceNumber: UInt64, streamID: UInt32) {
-        if let latestCompletedFrameSequenceNumber = latestCompletedFrameSequenceNumbersByStreamID[streamID],
-           !videoFrameSequenceIsNewer(sequenceNumber, than: latestCompletedFrameSequenceNumber) {
+        if let latestCompleted = completedStreamStates[streamID]?.sequenceNumber,
+           !videoFrameSequenceIsNewer(sequenceNumber, than: latestCompleted) {
             return
         }
-        if latestCompletedFrameSequenceNumbersByStreamID[streamID] == nil {
-            while latestCompletedFrameSequenceNumbersByStreamID.count >= maxCompletedStreamStatesStorage,
+        if completedStreamStates[streamID] == nil {
+            while completedStreamStates.count >= maxCompletedStreamStatesStorage,
                   let evictedStreamID = completedStreamOrder.first {
                 completedStreamOrder.removeFirst()
-                latestCompletedFrameSequenceNumbersByStreamID.removeValue(forKey: evictedStreamID)
+                completedStreamStates.removeValue(forKey: evictedStreamID)
             }
             completedStreamOrder.append(streamID)
         }
-        latestCompletedFrameSequenceNumbersByStreamID[streamID] = sequenceNumber
+        completedStreamStates[streamID] = VideoCompletedStreamState(sequenceNumber: sequenceNumber)
     }
 
     private func dropActiveFrame(_ frame: VideoFrameReassemblyBucket) {
@@ -241,89 +260,50 @@ private extension VideoFrameReassembler {
 
     private func dropExpiredActiveFrames(receivedAt: UInt64) {
         guard maxFrameAgeNanosecondsStorage > 0 else {
-            for frame in activeFrames.values {
-                dropActiveFrame(frame)
-            }
-            activeFrames.removeAll()
-            resetActiveFrameOrder()
+            dropActiveFrames { _ in true }
             return
         }
-
-        let expiredKeys = activeFrames.compactMap { key, frame -> VideoFrameReassemblyKey? in
-            guard receivedAt >= frame.firstFragmentReceivedAt else {
-                return nil
-            }
-            return receivedAt - frame.firstFragmentReceivedAt > maxFrameAgeNanosecondsStorage ? key : nil
+        let maximumAge = maxFrameAgeNanosecondsStorage
+        dropActiveFrames { frame in
+            receivedAt >= frame.firstFragmentReceivedAt
+                && receivedAt - frame.firstFragmentReceivedAt > maximumAge
         }
-        for key in expiredKeys {
-            if let frame = activeFrames.removeValue(forKey: key) {
-                dropActiveFrame(frame)
-            }
-        }
-        removeInactiveFrameOrderKeys()
-        resetActiveFrameOrderIfEmpty()
     }
 
     private func dropOlderIncompleteFrames(
         streamID: UInt32,
         before frameSequenceNumber: UInt64
     ) {
-        let staleKeys = activeFrames.keys.filter { key in
-            key.streamID == streamID
-                && videoFrameSequenceIsLate(key.frameSequenceNumber, after: frameSequenceNumber)
+        dropActiveFrames { frame in
+            frame.streamID == streamID
+                && videoFrameSequenceIsLate(frame.frameSequenceNumber, after: frameSequenceNumber)
         }
-        for key in staleKeys {
+    }
+
+    private func dropActiveFrames(where isDropped: (VideoFrameReassemblyBucket) -> Bool) {
+        let droppedKeys = activeFrames.compactMap { isDropped($0.value) ? $0.key : nil }
+        guard !droppedKeys.isEmpty else { return }
+        for key in droppedKeys {
             if let frame = activeFrames.removeValue(forKey: key) {
                 dropActiveFrame(frame)
             }
         }
-        removeInactiveFrameOrderKeys()
-        resetActiveFrameOrderIfEmpty()
-    }
-
-    private func dropOldestActiveFrame() {
-        while activeFrameOrderCursor < activeFrameOrder.count {
-            let key = activeFrameOrder[activeFrameOrderCursor]
-            activeFrameOrderCursor += 1
-            guard let frame = activeFrames.removeValue(forKey: key) else {
-                continue
-            }
-            dropActiveFrame(frame)
-            compactActiveFrameOrderIfNeeded()
-            resetActiveFrameOrderIfEmpty()
-            return
-        }
-        resetActiveFrameOrderIfEmpty()
-    }
-
-    private func resetActiveFrameOrderIfEmpty() {
-        if activeFrames.isEmpty {
-            resetActiveFrameOrder()
-        }
-    }
-
-    private func resetActiveFrameOrder() {
-        activeFrameOrder.removeAll(keepingCapacity: true)
-        activeFrameOrderCursor = 0
-    }
-
-    private func removeInactiveFrameOrderKeys() {
         activeFrameOrder.removeAll { activeFrames[$0] == nil }
-        activeFrameOrderCursor = min(activeFrameOrderCursor, activeFrameOrder.count)
+    }
+
+    /// The order list holds exactly the active frames, oldest first. False when there is none to drop.
+    private func dropOldestActiveFrame() -> Bool {
+        while !activeFrameOrder.isEmpty {
+            if let frame = activeFrames.removeValue(forKey: activeFrameOrder.removeFirst()) {
+                dropActiveFrame(frame)
+                return true
+            }
+        }
+        return false
     }
 
     private func removeActiveFrameOrderKey(_ key: VideoFrameReassemblyKey) {
         activeFrameOrder.removeAll { $0 == key }
-        activeFrameOrderCursor = min(activeFrameOrderCursor, activeFrameOrder.count)
-    }
-
-    private func compactActiveFrameOrderIfNeeded() {
-        guard activeFrameOrderCursor > 32,
-              activeFrameOrderCursor > activeFrameOrder.count / 2 else {
-            return
-        }
-        activeFrameOrder.removeFirst(activeFrameOrderCursor)
-        activeFrameOrderCursor = 0
     }
 
     private func withLockedState<T>(_ body: () throws -> T) rethrows -> T {

@@ -17,16 +17,17 @@ public enum NetworkDiagnosticsParser {
     public static func parsePing(_ output: String) throws -> NetworkPingResult {
         let lines = output.split(whereSeparator: \.isNewline).map(String.init)
         let summary = try parsePingSummary(from: lines)
-        let timing = try parsePingTiming(from: lines)
+        // Without a single reply there is nothing to time, and ping prints no round-trip line.
+        let timing = summary.received == 0 ? nil : try parsePingTiming(from: lines)
 
         return NetworkPingResult(
             transmitted: summary.transmitted,
             received: summary.received,
             packetLossPercent: summary.packetLossPercent,
-            minRttMilliseconds: timing.minRttMilliseconds,
-            averageRttMilliseconds: timing.averageRttMilliseconds,
-            maxRttMilliseconds: timing.maxRttMilliseconds,
-            standardDeviationMilliseconds: timing.standardDeviationMilliseconds
+            minRttMilliseconds: timing?.minRttMilliseconds,
+            averageRttMilliseconds: timing?.averageRttMilliseconds,
+            maxRttMilliseconds: timing?.maxRttMilliseconds,
+            standardDeviationMilliseconds: timing?.standardDeviationMilliseconds
         )
     }
 

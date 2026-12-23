@@ -83,18 +83,18 @@ public struct RecordingWriterPressureMetrics: Codable, Equatable, Sendable {
 
 /// Captures runtime-impact measurement required to validate, interpret, and reproduce a recording-session artifact result.
 public struct RecordingAudioCallbackImpact: Equatable, Sendable {
-    public var baselineP99Microseconds: Double
-    public var recordingP99Microseconds: Double
-    public var baselineMaxMicroseconds: Double
-    public var recordingMaxMicroseconds: Double
-    public var underruns: Int
+    public var baselineP99Microseconds: Double?
+    public var recordingP99Microseconds: Double?
+    public var baselineMaxMicroseconds: Double?
+    public var recordingMaxMicroseconds: Double?
+    public var underruns: Int?
 
     public init(
-        baselineP99Microseconds: Double,
-        recordingP99Microseconds: Double,
-        baselineMaxMicroseconds: Double,
-        recordingMaxMicroseconds: Double,
-        underruns: Int
+        baselineP99Microseconds: Double?,
+        recordingP99Microseconds: Double?,
+        baselineMaxMicroseconds: Double?,
+        recordingMaxMicroseconds: Double?,
+        underruns: Int?
     ) {
         self.baselineP99Microseconds = baselineP99Microseconds
         self.recordingP99Microseconds = recordingP99Microseconds
@@ -107,13 +107,13 @@ public struct RecordingAudioCallbackImpact: Equatable, Sendable {
 /// Captures runtime-impact measurement required to validate, interpret, and reproduce a recording-session artifact result.
 public struct RecordingPlayoutImpact: Equatable, Sendable {
     public var baselineTargetFrames: Int
-    public var recordingTargetFrames: Int
-    public var hiddenGrowthDetected: Bool
+    public var recordingTargetFrames: Int?
+    public var hiddenGrowthDetected: Bool?
 
     public init(
         baselineTargetFrames: Int,
-        recordingTargetFrames: Int,
-        hiddenGrowthDetected: Bool
+        recordingTargetFrames: Int?,
+        hiddenGrowthDetected: Bool?
     ) {
         self.baselineTargetFrames = baselineTargetFrames
         self.recordingTargetFrames = recordingTargetFrames
@@ -124,26 +124,27 @@ public struct RecordingPlayoutImpact: Equatable, Sendable {
 /// Captures runtime-impact measurement required to validate, interpret, and reproduce a recording-session artifact result.
 public struct RecordingVideoDropImpact: Equatable, Sendable {
     public var beforeRecording: Int
-    public var duringRecording: Int
+    public var duringRecording: Int?
 
-    public init(beforeRecording: Int, duringRecording: Int) {
+    public init(beforeRecording: Int, duringRecording: Int?) {
         self.beforeRecording = beforeRecording
         self.duringRecording = duringRecording
     }
 }
 
 /// Captures measured metrics required to validate, interpret, and reproduce a recording-session artifact result.
+/// A value is nil when neither the run nor its baseline report measured it.
 public struct RecordingMediaImpactMetrics: Codable, Equatable, Sendable {
-    public var baselineAudioCallbackP99Microseconds: Double
-    public var recordingAudioCallbackP99Microseconds: Double
-    public var baselineAudioCallbackMaxMicroseconds: Double
-    public var recordingAudioCallbackMaxMicroseconds: Double
+    public var baselineAudioCallbackP99Microseconds: Double?
+    public var recordingAudioCallbackP99Microseconds: Double?
+    public var baselineAudioCallbackMaxMicroseconds: Double?
+    public var recordingAudioCallbackMaxMicroseconds: Double?
     public var baselinePlayoutTargetFrames: Int
-    public var recordingPlayoutTargetFrames: Int
-    public var audioUnderruns: Int
+    public var recordingPlayoutTargetFrames: Int?
+    public var audioUnderruns: Int?
     public var videoDroppedFramesBeforeRecording: Int
-    public var videoDroppedFramesDuringRecording: Int
-    public var hiddenPlayoutGrowthDetected: Bool
+    public var videoDroppedFramesDuringRecording: Int?
+    public var hiddenPlayoutGrowthDetected: Bool?
 
     public init(
         audio: RecordingAudioCallbackImpact,

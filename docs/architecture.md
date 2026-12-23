@@ -141,18 +141,21 @@ The app steps through configure, preflight, arm, run, monitor, and review. It
 builds a validated execution plan from the operator's settings and starts the CLI
 as a managed child process.
 
-Before launch, the app writes a unique run token to a `session.token` file next
-to the report. A run succeeds only if the process exits with zero and the report
-exists, is at least as new as the token file (whose token matches the one in
-memory), and passes its validator. The token never reaches the CLI or the
+Before launch, the app writes a unique run token to a file named after the report
+with `.session-token` appended (mode 0600). It replaces only an empty file or one
+that holds an earlier token; otherwise the run is refused. A `session.token` file
+written by earlier versions is still read. A run succeeds only if the process
+exits with zero and the report exists, is at least as new as the token file
+(whose token matches the one in memory), and passes its validator. The token never reaches the CLI or the
 report, so report schemas stay the same for direct-peer and connector runs. It
 survives Stop and completion, so finished runs can still be reviewed; the next
-launch replaces it and a configuration change clears it.
+launch replaces it and a configuration change clears it. After a restart the app
+takes the token from the file, so the last report can still be validated.
 
 ### What happens when the operator presses Run
 
-This is the default route, a direct-peer session between two Macs. Every box
-below is the same `open-lola` executable started with a different command.
+This is the default route, a local rehearsal with both direct peers on this Mac.
+Every box below is the same `open-lola` executable started with a different command.
 
 ```mermaid
 sequenceDiagram
@@ -164,7 +167,7 @@ sequenceDiagram
     participant init as Initiator peer
     participant fs as Run directory
     Op->>app: Run (Session workspace)
-    app->>fs: write session.token
+    app->>fs: write the run token
     app->>sup: spawn two-peer-local-run
     sup->>resp: spawn direct-p2p-session-run
     resp-->>sup: ready file written
@@ -233,11 +236,20 @@ its lock. Teardown order:
 1. Disable processing, then stop devices. Disabled output callbacks emit silence.
 2. Release the registration only after callbacks drain and the HAL destroys the
    IOProc.
-3. Restore device properties only after every registration is gone.
+3. Restore a device's sample rate and buffer size once no registration on that
+   device is left, even when the other device of the graph failed to clean up.
 
-Failed cleanup can be retried while the graph exists. If final teardown still
-fails, the callback storage is kept for the life of the process so late
-callbacks stay safe.
+Failed cleanup can be retried while the graph exists. Settings that could not be
+restored are kept, and a new start restores them first or refuses. If final
+teardown still fails, the callback storage is kept for the life of the process
+so late callbacks stay safe. The loopback and recorder IOProcs follow the same
+rule for their storage.
+
+While a session runs, the media loop checks each device about every half second,
+outside the callback: it is alive, keeps the session's sample rate and delivers
+callbacks. Core Audio is read on its own queue. A lost or changed device, or 3 s
+without a callback, ends the session: the peer is told, and the report fails with
+the reason.
 
 ## Rust station
 
@@ -332,7 +344,7 @@ What does CI check, and when?
 
 ```mermaid
 flowchart LR
-    pr[Pull request] --> tests["tests.yml"]
+    pr[Pull request] -->|"Dependabot only"| tests["tests.yml"]
     tests --> quality["quality: lint, architecture"]
     tests --> python["python: self-tests, mypy"]
     tests --> swift["swift: build, test"]
@@ -345,9 +357,10 @@ flowchart LR
 
 Most `tests.yml` jobs call the same `make` targets you run locally (`make
 code-quality`, `make architecture`, `make test-rust`, `make swift-test`); the
-Windows job runs plain `cargo`. The release-export job writes a source
-candidate to a temporary folder and scans it, but only on manual runs and
-Dependabot pull requests. Release readiness runs only by hand on `main` and
+Windows job runs plain `cargo`. Every `tests.yml` job, release-export
+included, runs only on manual runs and Dependabot pull requests and is skipped
+on other pull requests. The release-export job writes a source candidate to a
+temporary folder and scans it. Release readiness runs only by hand on `main` and
 ends `PARTIAL` until external evidence exists. CodeQL (`codeql.yml`) runs on
 pushes to `main`, pull requests and a weekly schedule. Nothing in CI publishes
 an artifact.

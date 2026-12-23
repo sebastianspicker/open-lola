@@ -1,136 +1,134 @@
-// Computes a draft fingerprint, allowing the UI to identify unsaved settings changes without comparing views.
+// Lists the draft's settings, to tell typed changes from changes made outside the settings window.
+
+/// One setting of the draft: its value as text, and how to take it over from another draft.
+@MainActor
+struct AppSettingsDraftField {
+    let text: (AppSettingsDraft) -> String
+    let copy: (_ source: AppSettingsDraft, _ target: AppSettingsDraft) -> Void
+
+    init<Value: LosslessStringConvertible>(_ keyPath: ReferenceWritableKeyPath<AppSettingsDraft, Value>) {
+        text = { String($0[keyPath: keyPath]) }
+        copy = { source, target in
+            // The text of an unchanged number would hide the new value; a text that is no number stays.
+            if let typed = target.typedNumbers[keyPath], typed == String(target[keyPath: keyPath]) {
+                target.typedNumbers[keyPath] = nil
+            }
+            target[keyPath: keyPath] = source[keyPath: keyPath]
+        }
+    }
+}
+
 @MainActor
 enum AppSettingsDraftFingerprint {
+    static let fields = execution + directPeer + preview + operatorPaths + windowsLoLa + jackTrip + ultraGrid
+
     static func make(from draft: AppSettingsDraft) -> [String] {
-        executionFields(from: draft)
-            + directPeerFields(from: draft)
-            + previewFields(from: draft)
-            + operatorFields(from: draft)
-            + windowsLoLaFields(from: draft)
-            + jackTripFields(from: draft)
-            + ultraGridFields(from: draft)
+        fields.map { $0.text(draft) }
     }
 
-    private static func executionFields(from draft: AppSettingsDraft) -> [String] {
-        [
-            draft.sessionMode,
-            draft.controlMode,
-            draft.executablePath,
-            draft.planPath,
-            draft.supervisorReportPath,
-            draft.executionMode,
-            String(draft.requirePreflight),
-            draft.executionMacASSH,
-            draft.executionMacBSSH,
-            draft.executionMacAWorkingDirectory,
-            draft.executionMacBWorkingDirectory,
-            draft.executionSSHExecutable,
-            draft.executionSCPExecutable
-        ]
-    }
+    private static let execution: [AppSettingsDraftField] = [
+        .init(\.sessionMode),
+        .init(\.controlMode),
+        .init(\.executablePath),
+        .init(\.planPath),
+        .init(\.supervisorReportPath),
+        .init(\.executionMode),
+        .init(\.requirePreflight),
+        .init(\.executionMacASSH),
+        .init(\.executionMacBSSH),
+        .init(\.executionMacAWorkingDirectory),
+        .init(\.executionMacBWorkingDirectory),
+        .init(\.executionSSHExecutable),
+        .init(\.executionSCPExecutable)
+    ]
 
-    private static func directPeerFields(from draft: AppSettingsDraft) -> [String] {
-        [
-            draft.role,
-            draft.localPeer,
-            draft.remotePeer,
-            draft.localHost,
-            draft.remoteHost,
-            String(draft.controlPort),
-            String(draft.remoteControlPort),
-            String(draft.audioPort),
-            String(draft.videoPort),
-            String(draft.metricsPort),
-            draft.outputPath,
-            String(draft.channelCount),
-            String(draft.sampleRate),
-            String(draft.frames),
-            String(draft.duration),
-            draft.sampleFormat,
-            draft.audioTransport,
-            String(draft.videoWidth),
-            String(draft.videoHeight),
-            draft.videoPixelFormat,
-            draft.videoCompression,
-            String(draft.videoFrameRate),
-            String(draft.videoStreamID),
-            String(draft.timeoutSeconds),
-            draft.avProfile,
-            draft.rxBufferProfile,
-            draft.preview
-        ]
-    }
+    private static let directPeer: [AppSettingsDraftField] = [
+        .init(\.role),
+        .init(\.localPeer),
+        .init(\.remotePeer),
+        .init(\.localHost),
+        .init(\.remoteHost),
+        .init(\.controlPort),
+        .init(\.remoteControlPort),
+        .init(\.audioPort),
+        .init(\.videoPort),
+        .init(\.metricsPort),
+        .init(\.outputPath),
+        .init(\.channelCount),
+        .init(\.sampleRate),
+        .init(\.frames),
+        .init(\.duration),
+        .init(\.sampleFormat),
+        .init(\.audioTransport),
+        .init(\.videoWidth),
+        .init(\.videoHeight),
+        .init(\.videoPixelFormat),
+        .init(\.videoCompression),
+        .init(\.videoFrameRate),
+        .init(\.videoStreamID),
+        .init(\.timeoutSeconds),
+        .init(\.avProfile),
+        .init(\.rxBufferProfile),
+        .init(\.preview)
+    ]
 
-    private static func previewFields(from draft: AppSettingsDraft) -> [String] {
-        [
-            String(draft.audioPreviewEnabled),
-            String(draft.videoPreviewEnabled),
-            String(draft.showSafeFrame),
-            String(draft.monitorGain),
-            String(draft.videoScale)
-        ]
-    }
+    private static let preview: [AppSettingsDraftField] = [
+        .init(\.audioPreviewEnabled),
+        .init(\.videoPreviewEnabled),
+        .init(\.showSafeFrame),
+        .init(\.videoScale)
+    ]
 
-    private static func operatorFields(from draft: AppSettingsDraft) -> [String] {
-        [
-            draft.operatorPlanArtifactPath,
-            draft.operatorSupervisorReportPath,
-            draft.operatorMacASSH,
-            draft.operatorMacBSSH
-        ]
-    }
+    private static let operatorPaths: [AppSettingsDraftField] = [
+        .init(\.operatorPlanArtifactPath),
+        .init(\.operatorSupervisorReportPath),
+        .init(\.operatorMacASSH),
+        .init(\.operatorMacBSSH)
+    ]
 
-    private static func windowsLoLaFields(from draft: AppSettingsDraft) -> [String] {
-        [
-            draft.windowsLoLaLocalHost,
-            draft.windowsLoLaWindowsHost,
-            draft.windowsLoLaRole,
-            draft.windowsLoLaControlTransport,
-            String(draft.windowsLoLaControlPort),
-            String(draft.windowsLoLaAudioPort),
-            String(draft.windowsLoLaVideoPort),
-            draft.windowsLoLaMediaMode,
-            draft.windowsLoLaPayloadMode,
-            String(draft.windowsLoLaVideoWidth),
-            String(draft.windowsLoLaVideoHeight),
-            String(draft.windowsLoLaVideoFrameRate),
-            String(draft.windowsLoLaVideoBitsPerPixel),
-            String(draft.windowsLoLaDuration),
-            draft.windowsLoLaOutputPath,
-            String(draft.windowsLoLaSampleRate),
-            String(draft.windowsLoLaFrames),
-            String(draft.windowsLoLaChannelCount),
-            String(draft.windowsLoLaCompression),
-            String(draft.windowsLoLaBayer),
-            draft.windowsLoLaAudioDeviceMode
-        ]
-    }
+    private static let windowsLoLa: [AppSettingsDraftField] = [
+        .init(\.windowsLoLaLocalHost),
+        .init(\.windowsLoLaWindowsHost),
+        .init(\.windowsLoLaRole),
+        .init(\.windowsLoLaControlPort),
+        .init(\.windowsLoLaAudioPort),
+        .init(\.windowsLoLaVideoPort),
+        .init(\.windowsLoLaMediaMode),
+        .init(\.windowsLoLaPayloadMode),
+        .init(\.windowsLoLaVideoWidth),
+        .init(\.windowsLoLaVideoHeight),
+        .init(\.windowsLoLaVideoFrameRate),
+        .init(\.windowsLoLaVideoBitsPerPixel),
+        .init(\.windowsLoLaDuration),
+        .init(\.windowsLoLaOutputPath),
+        .init(\.windowsLoLaSampleRate),
+        .init(\.windowsLoLaFrames),
+        .init(\.windowsLoLaChannelCount),
+        .init(\.windowsLoLaBayer),
+        .init(\.windowsLoLaAudioDeviceMode)
+    ]
 
-    private static func jackTripFields(from draft: AppSettingsDraft) -> [String] {
-        [
-            draft.jackTripLocalHost,
-            draft.jackTripPeerHost,
-            draft.jackTripRole,
-            String(draft.jackTripAudioPort),
-            String(draft.jackTripPeerAudioPort),
-            String(draft.jackTripVideoPort),
-            draft.jackTripMediaMode,
-            String(draft.jackTripDuration),
-            draft.jackTripOutputPath
-        ]
-    }
+    private static let jackTrip: [AppSettingsDraftField] = [
+        .init(\.jackTripLocalHost),
+        .init(\.jackTripPeerHost),
+        .init(\.jackTripRole),
+        .init(\.jackTripAudioPort),
+        .init(\.jackTripPeerAudioPort),
+        .init(\.jackTripVideoPort),
+        .init(\.jackTripMediaMode),
+        .init(\.jackTripDuration),
+        .init(\.jackTripOutputPath)
+    ]
 
-    private static func ultraGridFields(from draft: AppSettingsDraft) -> [String] {
-        [
-            draft.ultraGridLocalHost,
-            draft.ultraGridPeerHost,
-            draft.ultraGridRole,
-            String(draft.ultraGridAudioPort),
-            String(draft.ultraGridPeerAudioPort),
-            String(draft.ultraGridVideoPort),
-            draft.ultraGridMediaMode,
-            String(draft.ultraGridDuration),
-            draft.ultraGridOutputPath
-        ]
-    }
+    private static let ultraGrid: [AppSettingsDraftField] = [
+        .init(\.ultraGridLocalHost),
+        .init(\.ultraGridPeerHost),
+        .init(\.ultraGridRole),
+        .init(\.ultraGridAudioPort),
+        .init(\.ultraGridPeerAudioPort),
+        .init(\.ultraGridVideoPort),
+        .init(\.ultraGridMediaMode),
+        .init(\.ultraGridDuration),
+        .init(\.ultraGridOutputPath)
+    ]
 }

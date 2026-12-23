@@ -13,8 +13,8 @@ public struct OpenLolaAppScene: Scene {
     @State var inventoryController = AppLocalOperatorInventoryController()
     @State var appSettings: AppSettings
     @State var syntheticMetricsRefreshState = AppSyntheticMetricsRefreshState.idle
-    @State var quitConfirmationPresented = false
-    @State var stopConfirmationPresented = false
+    @State var stopConfirmation = AppStopConfirmation()
+    @State var mainWindow = AppMainWindow()
     let surfaceContract = NativeAppShellSurfaceContract.releaseReadiness
     let appDelegate: OpenLolaApplicationDelegate?
 
@@ -144,7 +144,7 @@ extension OpenLolaAppScene {
         case "stop-supervisor-run":
             let reason = AppMenuActionPolicy.stopDisabledReason(isRunning: executionController.isRunning)
             menuButton(action, disabled: reason != nil, help: reason) {
-                requestMenuStop()
+                requestStop()
             }
         default:
             EmptyView()
@@ -225,6 +225,30 @@ extension OpenLolaAppScene {
 
     @MainActor
     func installQuitGuard() {
+        mainWindow.open = { openWindow(id: "main") }
+        stopConfirmation.window = mainWindow.questionWindow
+        stopConfirmation.actions = AppStopQuestionActions(
+            isRunning: { executionController.isRunning },
+            needsStopConfirmation: {
+                AppTransportStopConfirmationPolicy.requiresConfirmation(
+                    isRunning: executionController.isRunning,
+                    lastRunWasDryRun: executionController.lastRunWasDryRun
+                )
+            },
+            stop: {
+                executionController.stop()
+                operatorSurface.commandIntent = .stopRequested
+            },
+            quit: {
+                Task {
+                    await mainWindow.sheetHasClosed()
+                    appDelegate?.allowNextTerminate = true
+                    NSApplication.shared.terminate(nil)
+                    // Reached only when the app stays open: the next quit during a run has to ask again.
+                    appDelegate?.allowNextTerminate = false
+                }
+            }
+        )
         guard let appDelegate else {
             return
         }
@@ -232,7 +256,7 @@ extension OpenLolaAppScene {
             executionController.isRunning && !appDelegate.allowNextTerminate
         }
         appDelegate.requestTerminationConfirmation = {
-            quitConfirmationPresented = true
+            stopConfirmation.request(.quit)
         }
         appDelegate.willTerminate = {
             if AppSessionStopPolicy.stopsRunningSession(for: .applicationTermination) {
@@ -242,37 +266,12 @@ extension OpenLolaAppScene {
     }
 
     @MainActor
-    func confirmQuitWhileRunning() {
-        guard let appDelegate else {
-            return
-        }
-        appDelegate.allowNextTerminate = true
-        if executionController.isRunning {
-            executionController.stop()
-            operatorSurface.commandIntent = .stopRequested
-        }
-        NSApplication.shared.terminate(nil)
-    }
-
-    @MainActor
-    func requestMenuStop() {
+    func requestStop() {
         guard executionController.isRunning else {
             return
         }
-        if AppTransportStopConfirmationPolicy.requiresConfirmation(
-            isRunning: executionController.isRunning,
-            lastRunWasDryRun: executionController.lastRunWasDryRun
-        ) {
-            stopConfirmationPresented = true
-            return
-        }
-        confirmMenuStop()
-    }
-
-    @MainActor
-    func confirmMenuStop() {
-        executionController.stop()
-        operatorSurface.commandIntent = .stopRequested
+        installQuitGuard()
+        stopConfirmation.request(.stop)
     }
 }
 

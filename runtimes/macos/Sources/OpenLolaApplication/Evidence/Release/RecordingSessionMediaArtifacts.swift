@@ -14,19 +14,27 @@ public struct RecordingCapturedAudio: Equatable, Sendable {
     public var underruns: Int
     /// Callbacks whose buffer held a different frame count than requested.
     public var frameCountMismatches: Int
+    /// Why the take ended before the requested duration without the operator stopping it.
+    public var earlyEndReason: String?
+    /// Problems that did not cost recorded data, such as a device that could not be stopped.
+    public var warnings: [String]
 
     public init(
         data: Data,
         callbackP99Microseconds: Double? = nil,
         callbackMaxMicroseconds: Double? = nil,
         underruns: Int = 0,
-        frameCountMismatches: Int = 0
+        frameCountMismatches: Int = 0,
+        earlyEndReason: String? = nil,
+        warnings: [String] = []
     ) {
         self.data = data
         self.callbackP99Microseconds = callbackP99Microseconds
         self.callbackMaxMicroseconds = callbackMaxMicroseconds
         self.underruns = underruns
         self.frameCountMismatches = frameCountMismatches
+        self.earlyEndReason = earlyEndReason
+        self.warnings = warnings
     }
 }
 
@@ -34,7 +42,7 @@ public struct RecordingCapturedAudio: Equatable, Sendable {
 public struct RecordingCapturedVideo: Equatable, Sendable {
     public var rawFrameData: Data
     public var frameIndex: [RecordingVideoFrameIndexEntry]
-    /// Frames captured before older ones were dropped; nil when unknown.
+    /// Frames read, including those not kept because the frame limit was reached; nil when unknown.
     public var framesCaptured: Int?
 
     public init(rawFrameData: Data, frameIndex: [RecordingVideoFrameIndexEntry], framesCaptured: Int? = nil) {
@@ -45,12 +53,12 @@ public struct RecordingCapturedVideo: Equatable, Sendable {
 }
 
 extension RecordingCapturedVideo {
-    /// A plain note when older frames were dropped, so the take is not reported as complete.
+    /// A plain note when the frame limit was reached, so the take is not reported as complete.
     var truncationNote: String? {
         guard let framesCaptured, framesCaptured > frameIndex.count else {
             return nil
         }
-        return "partial video: kept only the last \(frameIndex.count) of \(framesCaptured) video frames"
+        return "partial video: the frame limit was reached, kept only the first \(frameIndex.count) of \(framesCaptured) video frames"
     }
 }
 
@@ -102,7 +110,7 @@ enum RecordingMediaArtifactWriter {
         capture: RecordingMediaCaptureSelection,
         capturedMedia: RecordingCapturedMedia
     ) throws -> RecordingWrittenMediaArtifacts {
-        var artifacts = baselineArtifacts(
+        var artifacts = try baselineArtifacts(
             durationSeconds: durationSeconds,
             capture: capture,
             capturedMedia: capturedMedia
@@ -134,8 +142,12 @@ enum RecordingMediaArtifactWriter {
         let manifest = writeResult.manifest
         return RecordingWrittenMediaArtifacts(
             manifest: manifest,
-            audio: audioMetrics(capture: capture.audio, capturedMedia: capturedMedia, manifest: manifest),
-            video: videoMetrics(capture: capture.video, capturedMedia: capturedMedia, manifest: manifest),
+            audio: audioMetrics(
+                capture: capture.audio, durationSeconds: durationSeconds, capturedMedia: capturedMedia, manifest: manifest
+            ),
+            video: videoMetrics(
+                capture: capture.video, durationSeconds: durationSeconds, capturedMedia: capturedMedia, manifest: manifest
+            ),
             writerPressure: writeResult.writerPressure
         )
     }
@@ -144,16 +156,13 @@ enum RecordingMediaArtifactWriter {
         durationSeconds: Int,
         capture: RecordingMediaCaptureSelection,
         capturedMedia: RecordingCapturedMedia
-    ) -> [RecordingSessionArtifactPayload] {
-        [
+    ) throws -> [RecordingSessionArtifactPayload] {
+        let measured = RecordingTakeTiming(capturedMedia, requestedSeconds: durationSeconds).durationSeconds
+        return [
             RecordingSessionArtifactPayload(
                 kind: .manifest,
                 relativePath: "manifest.json",
-data: Data((
-"{\"schema\":\"open-lola-recording-session-artifacts\","
-+ "\"audio\":\"\(capture.audio.mode.rawValue)\","
-+ "\"video\":\"\(capture.video.mode.rawValue)\"}"
-).utf8)
+                data: try recordingTakeManifestJSON(capture: capture, video: capturedMedia.video)
             ),
             RecordingSessionArtifactPayload(
                 kind: .gapLog,
@@ -164,7 +173,8 @@ data: Data((
                 kind: .metricsReport,
                 relativePath: "reports/metrics.json",
 data: Data((
-"{\"durationSeconds\":\(durationSeconds),"
+"{\"durationSeconds\":\(measured),"
++ "\"requestedDurationSeconds\":\(durationSeconds),"
 + "\"audioBlockers\":\(capturedMedia.audioBlockers.count),"
 + "\"videoBlockers\":\(capturedMedia.videoBlockers.count)}"
 ).utf8)
@@ -200,6 +210,7 @@ data: Data((
 
     private static func audioMetrics(
         capture: RecordingAudioCaptureSelection,
+        durationSeconds: Int,
         capturedMedia: RecordingCapturedMedia,
         manifest: RecordingArtifactManifest
     ) -> RecordingAudioArtifactMetrics {
@@ -219,7 +230,12 @@ data: Data((
         }
         let incomplete = [
             audio.underruns > 0 ? "\(audio.underruns) audio callbacks were dropped because the take buffer was full" : nil,
-            capturedMedia.stoppedEarlyNote
+            capturedMedia.stoppedEarlyNote,
+            audio.earlyEndReason.map { "audio capture ended early: \($0)" },
+            // An operator stop is already named above.
+            capturedMedia.stopSignalName == nil
+                ? shortTakeNote("audio", seconds: audioSeconds(audio, capture: capture), requestedSeconds: durationSeconds)
+                : nil
         ].compactMap { $0 }
         let mismatch = audio.frameCountMismatches > 0
             ? ["\(audio.frameCountMismatches) audio callbacks delivered a different number of frames than requested"]
@@ -229,12 +245,38 @@ data: Data((
             relativePath: entry.relativePath,
             byteCount: entry.byteCount,
             checksum: entry.checksum,
-            blockers: mismatch + incomplete
+            blockers: audio.warnings + mismatch + incomplete
         )
+    }
+
+    private static func audioSeconds(_ audio: RecordingCapturedAudio, capture: RecordingAudioCaptureSelection) -> Double? {
+        guard let sampleRate = capture.sampleRateHertz, let channels = capture.channelCount,
+              sampleRate > 0, channels > 0 else {
+            return nil
+        }
+        return Double(audio.data.count) / Double(sampleRate) / Double(channels) / Double(capture.sampleFormat.bytesPerSample)
+    }
+
+    /// From the first to the last kept frame, plus the time the last one stands for.
+    private static func videoSeconds(_ video: RecordingCapturedVideo, frameRate: Double) -> Double? {
+        guard let first = video.frameIndex.first, let last = video.frameIndex.last, frameRate > 0 else {
+            return nil
+        }
+        let span = last.timestampNanoseconds >= first.timestampNanoseconds
+            ? last.timestampNanoseconds - first.timestampNanoseconds : 0
+        return Double(span) / 1_000_000_000 + 1 / frameRate
+    }
+
+    private static func shortTakeNote(_ media: String, seconds: Double?, requestedSeconds: Int) -> String? {
+        guard let seconds, Double(requestedSeconds) - seconds > 0.25 else {
+            return nil
+        }
+        return "\(media) is \(String(format: "%.2f", seconds)) s long, \(requestedSeconds) s were requested"
     }
 
     private static func videoMetrics(
         capture: RecordingVideoCaptureSelection,
+        durationSeconds: Int,
         capturedMedia: RecordingCapturedMedia,
         manifest: RecordingArtifactManifest
     ) -> RecordingVideoArtifactMetrics {
@@ -253,7 +295,13 @@ data: Data((
               let index = manifest.entries.first(where: { $0.kind == .videoFrameIndex }) else {
             return RecordingVideoArtifactMetrics(state: .unavailable, blockers: ["video artifact write failed"])
         }
-        let incomplete = [video.truncationNote, capturedMedia.stoppedEarlyNote].compactMap { $0 }
+        let incomplete = [
+            video.truncationNote,
+            capturedMedia.stoppedEarlyNote,
+            capturedMedia.stopSignalName == nil
+                ? shortTakeNote("video", seconds: videoSeconds(video, frameRate: capture.frameRate), requestedSeconds: durationSeconds)
+                : nil
+        ].compactMap { $0 }
         return RecordingVideoArtifactMetrics(
             state: incomplete.isEmpty ? .recorded : .partial,
             files: RecordingVideoArtifactFiles(
@@ -268,4 +316,59 @@ data: Data((
             blockers: incomplete
         )
     }
+}
+
+/// `manifest.json` of a take folder: what is needed to read the headerless media files without the report.
+/// Device identifiers stay in the report.
+private struct RecordingTakeManifest: Encodable {
+    struct Audio: Encodable {
+        var sampleRateHertz: Int?
+        var channelCount: Int?
+        var inputChannels: [Int]
+        var sampleFormat: RecordingAudioSampleFormat
+    }
+
+    struct Video: Encodable {
+        var width: Int?
+        var height: Int?
+        var pixelFormat: String?
+        var frameRate: Double
+    }
+
+    var schema = "open-lola-recording-session-artifacts"
+    var audio: RecordingMediaSwitch
+    var video: RecordingMediaSwitch
+    var audioFormat: Audio?
+    var videoFormat: Video?
+}
+
+private func recordingTakeManifestJSON(
+    capture: RecordingMediaCaptureSelection,
+    video: RecordingCapturedVideo?
+) throws -> Data {
+    var manifest = RecordingTakeManifest(audio: capture.audio.mode, video: capture.video.mode)
+    if capture.audio.mode == .on {
+        manifest.audioFormat = RecordingTakeManifest.Audio(
+            sampleRateHertz: capture.audio.sampleRateHertz,
+            channelCount: capture.audio.channelCount,
+            inputChannels: capture.audio.inputChannels,
+            sampleFormat: capture.audio.sampleFormat
+        )
+    }
+    if capture.video.mode == .on {
+        let frame = video?.frameIndex.first
+        manifest.videoFormat = RecordingTakeManifest.Video(
+            width: frame?.width,
+            height: frame?.height,
+            pixelFormat: frame?.pixelFormat,
+            frameRate: capture.video.frameRate
+        )
+    }
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    // An unusual value must not fail the write of a finished take.
+    encoder.nonConformingFloatEncodingStrategy = .convertToString(
+        positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan"
+    )
+    return try encoder.encode(manifest)
 }

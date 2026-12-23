@@ -12,6 +12,15 @@ public enum DirectPeerMeshRuntimeSmoke {
         peerCount: Int = 3,
         packetCount: Int = 1
     ) throws -> DirectPeerMeshRuntimeReport {
+        try run(peerCount: peerCount, packetCount: packetCount, beforeRoute: { _ in })
+    }
+
+    /// `beforeRoute` lets a test make one route fail.
+    static func run(
+        peerCount: Int,
+        packetCount: Int,
+        beforeRoute: (DirectPeerMeshRoute) throws -> Void
+    ) throws -> DirectPeerMeshRuntimeReport {
         guard packetCount > 0 else {
             throw DirectPeerMeshRuntimeError.invalidPacketCount(packetCount)
         }
@@ -25,26 +34,40 @@ public enum DirectPeerMeshRuntimeSmoke {
             stream: topology.configuration.audioStreams[0],
             mtuBytes: topology.configuration.mtuBytes
         )
+        var failures: [String] = []
         let routeMetrics = topology.routes.enumerated().map { routeIndex, route in
+            let name = "\(route.senderPeerID)->\(route.receiverPeerID)"
             do {
-                return try runRoute(
+                try beforeRoute(route)
+                let metric = try runRoute(
                     route,
                     routeIndex: routeIndex,
                     packetCount: packetCount,
                     mode: mode,
                     sockets: sockets
                 )
+                if metric.incompleteAudioDeadlines > 0 {
+                    failures.append("\(name): \(metric.incompleteAudioDeadlines) incomplete audio deadlines")
+                }
+                return metric
             } catch {
+                failures.append("\(name): \(error)")
                 return failedRouteMetric(route, packetCount: packetCount)
             }
         }
-        return try makeReport(peerCount: peerCount, topology: topology, routeMetrics: routeMetrics)
+        return try makeReport(
+            peerCount: peerCount,
+            topology: topology,
+            routeMetrics: routeMetrics,
+            failures: failures
+        )
     }
 
     private static func makeReport(
         peerCount: Int,
         topology: DirectPeerMeshTopologyReport,
-        routeMetrics: [DirectPeerMeshRuntimeRouteMetrics]
+        routeMetrics: [DirectPeerMeshRuntimeRouteMetrics],
+        failures: [String]
     ) throws -> DirectPeerMeshRuntimeReport {
         let metrics = DirectPeerMeshRuntimeMetrics(
             peerCount: topology.configuration.peers.count,
@@ -63,9 +86,12 @@ public enum DirectPeerMeshRuntimeSmoke {
             topology: topology,
             routeMetrics: routeMetrics,
             metrics: metrics,
-            verdict: .partial,
-            notes: "Localhost mesh runtime smoke exchanged UDP PCM v2 audio across every directed peer pair. "
-                + "PASS requires physical multi-peer route, packet capture, and audio hardware evidence."
+            verdict: failures.isEmpty ? .partial : .fail,
+            notes: failures.isEmpty
+                ? "Localhost mesh runtime smoke exchanged UDP PCM v2 audio across every directed peer pair. "
+                    + "PASS requires physical multi-peer route, packet capture, and audio hardware evidence."
+                : "Localhost mesh runtime smoke failed on \(failures.count) of \(routeMetrics.count) directed routes: "
+                    + failures.joined(separator: "; ")
         )
         try report.validate()
         return report
@@ -78,7 +104,8 @@ public enum DirectPeerMeshRuntimeSmoke {
         mode: AudioTransportMode,
         sockets: MeshRuntimeSockets
     ) throws -> DirectPeerMeshRuntimeRouteMetrics {
-        let sender = try UdpMediaTransport.bindLoopback(receiveTimeoutSeconds: 2)
+        // macOS now and then refuses a loopback send that may not wait; this check is about delivery, so it waits.
+        let sender = try UdpMediaTransport.bindLoopback(receiveTimeoutSeconds: 2, bufferProfile: .diagnostic)
         defer { sender.close() }
         guard let receiver = sockets.audioReceivers[route.receiverPeerID] else {
             throw DirectPeerMeshRuntimeError.routeMetricReferencesUnknownRoute(

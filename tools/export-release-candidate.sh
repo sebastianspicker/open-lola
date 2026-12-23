@@ -253,6 +253,7 @@ release_paths=(
   "CODE_OF_CONDUCT.md"
   "SUPPORT.md"
   "CHANGELOG.md"
+  "ALPHA_KNOWN_ISSUES.md"
   "runtimes"
   "interop"
   "third_party"

@@ -8,8 +8,10 @@ APP_UI_NAME="Open LoLa"
 PRODUCT_NAME="open-lola-app"
 CLI_PRODUCT_NAME="open-lola"
 BUNDLE_ID="de.hfmt.open-lola.app"
-# The app and the CLI it launches log under these subsystems (see Logger(subsystem:) in runtimes/macos/Sources).
+# The app and the CLI it launches log under these subsystems (see Logger(subsystem:) in runtimes/macos/Sources);
+# os_log calls without a log object have an empty subsystem and are matched by process name.
 TELEMETRY_PREDICATE='subsystem BEGINSWITH "de.hfmt.open-lola" OR subsystem == "org.openlola.app" OR subsystem == "open-lola.app"'
+TELEMETRY_PREDICATE+=" OR (subsystem == \"\" AND (process == \"$APP_NAME\" OR process == \"$CLI_PRODUCT_NAME\"))"
 MIN_SYSTEM_VERSION="14.0"
 VERIFY_EVIDENCE_DIR="${OPEN_LOLA_APP_LAUNCH_EVIDENCE_DIR:-}"
 
@@ -218,11 +220,11 @@ cat >"$INFO_PLIST" <<PLIST
   <key>LSMinimumSystemVersion</key>
   <string>$MIN_SYSTEM_VERSION</string>
   <key>NSCameraUsageDescription</key>
-  <string>Open LoLa captures selected camera frames for explicit Mac-to-Mac video transport tests.</string>
+  <string>Open LoLa captures selected camera frames for local preview and peer video transport tests.</string>
   <key>NSLocalNetworkUsageDescription</key>
   <string>Open LoLa sends and receives local UDP media between explicitly configured Mac peers.</string>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Open LoLa captures selected audio inputs for explicit low-latency Mac-to-Mac audio tests.</string>
+  <string>Open LoLa captures selected audio inputs for local preview and low-latency peer audio tests.</string>
   <key>NSPrincipalClass</key>
   <string>NSApplication</string>
 </dict>

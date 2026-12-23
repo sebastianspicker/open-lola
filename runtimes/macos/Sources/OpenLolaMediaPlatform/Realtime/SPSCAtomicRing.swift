@@ -11,6 +11,12 @@ public enum SPSCAtomicRingResult: Equatable, Sendable {
     case invalid
 }
 
+/// The end of a ring that a Core Audio IOProc serves; its thread may be replaced by the HAL.
+enum SPSCAtomicRingEnd: Sendable {
+    case producer
+    case consumer
+}
+
 /// Shares the lock-free cursor publication and single-owner validation used by SPSC rings.
 final class SPSCAtomicRingState: @unchecked Sendable {
     let capacity: Int
@@ -23,26 +29,41 @@ final class SPSCAtomicRingState: @unchecked Sendable {
     private var producerThreadID = OpenLolaAtomicUInt64()
     private var consumerThreadID = OpenLolaAtomicUInt64()
     private var ownerViolationCountStorage = OpenLolaAtomicUInt64()
+    private var ownerChangeCountStorage = OpenLolaAtomicUInt64()
+    private let callbackEnd: SPSCAtomicRingEnd?
 
-    init(capacity: Int) {
+    init(capacity: Int, callbackEnd: SPSCAtomicRingEnd? = nil) {
         precondition(capacity > 0, "capacity must be positive")
         precondition(UInt64(capacity) <= UInt64.max / 2, "capacity must preserve SPSC wrap-distance ordering")
         self.capacity = capacity
+        self.callbackEnd = callbackEnd
         open_lola_atomic_u64_init(&readIndex, 0)
         open_lola_atomic_u64_init(&writeIndex, 0)
         open_lola_atomic_u64_init(&producerThreadID, 0)
         open_lola_atomic_u64_init(&consumerThreadID, 0)
         open_lola_atomic_u64_init(&ownerViolationCountStorage, 0)
+        open_lola_atomic_u64_init(&ownerChangeCountStorage, 0)
+    }
+
+    /// Times the callback end was taken over by another thread.
+    var ownerChangeCount: UInt64 {
+        open_lola_atomic_u64_load(&ownerChangeCountStorage)
+    }
+
+    /// Forgets both owners. Only while no thread is inside either end.
+    func resetOwners() {
+        open_lola_atomic_u64_store(&producerThreadID, 0)
+        open_lola_atomic_u64_store(&consumerThreadID, 0)
     }
 
     @inline(__always)
     func validateProducer() -> Bool {
-        validateSingleOwner(&producerThreadID)
+        validateSingleOwner(&producerThreadID, mayMove: callbackEnd == .producer)
     }
 
     @inline(__always)
     func validateConsumer() -> Bool {
-        validateSingleOwner(&consumerThreadID)
+        validateSingleOwner(&consumerThreadID, mayMove: callbackEnd == .consumer)
     }
 
     @inline(__always)
@@ -93,17 +114,25 @@ final class SPSCAtomicRingState: @unchecked Sendable {
         open_lola_atomic_u64_load(&writeIndex)
     }
 
-    private func validateSingleOwner(_ owner: inout OpenLolaAtomicUInt64) -> Bool {
+    private func validateSingleOwner(_ owner: inout OpenLolaAtomicUInt64, mayMove: Bool) -> Bool {
         let currentThreadID = currentSPSCThreadID()
         var expected: UInt64 = 0
         if open_lola_atomic_u64_compare_exchange(&owner, &expected, currentThreadID) {
             return true
         }
         let registeredThreadID = open_lola_atomic_u64_load(&owner)
-        guard registeredThreadID == currentThreadID else {
+        if registeredThreadID == currentThreadID {
+            return true
+        }
+        guard mayMove else {
             _ = open_lola_atomic_u64_fetch_add(&ownerViolationCountStorage, 1)
             return false
         }
+        // The HAL never runs one IOProc on two threads at once, so the earlier owner has left this end and
+        // cannot touch it at the same time. What it wrote is published by its release stores of the cursor
+        // and the slot flags, which the new thread reads with acquire loads before using them.
+        open_lola_atomic_u64_store(&owner, currentThreadID)
+        _ = open_lola_atomic_u64_fetch_add(&ownerChangeCountStorage, 1)
         return true
     }
 }

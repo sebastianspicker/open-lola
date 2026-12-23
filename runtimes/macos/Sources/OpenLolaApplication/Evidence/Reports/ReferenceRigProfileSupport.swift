@@ -74,6 +74,7 @@ public enum ReferenceRigValidationError: Error, Equatable, Sendable,
     case missingReferenceMacs(minimum: Int, actual: Int)
     case passWithPlaceholderField(String)
     case passWithoutRmeMadiPath
+    case passContradiction(PassContradiction)
     case passWithoutThunderboltRmePath
     case passWithoutDedicatedRmeDriver
     case passWithSampleRateConversion(SampleRateConversionState)

@@ -21,6 +21,9 @@ extension DirectPeerRealtimeAudioGraph {
         guard mode == .inputOnly || preflight.outputDevice != nil else {
             throw DirectPeerAudioGraphError.missingDeviceUID(configuration.outputDeviceUID)
         }
+        guard configuration.sampleFormat == .float32LittleEndian else {
+            throw DirectPeerAudioGraphError.unsupportedDeviceSampleFormat(directPeerLiveDeviceSampleFormatMessage)
+        }
         let outputDevice = preflight.outputDevice ?? preflight.device
         guard directPeerRealtimeAudioGraphRequestedDirectionsSupported(
             mode: mode,
@@ -86,6 +89,9 @@ extension DirectPeerRealtimeAudioGraph {
         guard modeMatchesRequestedDevices(inputDeviceID: inputDeviceID, outputDeviceID: outputDeviceID) else {
             throw DirectPeerAudioGraphError.graphNotStarted
         }
+        try restorePendingDeviceSettings()
+        callbackState.captureRing.resetOwners()
+        callbackState.playoutRing.resetOwners()
         self.inputDeviceID = inputDeviceID
         self.outputDeviceID = outputDeviceID
         captureOriginalDeviceState(inputDeviceID: inputDeviceID, outputDeviceID: outputDeviceID)
@@ -132,27 +138,40 @@ extension DirectPeerRealtimeAudioGraph {
         }
     }
 
+    /// Settings that an earlier stop could not restore come first; reading new originals would lose them.
+    private func restorePendingDeviceSettings() throws {
+        var retry = DirectPeerRealtimeAudioGraphCleanupResult()
+        restoreDeviceSettings(result: &retry)
+        guard originalInputSampleRate == nil, originalInputBufferFrameSize == nil,
+              originalOutputSampleRate == nil, originalOutputBufferFrameSize == nil else {
+            throw DirectPeerAudioGraphError.coreAudioStatus(
+                retry.failures.first?.status ?? kAudioHardwareUnspecifiedError,
+                "restore the earlier audio device settings before a new start"
+            )
+        }
+    }
+
     func captureOriginalDeviceState(inputDeviceID: AudioObjectID?, outputDeviceID: AudioObjectID?) {
-        originalInputSampleRate = inputDeviceID.flatMap { doubleProperty(
+        originalInputSampleRate = inputDeviceID.flatMap { doublePropertyForGraph(
             $0,
             kAudioDevicePropertyNominalSampleRate,
             kAudioObjectPropertyScopeGlobal
         ) }
-        originalInputBufferFrameSize = inputDeviceID.flatMap { uint32Property(
+        originalInputBufferFrameSize = inputDeviceID.flatMap { uint32PropertyForGraph(
             $0,
             kAudioDevicePropertyBufferFrameSize,
             kAudioObjectPropertyScopeGlobal
         ) }
         originalOutputSampleRate = inputDeviceID != nil && inputDeviceID == outputDeviceID
             ? originalInputSampleRate
-            : outputDeviceID.flatMap { doubleProperty(
+            : outputDeviceID.flatMap { doublePropertyForGraph(
                 $0,
                 kAudioDevicePropertyNominalSampleRate,
                 kAudioObjectPropertyScopeGlobal
             ) }
         originalOutputBufferFrameSize = inputDeviceID != nil && inputDeviceID == outputDeviceID
             ? originalInputBufferFrameSize
-            : outputDeviceID.flatMap { uint32Property(
+            : outputDeviceID.flatMap { uint32PropertyForGraph(
                 $0,
                 kAudioDevicePropertyBufferFrameSize,
                 kAudioObjectPropertyScopeGlobal
@@ -184,52 +203,38 @@ extension DirectPeerRealtimeAudioGraph {
             callbackMaxMicroseconds: Int(open_lola_atomic_u64_load(&callbackState.callbackMaxMicroseconds)),
             callbackDeadlineMisses: Int(open_lola_atomic_u64_load(&callbackState.callbackDeadlineMisses)),
             callbackOverrunBlocks: Int(open_lola_atomic_u64_load(&callbackState.callbackOverrunBlocks)),
-            hostTimeConversionFailures: Int(open_lola_atomic_u64_load(&callbackState.hostTimeConversionFailures))
+            hostTimeConversionFailures: Int(open_lola_atomic_u64_load(&callbackState.hostTimeConversionFailures)),
+            callbackThreadChanges: Int(
+                callbackState.captureRing.ownerChangeCount &+ callbackState.playoutRing.ownerChangeCount
+            )
         )
     }
 
     func configureDevice(_ deviceID: AudioObjectID) throws {
-        try setDoubleProperty(
-            deviceID,
-            kAudioDevicePropertyNominalSampleRate,
-            kAudioObjectPropertyScopeGlobal,
-            Double(configuration.sampleRateHertz)
+        let access = CoreAudioDeviceModeAccess(
+            setDouble: { try self.setDoublePropertyForGraph($0, $1, $2, $3) },
+            setUInt32: { try self.setUInt32PropertyForGraph($0, $1, $2, $3) },
+            double: { self.doublePropertyForGraph($0, $1, $2) },
+            uint32: { self.uint32PropertyForGraph($0, $1, $2) }
         )
-        try setUInt32Property(
-            deviceID,
-            kAudioDevicePropertyBufferFrameSize,
-            kAudioObjectPropertyScopeGlobal,
-            UInt32(configuration.framesPerBuffer)
-        )
-        // The HAL may clamp or ignore a request; a larger buffer would silently truncate to the first block.
-        let actualFrames = Self.pollReadBack(accept: { $0 == UInt32(configuration.framesPerBuffer) }) {
-            uint32Property(deviceID, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal)
-        }
-        guard actualFrames == UInt32(configuration.framesPerBuffer) else {
+        do {
+            try configureCoreAudioDevice(
+                deviceID,
+                sampleRateHertz: configuration.sampleRateHertz,
+                framesPerBuffer: configuration.framesPerBuffer,
+                access: access
+            )
+        } catch CoreAudioDeviceModeError.frameSizeRefused(_, let actualFrames) {
             throw DirectPeerAudioGraphError.unsupportedFrameSize(
                 uid: "device \(deviceID): requested \(configuration.framesPerBuffer) frames, device reports \(actualFrames.map(String.init) ?? "unknown")",
                 framesPerBuffer: configuration.framesPerBuffer
             )
-        }
-        let actualRate = Self.pollReadBack(accept: { $0.map { abs($0 - Double(configuration.sampleRateHertz)) <= 0.5 } ?? false }) {
-            doubleProperty(deviceID, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal)
-        }
-        guard let actualRate, abs(actualRate - Double(configuration.sampleRateHertz)) <= 0.5 else {
+        } catch CoreAudioDeviceModeError.sampleRateRefused(_, let actualRate) {
             throw DirectPeerAudioGraphError.unsupportedSampleRate(
                 uid: "device \(deviceID): requested \(configuration.sampleRateHertz) Hz, device reports \(actualRate.map { "\($0)" } ?? "unknown") Hz",
                 sampleRateHertz: configuration.sampleRateHertz
             )
         }
-    }
-
-    /// Core Audio applies rate and buffer changes asynchronously, so re-read for up to a second before judging. Not for RT threads.
-    private static func pollReadBack<Value>(accept: (Value?) -> Bool, read: () -> Value?) -> Value? {
-        var value = read()
-        for _ in 0..<100 where !accept(value) {
-            usleep(10_000)
-            value = read()
-        }
-        return value
     }
 
     func makeAndStartIOProc(

@@ -1,10 +1,11 @@
 //! Non-blocking GUI connection commands and their session-option mapping.
 
 use super::StationUIController;
-use crate::config::{MediaTransportKind, VideoBackend};
 #[cfg(feature = "gui")]
 use crate::station::session::VideoPreviewUpdate;
-use crate::station::session::{run_check_only, run_session, SessionOptions, SessionResult};
+use crate::station::session::{
+    run_check_only, run_session, SessionOptions, SessionResult, SessionRuntimeControl,
+};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -45,6 +46,12 @@ impl StationUIController {
         Ok(())
     }
 
+    /// Control extras belong to the diagnostic loopback; a remote or listening
+    /// session asks nothing of its peer that nobody asked for.
+    pub(crate) fn loopback_extras(&self) -> bool {
+        self.state.peer_mode == GuiPeerMode::Loopback.as_str()
+    }
+
     pub(super) fn session_options(
         &self,
         stream_frames: u32,
@@ -52,7 +59,9 @@ impl StationUIController {
         apply_color: bool,
     ) -> Result<SessionOptions, String> {
         let st = &self.state;
-        let mut opts = SessionOptions::demo();
+        // The settings were just written from this state; only values without a
+        // setting come from the state below.
+        let mut opts = SessionOptions::from_settings(&self.settings);
         // Never inherit the demo's loopback role accidentally. This normalization
         // also prevents the station runner's unknown-mode fallback from activating.
         opts.peer_mode = GuiPeerMode::parse(&st.peer_mode)?.as_str().into();
@@ -66,50 +75,18 @@ impl StationUIController {
         // video frame cannot monopolize audio or the controller thread.
         opts.interleaved_av = true;
         opts.stream_frames = stream_frames.max(1);
-        // The configured capture geometry also bounds the transmitted stream.
-        // The camera catalog may still choose a native capture mode, but this
-        // prevents the GUI from silently retaining the demo's 160x120 cap.
-        opts.max_stream_width = st.video_width;
-        opts.max_stream_height = st.video_height;
-        // Diagnostic cameras use the configured dimensions directly; their
-        // synthetic mode IDs are intentionally absent from the Ximea catalog.
-        opts.use_catalog_geometry = self.settings.video.backend == VideoBackend::Ximea;
-        opts.record = st.record_enabled;
-        opts.record_dir = (!st.record_path.is_empty()).then(|| PathBuf::from(&st.record_path));
         opts.preview_dir = (!st.preview_dir.is_empty()).then(|| PathBuf::from(&st.preview_dir));
         opts.apply_color = apply_color;
         let chat = st.chat_text.trim();
         opts.chat_text = if chat.is_empty() {
-            st.last_chat
-                .last()
-                .cloned()
-                .unwrap_or_else(|| "hello-rusty-lola".into())
+            "hello-rusty-lola".into()
         } else {
             chat.into()
         };
-        if !st.catalog_file.is_empty() {
-            opts.catalog_path = Some(PathBuf::from(&st.catalog_file));
-        }
-        opts.media_transport = Some(if st.raw_media_plane {
-            MediaTransportKind::Npcap
-        } else {
-            MediaTransportKind::Udp
-        });
-        opts.pcap_device = (!st.pcap_device.is_empty()).then(|| st.pcap_device.clone());
-        opts.precheck_reachable = Some(st.precheck_reachable);
-        opts.reachability_timeout_ms = Some(st.reachability_timeout_ms);
-        opts.bayer_pattern = st.bayer_pattern.clone();
-        opts.auto_bayer = st.auto_bayer;
-        opts.camera_backend = self.settings.video.backend;
-        opts.audio_backend = self.settings.audio.backend;
         opts.stream_tx_video = *st.stream_toggles.get("tx_video").unwrap_or(&true);
         opts.stream_tx_audio = *st.stream_toggles.get("tx_audio").unwrap_or(&true);
         opts.stream_rx_video = *st.stream_toggles.get("rx_video").unwrap_or(&true);
         opts.stream_rx_audio = *st.stream_toggles.get("rx_audio").unwrap_or(&true);
-        opts.audio_only = st.audio_only;
-        opts.tx_audio_level = st.tx_audio_level.max(1);
-        opts.incomplete_frame_threshold_pct = st.incomplete_frame_threshold_pct;
-        opts.use_centered_scale = true;
         opts.test_signal_mode = if st.test_signal_active {
             if st.test_signal_send {
                 "send".into()
@@ -138,9 +115,7 @@ impl StationUIController {
             format!("error:{}", result.error)
         };
         for message in &result.chat_messages {
-            if !self.state.last_chat.contains(message) {
-                self.state.last_chat.push(message.clone());
-            }
+            self.record_received_chat(message);
         }
         report
     }
@@ -228,11 +203,11 @@ impl StationUIController {
             Err(error) => return self.option_error(error),
         };
         options.serialize_loopback = options.is_loopback();
-        if !self.state.chat_text.trim().is_empty() {
-            let text = self.state.chat_text.trim().to_string();
-            options.chat_text = text.clone();
-            if !self.state.last_chat.contains(&text) {
-                self.state.last_chat.push(text);
+        // Without extras a typed chat is still sent, as a queued control.
+        if let Some(chat) = self.take_kept_chat().filter(|_| !extras) {
+            let control = SessionRuntimeControl::default();
+            if control.send(format!("chat:{chat}")).is_ok() {
+                options.runtime_control = Some(control);
             }
         }
         let result = run_session(self.settings.clone(), timeout, options);
@@ -263,6 +238,7 @@ impl StationUIController {
         if self.live.is_running() {
             return self.live.get_report();
         }
+        self.session_error = None;
         self.state.status = "connecting".into();
         self.state.continuous_live = continuous;
         self.state.settings_locked = true;
@@ -279,6 +255,12 @@ impl StationUIController {
             .start(timeout, frames, extras, continuous, Some(options))
         {
             Ok(()) => {
+                // With extras the text goes out as the session's own test chat.
+                if let Some(chat) = self.take_kept_chat() {
+                    if !extras {
+                        self.send_kept_chat(chat);
+                    }
+                }
                 self.state.status = "connecting".into();
                 self.set_active_tab_connected(true);
                 self.live.get_report()
@@ -344,6 +326,11 @@ impl StationUIController {
     }
 
     #[cfg(feature = "gui")]
+    pub(crate) fn enable_live_preview(&self) {
+        self.live.enable_preview();
+    }
+
+    #[cfg(feature = "gui")]
     pub(crate) fn live_local_preview_update(&self, generation: Option<u64>) -> VideoPreviewUpdate {
         self.live.latest_local_video_update(generation)
     }
@@ -357,13 +344,18 @@ impl StationUIController {
     /// start, stop, or otherwise mutate the transport worker.
     pub fn poll_live(&mut self) -> Value {
         let report = self.live.get_report();
+        // Read after the report: a session reported as ended has delivered all its chat.
+        for message in self.live.take_received_chat() {
+            self.record_received_chat(&message);
+        }
         if let Some(status) = report.get("status").and_then(|value| value.as_str()) {
             self.state.status = status.into();
-            if !self.live.is_running() {
+            let running = report.get("running").and_then(Value::as_bool);
+            if running == Some(false) && self.state.settings_locked {
                 self.state.settings_locked = false;
-                if status == "disconnected" {
-                    self.set_active_tab_connected(false);
-                }
+                self.set_active_tab_connected(false);
+                self.keep_unsent_chat();
+                self.note_session_end(&report);
             }
         }
         if let Some(result) = report.as_object() {

@@ -13,6 +13,8 @@ struct LoLaAudioReceiveFreshnessSnapshot: Equatable, Sendable {
     var receivedDatagrams = 0
     var retainedEvidenceDatagrams = 0
     var playoutRejectedDatagrams = 0
+    var audioDatagrams = 0
+    var videoDatagrams = 0
 }
 
 final class LoLaAudioReceiveFreshnessCounters: @unchecked Sendable {
@@ -21,6 +23,7 @@ final class LoLaAudioReceiveFreshnessCounters: @unchecked Sendable {
     private var receivedDatagrams = 0
     private var retainedEvidenceDatagrams = 0
     private var playoutRejectedDatagrams = 0
+    private var videoDatagrams = 0
 
     var snapshot: LoLaAudioReceiveFreshnessSnapshot {
         lock.lock()
@@ -29,13 +32,18 @@ final class LoLaAudioReceiveFreshnessCounters: @unchecked Sendable {
             rejectedSourceDatagrams: rejectedSourceDatagrams,
             receivedDatagrams: receivedDatagrams,
             retainedEvidenceDatagrams: retainedEvidenceDatagrams,
-            playoutRejectedDatagrams: playoutRejectedDatagrams
+            playoutRejectedDatagrams: playoutRejectedDatagrams,
+            audioDatagrams: receivedDatagrams - videoDatagrams,
+            videoDatagrams: videoDatagrams
         )
     }
 
-    func noteReceived(retainedAsEvidence: Bool) {
+    func noteReceived(_ stream: LoLaCompatibilityMediaStream, retainedAsEvidence: Bool) {
         lock.lock()
         receivedDatagrams += 1
+        if stream == .video {
+            videoDatagrams += 1
+        }
         if retainedAsEvidence {
             retainedEvidenceDatagrams += 1
         }
@@ -83,7 +91,7 @@ private struct LoLaUdpMediaReceiveContext {
         if retain {
             datagrams.append(datagram)
         }
-        audioFreshnessCounters?.noteReceived(retainedAsEvidence: retain)
+        audioFreshnessCounters?.noteReceived(datagram.stream, retainedAsEvidence: retain)
     }
 }
 /// Receives LoLa socket UDP media receiver from bound sockets until its request completes.
@@ -117,6 +125,7 @@ public struct LoLaSocketUdpMediaReceiver: LoLaUdpMediaReceiver {
         afterBind: (LoLaUdpMediaReceiveSockets) throws -> Void,
         audioFreshnessCounters: LoLaAudioReceiveFreshnessCounters? = nil,
         cancellation: LoLaSessionCancellation? = nil,
+        onTimeout: ([LoLaUdpMediaDatagram]) -> Void = { _ in },
         onDatagram: @escaping (LoLaUdpMediaDatagram) throws -> Void = { _ in }
     ) throws -> [LoLaUdpMediaDatagram] {
         let sockets = try LoLaUdpMediaReceiveSockets(bindHost: request.localHost, ports: request.ports)
@@ -150,6 +159,7 @@ public struct LoLaSocketUdpMediaReceiver: LoLaUdpMediaReceiver {
         }
         let required = request.runUntilDeadline ? 1 : request.maxDatagrams
         guard context.datagrams.count >= required else {
+            onTimeout(context.datagrams)
             throw ExternalConnectorSessionError.receiveTimedOut
         }
         return Array(context.datagrams.prefix(request.maxDatagrams))

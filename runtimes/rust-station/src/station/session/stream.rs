@@ -2,19 +2,22 @@
 
 use super::audio_receive::AudioReceiveQueue;
 
-use super::audio::send_recv_audio_frame;
+use super::audio::{send_recv_audio_frame, AudioSender};
 use super::backends::SessionAudioBackend;
 use super::capture::CaptureWorker;
 use super::control::{pump_control, send_queued_controls, QuickconnAckCache};
 use super::media::{SessionMediaTransport, VideoSendDisposition};
+use super::recording_clock::RecordingClock;
 use super::scheduler::{DeadlineScheduler, PreparedVideoMailbox, VideoTxCursor};
-use super::stream_support::{note_realtime_priority, record_audio_backend_counters};
+use super::stream_support::{
+    copy_recording_status, note_realtime_priority, record_audio_backend_counters,
+};
 use super::video::{consume_prepared_capture, receive_video_datagram_step, VideoReceiveQueue};
 use super::watchdog::PeerWatchdog;
 use super::{SessionOptions, SessionResult};
 use crate::config::StationSettings;
 use crate::net::{MediaKind, Udp};
-use crate::protocol::{AudioDatagramWriter, FrameReassembler};
+use crate::protocol::FrameReassembler;
 use crate::station::monitor::NetworkMonitor;
 use crate::station::recording_worker::SessionRecorder as DualStreamRecorder;
 use crate::station::SessionError;
@@ -36,15 +39,11 @@ pub(super) fn run_interleaved_stream(
     peer_video: SocketAddr,
     control_socket: &Udp,
     control_peer: SocketAddr,
-    packet_size: usize,
     video_compressed: bool,
     remote_video_bpp: u32,
     stream_w: u32,
     stream_h: u32,
-    sid: u32,
-    t0: u64,
     dual: &mut Option<DualStreamRecorder>,
-    previews: &mut Vec<String>,
     monitor: &mut NetworkMonitor,
     audio_queue: &mut AudioReceiveQueue,
     video_reassembler: &mut FrameReassembler,
@@ -57,9 +56,12 @@ pub(super) fn run_interleaved_stream(
         capture,
         n_frames,
     );
-    let mut audio_writer = AudioDatagramWriter::new();
+    let mut audio_sender = AudioSender::new();
     let mut watchdog = PeerWatchdog::new(settings, options, Instant::now());
     note_realtime_priority(result);
+    if let Some(recorder) = dual.as_mut() {
+        recorder.start_media_clock();
+    }
     while phase.should_continue(options, result, started) {
         if stream_cancelled(options) {
             break;
@@ -101,18 +103,15 @@ pub(super) fn run_interleaved_stream(
                 result,
                 started,
                 peer_audio,
-                packet_size,
-                sid,
-                t0,
                 dual,
                 monitor,
                 audio_queue,
-                &mut audio_writer,
+                &mut audio_sender,
                 &mut phase,
             );
             record_audio_backend_counters(result, audio.as_deref());
             audio_result?;
-            prepare_video_capture(&mut phase, options, result, dual, previews)?;
+            prepare_video_capture(&mut phase, options, result, dual)?;
         }
         let backpressured = send_video_step(transport, peer_video, result, monitor, &mut phase)?;
         let received_video = receive_video_step(
@@ -130,6 +129,7 @@ pub(super) fn run_interleaved_stream(
             video_queue,
             &phase,
         )?;
+        copy_recording_status(dual, result, &mut phase.recording_checked);
         phase.finish_quantum(
             QuantumOutcome {
                 audio_due,
@@ -177,6 +177,8 @@ struct StreamPhase<'a> {
     cursor: Option<VideoTxCursor>,
     capture: Option<&'a mut CaptureWorker>,
     audio_sequence: u32,
+    recording_clock: RecordingClock,
+    recording_checked: Instant,
     finite_drain_deadline: Option<Instant>,
     n_frames: u64,
     /// Prepared frames older than this are discarded before their first datagram.
@@ -201,6 +203,8 @@ impl<'a> StreamPhase<'a> {
             cursor: None,
             capture,
             audio_sequence: 0,
+            recording_clock: RecordingClock::new(period),
+            recording_checked: Instant::now(),
             finite_drain_deadline: None,
             n_frames: u64::from(n_frames),
             video_age_limit: video_age_limit(frame_period),
@@ -227,9 +231,17 @@ impl<'a> StreamPhase<'a> {
         started: Instant,
     ) -> bool {
         let now = Instant::now();
-        let tx = pending_transmit(options, result, self.n_frames, self.cursor.is_some());
-        let rx = pending_receive(options, result, self.n_frames);
-        options.persistent || duration_active(options, started) || self.continue_finite(now, tx, rx)
+        // Past a duration, a direction that never delivered gets the drain time only.
+        let timed = options.duration_sec.is_some();
+        let short = pending_transmit(options, result, self.n_frames);
+        // Capture keeps refilling the cursor after the last counted frame, so a
+        // frame in flight only extends the drain, it never restarts it.
+        let drain = self.cursor.is_some()
+            || pending_receive(options, result, self.n_frames)
+            || (timed && short);
+        options.persistent
+            || duration_active(options, started)
+            || self.continue_finite(now, short && !timed, drain)
     }
     fn continue_finite(
         &mut self,
@@ -303,12 +315,12 @@ impl<'a> StreamPhase<'a> {
         }
         copy_scheduler_counters(result, &self.scheduler);
         if let Some(control) = options.runtime_control.as_ref() {
-            control.set_activity(result);
+            control.refresh_activity(result);
         }
     }
 }
 
-fn audio_period(settings: &StationSettings) -> Duration {
+pub(super) fn audio_period(settings: &StationSettings) -> Duration {
     Duration::from_secs_f64(
         f64::from(settings.audio.buffer_samples.max(1))
             / f64::from(settings.audio.sample_rate.max(1)),
@@ -348,15 +360,9 @@ fn stream_cancelled(options: &SessionOptions) -> bool {
         .as_ref()
         .is_some_and(|control| control.is_cancelled())
 }
-fn pending_transmit(
-    options: &SessionOptions,
-    result: &SessionResult,
-    frames: u64,
-    cursor_active: bool,
-) -> bool {
+fn pending_transmit(options: &SessionOptions, result: &SessionResult, frames: u64) -> bool {
     (options.stream_tx_video && !options.audio_only && result.video_frames_sent < frames)
         || (options.stream_tx_audio && result.audio_frames_sent < frames)
-        || cursor_active
 }
 fn pending_receive(options: &SessionOptions, result: &SessionResult, frames: u64) -> bool {
     (options.stream_rx_video && !options.audio_only && result.video_frames_received < frames)
@@ -390,13 +396,10 @@ fn process_audio_deadline(
     result: &mut SessionResult,
     started: Instant,
     peer: SocketAddr,
-    packet_size: usize,
-    sid: u32,
-    t0: u64,
     dual: &mut Option<DualStreamRecorder>,
     monitor: &mut NetworkMonitor,
     queue: &mut AudioReceiveQueue,
-    audio_writer: &mut AudioDatagramWriter,
+    audio_sender: &mut AudioSender,
     phase: &mut StreamPhase<'_>,
 ) -> Result<(), SessionError> {
     let timed = duration_active(options, started);
@@ -405,6 +408,9 @@ fn process_audio_deadline(
     let receive = options.stream_rx_audio
         && (options.persistent || timed || result.audio_frames_received < phase.n_frames);
     if transmit || receive {
+        phase
+            .recording_clock
+            .note_skipped_deadlines(phase.scheduler.counters.audio_skipped_deadlines);
         send_recv_audio_frame(
             audio.as_deref_mut().ok_or_else(|| {
                 SessionError::AudioBackend(
@@ -413,21 +419,19 @@ fn process_audio_deadline(
             })?,
             transport,
             peer,
-            packet_size,
             settings.audio.channels,
             settings.audio.sample_rate,
             settings.audio.bits_per_sample,
             options,
             transmit,
             receive,
-            sid,
             phase.audio_sequence,
-            t0,
+            &mut phase.recording_clock,
             result,
             dual,
             monitor,
             queue,
-            audio_writer,
+            audio_sender,
         )?;
         phase.audio_sequence = phase.audio_sequence.wrapping_add(1);
     }
@@ -439,7 +443,6 @@ fn prepare_video_capture(
     options: &SessionOptions,
     result: &mut SessionResult,
     dual: &mut Option<DualStreamRecorder>,
-    previews: &mut Vec<String>,
 ) -> Result<(), SessionError> {
     if !options.stream_tx_video || options.audio_only {
         return Ok(());
@@ -449,9 +452,10 @@ fn prepare_video_capture(
         .as_deref_mut()
         .and_then(|worker| worker.take())
     {
-        if phase.mailbox.publish(consume_prepared_capture(
-            prepared?, options, result, dual, previews,
-        )) {
+        if phase
+            .mailbox
+            .publish(consume_prepared_capture(prepared?, options, result, dual))
+        {
             phase.scheduler.counters.video_stale_drops += 1;
         }
     }

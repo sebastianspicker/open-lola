@@ -67,9 +67,11 @@ struct AppSetupReadinessView: View {
             ),
             AppSetupReadinessItem(
                 id: "peer",
-                title: "3 · Remote peer",
-                detail: peerIsConfigured ? "Peer address configured" : "Enter the remote address",
-                isComplete: peerIsConfigured
+                title: operatorSurface.sessionMode == .directMacPeer ? "3 · Second peer" : "3 · Remote peer",
+                detail: operatorSurface.sessionMode == .directMacPeer
+                    ? "Runs on this Mac"
+                    : (peerIsConfigured ? "Peer address configured" : "Enter the remote address"),
+                isComplete: operatorSurface.sessionMode == .directMacPeer || peerIsConfigured
             ),
             AppSetupReadinessItem(
                 id: "ready",
@@ -278,6 +280,9 @@ struct AppAudioDeviceSelectionSection: View {
                 onSelect(device.uid)
             }
         }
+        if let selectedUID, !devices.contains(where: { $0.uid == selectedUID }) {
+            AppMissingDeviceLabel(identifier: selectedUID)
+        }
         if devices.isEmpty {
             Text(emptyMessage)
                 .font(.caption)
@@ -303,11 +308,24 @@ struct AppVideoDeviceSelectionSection: View {
                 onSelect(device.uniqueId)
             }
         }
+        if let selectedID, !devices.contains(where: { $0.uniqueId == selectedID }) {
+            AppMissingDeviceLabel(identifier: selectedID)
+        }
         if devices.isEmpty {
             Text("No video devices found.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+    }
+}
+
+/// A chosen device that is absent stays chosen; it is named here instead of being replaced.
+struct AppMissingDeviceLabel: View {
+    let identifier: String
+
+    var body: some View {
+        Label("Selected device \(identifier) is not connected.", systemImage: "exclamationmark.triangle")
+            .font(.caption)
     }
 }
 
@@ -335,16 +353,7 @@ struct AppPeerNetworkFieldsView: View {
                             )
                         )
                             .appConnectionFieldLabel("Local host")
-                        TextField(
-                            "Remote host",
-                            text: AppDirectPeerIdentityRow.textBinding(
-                                fields: $operatorSurface.directPeerCommandFields,
-                                appSettings: appSettings,
-                                \.remoteHost,
-                                storage: \.remoteHost
-                            )
-                        )
-                            .appConnectionFieldLabel("Remote host")
+                            .gridCellColumns(2)
                     }
                     GridRow {
                         TextField(

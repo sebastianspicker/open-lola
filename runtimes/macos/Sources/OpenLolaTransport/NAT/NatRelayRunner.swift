@@ -79,6 +79,14 @@ public enum NatRelayRunner {
         state: inout NatRelayRunnerState
     ) throws {
         let sourceEndpoint = endpoint(from: datagram.source)
+        if relayRepeatedRegistrationHandled(
+            datagram.data,
+            sourceEndpoint: sourceEndpoint,
+            configuration: configuration,
+            state: &state
+        ) {
+            return
+        }
         let registrationHandling = relayRegistrationHandled(
             datagram,
             sourceEndpoint: sourceEndpoint,
@@ -109,6 +117,28 @@ public enum NatRelayRunner {
         } else {
             state.forwardingBackpressureDrops += 1
         }
+    }
+
+    /// Clients send their registration several times. A registration from an already registered endpoint is
+    /// never forwarded; it is counted only when it names another session or peer than the endpoint registered.
+    private static func relayRepeatedRegistrationHandled(
+        _ data: Data,
+        sourceEndpoint: NatEndpoint,
+        configuration: NatRelayRunConfiguration,
+        state: inout NatRelayRunnerState
+    ) -> Bool {
+        guard data.first == UInt8(ascii: "{"),
+              let peerID = state.endpointsByPeerID.first(where: { $0.value == sourceEndpoint })?.key,
+              let request = try? JSONDecoder().decode(NatRelayRegistrationRequest.self, from: data),
+              request.magic == NatProtocolMagic.relayRegistration else {
+            return false
+        }
+        if request.sessionID != configuration.sessionID {
+            state.skippedDatagrams.wrongSession += 1
+        } else if request.peerID != peerID {
+            state.skippedDatagrams.wrongPeer += 1
+        }
+        return true
     }
 
     private static func relayRegistrationHandled(
@@ -279,7 +309,7 @@ func recordNatRelayRegistration(
     return true
 }
 
-func natPeerIDIsSafe(_ peerID: String) -> Bool {
+package func natPeerIDIsSafe(_ peerID: String) -> Bool {
     let trimmed = peerID.trimmingCharacters(in: .whitespacesAndNewlines)
     guard trimmed == peerID,
           !peerID.isEmpty,
@@ -391,11 +421,14 @@ public enum NatRendezvousForwarderLauncherRunner {
         guard rendezvousDone.wait(timeout: waitTimeout) == .success else {
             throw NatRendezvousSmokeError.timedOut("rendezvous launcher")
         }
-        guard forwarderDone.wait(timeout: .now() + .seconds(3)) == .success else {
-            throw NatRendezvousSmokeError.timedOut("UDP forwarder launcher")
-        }
         guard let rendezvous = rendezvousResult.get() else {
             throw NatRendezvousSmokeError.timedOut("rendezvous launcher result")
+        }
+        // A failed rendezvous ends the launcher at once with its own error.
+        _ = try rendezvous.get()
+        // The forwarder serves until its own timeout, which is the one of the rendezvous.
+        guard forwarderDone.wait(timeout: waitTimeout) == .success else {
+            throw NatRendezvousSmokeError.timedOut("UDP forwarder launcher")
         }
         guard let forwarder = forwarderResult.get() else {
             throw NatRendezvousSmokeError.timedOut("UDP forwarder launcher result")

@@ -41,12 +41,12 @@ final class DirectPeerAVFoundationRawFrameSource: @unchecked Sendable {
         #if canImport(AVFoundation)
         try requireVideoPermission()
         let device = try selectedRequiredDevice()
-        let configuredDevice = try configureVideoDevice(device)
+        let configuredDevice = try videoDeviceSelection(device)
         var restoreOnStartupFailure: AVFoundationDeviceRestorePoint? = configuredDevice.restorePoint
         defer {
             restoreOnStartupFailure?.restore(logger: Self.logger)
         }
-        let capture = try makeStartedCapture(device: device)
+        let capture = try makeStartedCapture(device: device, format: configuredDevice.selectedFormat)
         storeStartedCapture(capture, device: device, configuredDevice: configuredDevice)
         restoreOnStartupFailure = nil
         #else
@@ -117,7 +117,10 @@ final class DirectPeerAVFoundationRawFrameSource: @unchecked Sendable {
         }
         return devices.first(where: { $0.uniqueID == configuration.videoDeviceID })
     }
-    private func makeStartedCapture(device: AVCaptureDevice) throws -> AVFoundationStartedCapture {
+    private func makeStartedCapture(
+        device: AVCaptureDevice,
+        format: AVCaptureDevice.Format
+    ) throws -> AVFoundationStartedCapture {
         let input = try AVCaptureDeviceInput(device: device)
         let session = AVCaptureSession()
         try configureCaptureSession(session, input: input)
@@ -125,7 +128,10 @@ final class DirectPeerAVFoundationRawFrameSource: @unchecked Sendable {
         let collector = makeSampleBufferCollector()
         output.setSampleBufferDelegate(collector, queue: queue)
         try addOutput(output, to: session)
-        try startSession(session)
+        let duration = CMTime(value: 1, timescale: CMTimeScale(configuration.videoFrameRate))
+        guard try startAVCaptureSession(session, device: device, format: format, frameDuration: duration) else {
+            throw DirectPeerSessionAVRuntimeError.avFoundationCaptureStartFailed("startRunning")
+        }
         return AVFoundationStartedCapture(
             session: session,
             input: input,
@@ -182,14 +188,6 @@ final class DirectPeerAVFoundationRawFrameSource: @unchecked Sendable {
         configurationCommitted = true
     }
 
-    private func startSession(_ session: AVCaptureSession) throws {
-        session.startRunning()
-        guard session.isRunning else {
-            session.stopRunning()
-            throw DirectPeerSessionAVRuntimeError.avFoundationCaptureStartFailed("startRunning")
-        }
-    }
-
     private func storeStartedCapture(
         _ capture: AVFoundationStartedCapture,
         device: AVCaptureDevice,
@@ -206,23 +204,16 @@ final class DirectPeerAVFoundationRawFrameSource: @unchecked Sendable {
         stateLock.unlock()
     }
 
-    private func configureVideoDevice(_ device: AVCaptureDevice) throws -> AVFoundationConfiguredVideoDevice {
-        let selected = try selectedFormat(for: device)
-        try device.lockForConfiguration()
-        defer { device.unlockForConfiguration() }
-        let restorePoint = AVFoundationDeviceRestorePoint(
-            device: device,
-            activeFormat: device.activeFormat,
-            minFrameDuration: device.activeVideoMinFrameDuration,
-            maxFrameDuration: device.activeVideoMaxFrameDuration
-        )
-        device.activeFormat = selected
-        let duration = CMTime(value: 1, timescale: CMTimeScale(configuration.videoFrameRate))
-        device.activeVideoMinFrameDuration = duration
-        device.activeVideoMaxFrameDuration = duration
-        return AVFoundationConfiguredVideoDevice(
-            selectedFormat: device.activeFormat,
-            restorePoint: restorePoint
+    /// The format to start with, and what the camera was set to before.
+    private func videoDeviceSelection(_ device: AVCaptureDevice) throws -> AVFoundationConfiguredVideoDevice {
+        AVFoundationConfiguredVideoDevice(
+            selectedFormat: try selectedFormat(for: device),
+            restorePoint: AVFoundationDeviceRestorePoint(
+                device: device,
+                activeFormat: device.activeFormat,
+                minFrameDuration: device.activeVideoMinFrameDuration,
+                maxFrameDuration: device.activeVideoMaxFrameDuration
+            )
         )
     }
 
@@ -349,7 +340,24 @@ func nextAVRawFrame(
             pixelFormat: configuration.videoPixelFormat
         ))
     }
-    return source.nextFrame()
+    guard let frame = source.nextFrame() else { return nil }
+    try requireDirectPeerCameraFrameSize(frame.metadata, configuration: configuration)
+    return frame
+}
+
+/// The peer and the packet budget rely on the requested size; a camera delivering another one ends the session.
+func requireDirectPeerCameraFrameSize(
+    _ frame: CapturedVideoFrame,
+    configuration: DirectPeerSessionAVRunConfiguration
+) throws {
+    guard frame.width == configuration.videoWidth, frame.height == configuration.videoHeight else {
+        throw DirectPeerSessionAVRuntimeError.avFoundationFrameSizeMismatch(
+            requestedWidth: configuration.videoWidth,
+            requestedHeight: configuration.videoHeight,
+            deliveredWidth: frame.width,
+            deliveredHeight: frame.height
+        )
+    }
 }
 
 private struct DirectPeerSyntheticAVRawFrameRequest {

@@ -27,12 +27,17 @@ pub use modes::{
 use crate::config::VideoSettings;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::time::Duration;
 use thiserror::Error;
 
 #[cfg(windows)]
 use capture as platform;
+#[cfg(windows)]
+pub use capture::MfShutdownHandle;
 #[cfg(not(windows))]
 use nonwindows as platform;
+#[cfg(not(windows))]
+pub use nonwindows::MfShutdownHandle;
 
 const MAX_DIMENSION: u32 = crate::protocol::MAX_DIMENSION_PIXELS;
 const MAX_FRAME_BYTES: usize = crate::protocol::MAX_MEDIA_FRAME_SIZE;
@@ -289,6 +294,20 @@ impl MfCamera {
         Ok(Self { config, inner })
     }
 
+    /// The rate of the chosen native type, which may differ from the request by
+    /// up to 0.5 %.
+    pub fn frame_rate(&self) -> Option<f64> {
+        self.inner
+            .frame_rate()
+            .filter(|rate| rate.denominator != 0)
+            .map(|rate| f64::from(rate.numerator) / f64::from(rate.denominator))
+    }
+
+    /// Lets another thread end a `grab` that waits for a silent camera.
+    pub fn shutdown_handle(&self) -> MfShutdownHandle {
+        self.inner.shutdown_handle()
+    }
+
     /// Blocks for the next frame and returns it as `(pixels, "Mono8" | "RGB24")`.
     pub fn grab(&mut self) -> MfResult<(Vec<u8>, String)> {
         let pixels = self.inner.grab(self.config.output)?;
@@ -312,6 +331,38 @@ pub fn inventory_json() -> Value {
         Err(error) => {
             json!({"backend": "mediafoundation", "devices": [], "error": error.to_string()})
         }
+    }
+}
+
+/// A read that returns sooner than this took a sample the reader already had.
+const QUEUED_SAMPLE_WAIT: Duration = Duration::from_millis(1);
+
+/// Tells a sample the source reader had been holding from a fresh one: a read that
+/// did not wait, for a sample more than a frame period older than a fresh one.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct SampleFreshness {
+    /// Our clock minus the sample time of the last fresh sample, in 100 ns units.
+    fresh_lead: Option<i64>,
+}
+
+impl SampleFreshness {
+    /// `waited` is how long the read blocked, `arrived` when it returned on a
+    /// clock of this side, `sample_time` the sample's stamp in 100 ns units.
+    pub fn is_stale(
+        &mut self,
+        waited: Duration,
+        arrived: Duration,
+        sample_time: i64,
+        period: Duration,
+    ) -> bool {
+        let units = |time: Duration| i64::try_from(time.as_nanos() / 100).unwrap_or(i64::MAX);
+        let lead = units(arrived).saturating_sub(sample_time);
+        if waited >= QUEUED_SAMPLE_WAIT {
+            self.fresh_lead = Some(lead);
+            return false;
+        }
+        lead.saturating_sub(*self.fresh_lead.get_or_insert(lead)) > units(period)
     }
 }
 

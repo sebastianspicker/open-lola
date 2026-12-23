@@ -35,7 +35,7 @@ let localTestTargets: [Target] =
     + localTestTarget(name: "OpenLolaApplicationTests", dependencies: ["OpenLolaApplication", "OpenLolaTransport"])
     + localTestTarget(name: "OpenLolaMediaPlatformTests", dependencies: ["OpenLolaMediaPlatform"])
     + localTestTarget(name: "OpenLolaIntegrationsTests", dependencies: ["OpenLolaIntegrations"])
-    + localTestTarget(name: "OpenLolaAppSupportTests", dependencies: ["OpenLolaAppSupport"])
+    + localTestTarget(name: "OpenLolaAppSupportTests", dependencies: ["OpenLolaAppSupport", "open-lola"])
 
 // JPEG XS is opt-in. The vendored reference code is evaluation-only (no patent licence;
 // see third_party/jpeg-xs/LICENSE.md), so it is compiled only when the package is resolved
@@ -51,7 +51,9 @@ let jpegXSTargetDeclarations: [Target] = jpegXSEnabled ? [
         exclude: ["CMakeLists.txt", "src/msbpack.c"],
         publicHeadersPath: "public",
         cSettings: [
-            .headerSearchPath("src")
+            .headerSearchPath("src"),
+            // The upstream decoder asserts on malformed input; an assertion would end the whole session.
+            .define("NDEBUG")
         ]
     )
 ] : []

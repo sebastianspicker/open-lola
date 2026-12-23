@@ -12,6 +12,12 @@ extension AppShellSettingsView {
 
     @ViewBuilder
     func settingsCommitBar(visibleTabs: [AppShellSettingsTabID]) -> some View {
+        ForEach(settingsDraft.allErrors, id: \.label) { error in
+            Label("\(error.label): \(error.message)", systemImage: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, AppSpacing.m)
+        }
         HStack(spacing: AppSpacing.s) {
             if let settingsFeedback {
                 Label(settingsFeedback.title, systemImage: settingsFeedback.systemImage)
@@ -35,7 +41,7 @@ extension AppShellSettingsView {
                 saveSettingsDraft(visibleTabs: visibleTabs)
             }
             .keyboardShortcut(.defaultAction)
-            .disabled(executionSettingsLocked)
+            .disabled(executionSettingsLocked || !settingsDraft.numberErrors.isEmpty)
         }
         .padding(.horizontal, AppSpacing.m)
         .padding(.vertical, AppSpacing.s)
@@ -62,6 +68,10 @@ extension AppShellSettingsView {
     func showSettingsFeedback(_ feedback: AppSettingsCommitFeedback) {
         withAnimation(.easeOut(duration: 0.16)) {
             settingsFeedback = feedback
+        }
+        if case .conflict = feedback {
+            // Names what the next Save will do, so it stays until then.
+            return
         }
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -149,15 +159,6 @@ extension AppShellSettingsView {
         )
     }
 
-    var windowsLoLaControlTransportBinding: Binding<ExternalConnectorControlTransport> {
-        Binding(
-            get: {
-                ExternalConnectorControlTransport(rawValue: settingsDraft.windowsLoLaControlTransport) ?? .udp
-            },
-            set: { settingsDraft.windowsLoLaControlTransport = $0.rawValue }
-        )
-    }
-
     var windowsLoLaMediaModeBinding: Binding<ExternalConnectorMediaMode> {
         Binding(
             get: { ExternalConnectorMediaMode(rawValue: settingsDraft.windowsLoLaMediaMode) ?? .audioVideo },
@@ -220,96 +221,4 @@ extension AppShellSettingsView {
             set: { settingsDraft[keyPath: keyPath] = $0 }
         )
     }
-
-    func executionTextBinding(
-        _ keyPath: WritableKeyPath<NativeAppShellExecutionSettings, String>,
-        storage: Binding<String>
-    ) -> Binding<String> {
-        Binding(
-            get: { storage.wrappedValue },
-            set: { storage.wrappedValue = $0 }
-        )
-    }
-
-    func textBinding<Surface>(
-        _ keyPath: WritableKeyPath<Surface, String>,
-        surface: WritableKeyPath<NativeAppShellOperatorPrototypeState, Surface>,
-        storage: Binding<String>
-    ) -> Binding<String> {
-        Binding(
-            get: { storage.wrappedValue },
-            set: { storage.wrappedValue = $0 }
-        )
-    }
-
-    func positiveIntBinding<Surface>(
-        _ keyPath: WritableKeyPath<Surface, Int>,
-        surface: WritableKeyPath<NativeAppShellOperatorPrototypeState, Surface>,
-        storage: Binding<Int>
-    ) -> Binding<Int> {
-        boundedIntBinding(storage, lowerBound: 1)
-    }
-
-    func nonNegativeIntBinding<Surface>(
-        _ keyPath: WritableKeyPath<Surface, Int>,
-        surface: WritableKeyPath<NativeAppShellOperatorPrototypeState, Surface>,
-        storage: Binding<Int>
-    ) -> Binding<Int> {
-        boundedIntBinding(storage, lowerBound: 0)
-    }
-
-    private func boundedIntBinding(_ storage: Binding<Int>, lowerBound: Int) -> Binding<Int> {
-        Binding(
-            get: { max(lowerBound, storage.wrappedValue) },
-            set: {
-                let value = max(lowerBound, $0)
-                storage.wrappedValue = value
-            }
-        )
-    }
-
-    func uint16Binding<Surface>(
-        _ keyPath: WritableKeyPath<Surface, UInt16>,
-        surface: WritableKeyPath<NativeAppShellOperatorPrototypeState, Surface>,
-        storage: Binding<Int>
-    ) -> Binding<UInt16> {
-        Binding(
-            get: {
-                UInt16(exactly: storage.wrappedValue)
-                    ?? operatorSurface[keyPath: surface][keyPath: keyPath]
-            },
-            set: { storage.wrappedValue = Int($0) }
-        )
-    }
-
-    func uint16DraftBinding(
-        _ keyPath: ReferenceWritableKeyPath<AppSettingsDraft, Int>,
-        fallback: UInt16
-    ) -> Binding<UInt16> {
-        Binding(
-            get: { UInt16(exactly: settingsDraft[keyPath: keyPath]) ?? fallback },
-            set: { settingsDraft[keyPath: keyPath] = Int($0) }
-        )
-    }
-
-    func positiveDraftIntBinding(
-        _ keyPath: ReferenceWritableKeyPath<AppSettingsDraft, Int>
-    ) -> Binding<Int> {
-        Binding(
-            get: { max(1, settingsDraft[keyPath: keyPath]) },
-            set: { settingsDraft[keyPath: keyPath] = max(1, $0) }
-        )
-    }
-
-    func appPreviewDraftBinding<Value>(
-        _ keyPath: ReferenceWritableKeyPath<AppPreviewReceiverState, Value>,
-        state: AppPreviewReceiverState,
-        storage: Binding<Value>
-    ) -> Binding<Value> {
-        Binding(
-            get: { storage.wrappedValue },
-            set: { storage.wrappedValue = $0 }
-        )
-    }
-
 }

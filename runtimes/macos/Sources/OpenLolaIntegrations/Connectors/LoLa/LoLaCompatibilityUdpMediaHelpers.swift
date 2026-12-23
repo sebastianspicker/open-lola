@@ -53,6 +53,11 @@ func loLaUdpMediaReceiveRunConfiguration(
             width: configuration.videoWidth,
             height: configuration.videoHeight,
             bitsPerPixel: configuration.videoBitsPerPixel
+        ),
+        audio: .init(
+            channels: configuration.channels,
+            sampleRateHertz: configuration.sampleRateHertz,
+            framesPerPacket: configuration.framesPerPacket
         )
     )
 }
@@ -80,6 +85,7 @@ func syntheticUdpMediaDatagrams(
   input.mediaMode = configuration.mediaMode
   input.audioPort = configuration.audioPort
   input.videoPort = configuration.videoPort
+  input.channels = configuration.channels
   input.videoWidth = configuration.videoWidth
   input.videoHeight = configuration.videoHeight
   input.videoBitsPerPixel = configuration.videoBitsPerPixel
@@ -129,6 +135,11 @@ func loLaUdpMediaDatagramMatchesPeer(_ datagram: LoLaUdpMediaDatagram, peer: Str
 func loLaUdpMediaHostString(_ address: LoLaIPv4Address) -> String {
     address.octets.map(String.init).joined(separator: ".")
 }
+
+let loLaUdpMediaTransmitIgnoredOptions = ["--timeout-seconds", "--sample-rate"]
+let loLaUdpMediaReceiveIgnoredOptions = ["--sample-rate", "--frames"]
+/// The video size only shapes the made-up datagrams of a dry run.
+let loLaUdpMediaLiveReceiveIgnoredOptions = ["--video-width", "--video-height", "--video-bpp"]
 
 func parseLoLaUdpMediaArguments(_ arguments: [String]) throws -> [String: String] {
     let allowed = Set([

@@ -146,6 +146,15 @@ public struct LoLaCompatibilityWireFrame: Equatable, Sendable {
             || data[30..<34].map(String.init).joined(separator: ".") == peer
     }
 
+    /// True for an IPv4/UDP frame that `peer` (any host for a wildcard) sent to one of the media `ports`. Control
+    /// messages, mDNS and this computer's own frames on the same link are not media.
+    static func isMedia<Bytes: DataProtocol>(_ bytes: Bytes, from peer: String, ports: Set<UInt16>) -> Bool {
+        let data = [UInt8](bytes)
+        guard isIPv4UDP(data), ports.contains(readLoLaUInt16BE(data, offset: 36)) else { return false }
+        return peer == "0.0.0.0" || peer.isEmpty
+            || data[26..<30].map(String.init).joined(separator: ".") == peer
+    }
+
     public static func decode<Bytes: DataProtocol>(_ bytes: Bytes) throws -> LoLaCompatibilityWireFrame {
         let data = [UInt8](bytes)
         try validateMinimumFrameLength(data)

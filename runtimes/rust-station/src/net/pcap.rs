@@ -11,4 +11,6 @@ pub use packet::{
 };
 #[doc(hidden)]
 pub use packet::{parse_ethernet_ipv4_udp_frame_borrowed, BorrowedUdpPacket};
+#[doc(hidden)]
+pub use plane::capture_filter;
 pub use plane::RawMediaPlane;

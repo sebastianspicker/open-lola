@@ -1,6 +1,6 @@
 use super::super::{
-    AlsaConfig, AlsaError, AlsaResult, NegotiatedPcm, PcmBackend, StreamDirection, EAGAIN, EINTR,
-    EPIPE, ESTRPIPE,
+    ring_is_usable, ring_target_frames, AlsaConfig, AlsaError, AlsaResult, NegotiatedPcm,
+    PcmBackend, StreamDirection, EAGAIN, EINTR, EPIPE, ESTRPIPE,
 };
 use super::ffi::*;
 use std::ffi::{c_int, c_uint, CString};
@@ -85,6 +85,22 @@ impl PcmBackend for NativeBackend {
         capture_error.or(playback_error).map_or(Ok(()), Err)
     }
 
+    fn restart_capture(&mut self) -> AlsaResult<()> {
+        if let Some(capture) = &self.capture {
+            capture.call("drop capture", capture.api.pcm_drop)?;
+            capture.call("prepare capture", capture.api.pcm_prepare)?;
+            capture.call("start capture", capture.api.pcm_start)?;
+        }
+        Ok(())
+    }
+
+    fn available_frames(&self, direction: StreamDirection) -> Result<usize, i32> {
+        let pcm = self.require_pcm(direction);
+        // SAFETY: `handle` is the PCM this object opened and has not closed.
+        let result = unsafe { (pcm.api.avail_update)(pcm.handle.as_ptr()) };
+        frame_result(result)
+    }
+
     fn read_frames(&mut self, destination: &mut [u8], frames: usize) -> Result<usize, i32> {
         let pcm = self.require_pcm(StreamDirection::Capture);
         let frames = PcmFrames::try_from(frames).map_err(|_| -libc::EOVERFLOW)?;
@@ -166,11 +182,15 @@ impl NativePcm {
             handle,
             negotiated: NegotiatedPcm::from(config),
         };
-        pcm.negotiated = pcm.configure(config)?;
+        pcm.negotiated = pcm.configure(config, direction)?;
         Ok(pcm)
     }
 
-    fn configure(&self, config: &AlsaConfig) -> AlsaResult<NegotiatedPcm> {
+    fn configure(
+        &self,
+        config: &AlsaConfig,
+        direction: StreamDirection,
+    ) -> AlsaResult<NegotiatedPcm> {
         let mut raw = std::ptr::null_mut();
         // SAFETY: output pointer is valid and initialized by ALSA on success.
         let result = unsafe { (self.api.hw_malloc)(&mut raw) };
@@ -184,11 +204,17 @@ impl NativePcm {
             api: &self.api,
             params,
         };
-        self.apply_parameters(guard.params.as_ptr(), config)?;
+        self.apply_parameters(guard.params.as_ptr(), config, direction)?;
+        verify_ring(&self.api, guard.params.as_ptr(), config)?;
         read_negotiated(&self.api, guard.params.as_ptr())
     }
 
-    fn apply_parameters(&self, params: *mut HwParams, config: &AlsaConfig) -> AlsaResult<()> {
+    fn apply_parameters(
+        &self,
+        params: *mut HwParams,
+        config: &AlsaConfig,
+        direction: StreamDirection,
+    ) -> AlsaResult<()> {
         self.call_hw("initialize hardware parameters", self.api.hw_any, params)?;
         self.call_hw_value(
             "set interleaved access",
@@ -222,6 +248,19 @@ impl NativePcm {
             )
         };
         check_result(&self.api, "set period size", result)?;
+        // Without a request ALSA takes the largest ring of the hardware, and
+        // what queues in it becomes latency.
+        let mut ring = PcmFrames::try_from(ring_target_frames(
+            config.sample_rate,
+            config.frames_per_buffer,
+            direction == StreamDirection::Capture,
+        ))
+        .map_err(|_| AlsaError::InvalidConfig("PCM ring size overflows".into()))?;
+        // SAFETY: handle and parameters are live, and `ring` outlives the call
+        // that reads and writes it.
+        let result =
+            unsafe { (self.api.hw_set_buffer_near)(self.handle.as_ptr(), params, &mut ring) };
+        check_result(&self.api, "set buffer size", result)?;
         self.call_hw("apply hardware parameters", self.api.hw_apply, params)
     }
 
@@ -337,6 +376,26 @@ fn read_negotiated(api: &AlsaApi, params: *mut HwParams) -> AlsaResult<Negotiate
         bits_per_sample: format_bits(format).ok_or_else(|| invalid_negotiated("sample format"))?,
         frames_per_buffer: u32::try_from(period).map_err(|_| invalid_negotiated("period size"))?,
     })
+}
+
+fn verify_ring(api: &AlsaApi, params: *mut HwParams, config: &AlsaConfig) -> AlsaResult<()> {
+    let mut frames = 0;
+    // SAFETY: the applied parameter object is live and `frames` is a valid output.
+    check_result(api, "read buffer size", unsafe {
+        (api.hw_get_buffer)(params, &mut frames)
+    })?;
+    // `c_ulong` is 32 bits wide on some targets.
+    #[allow(clippy::useless_conversion)]
+    let granted = u64::from(frames);
+    if ring_is_usable(granted, config.frames_per_buffer) {
+        Ok(())
+    } else {
+        Err(AlsaError::NegotiationMismatch {
+            field: "buffer frames",
+            requested: u64::from(config.frames_per_buffer) * 2,
+            actual: granted,
+        })
+    }
 }
 
 fn format_bits(format: c_int) -> Option<u16> {

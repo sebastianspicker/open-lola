@@ -117,6 +117,7 @@ private func runIntegratedAvCommand(_ args: [String]) throws {
     print("video-transport-enabled: \(report.proof?.videoTransportEnabled ?? false)")
     print("osc-polling-enabled: \(report.proof?.oscPollingEnabled ?? false)")
     print("atem-readonly-polling-enabled: \(report.proof?.atemReadOnlyPollingEnabled ?? false)")
+    print("not-measured: audio callback times, video frame-order counts, rendered stale frames, run window")
     printVerdict(report.verdict)
 }
 
@@ -144,10 +145,16 @@ private func runIntegratedProfileCommand(_ args: [String]) throws {
     print("aggregate-verdict: \(report.aggregateSubordinateVerdict.rawValue)")
     print("benchmark-scenarios: \(report.benchmarkMatrix.count)")
     printVerdict(report.verdict)
+    // The report is written first, so a failed input stays documented.
+    if report.verdict == .fail {
+        throw CommandError.runFailed("a supplied report has verdict fail; see \(configuration.outputPath)")
+    }
 }
 
 private func runHardwareValidationCommand(_ args: [String]) throws {
     let configuration = try HardwareValidationRunConfiguration.parse(Array(args.dropFirst()))
+    // A path that does not load ends the command; it is never taken as a plain ID.
+    let fieldRunReport = try configuration.fieldRunReportPath.map { try E2EBenchmarkReport.readValidated(fromPath: $0) }
     let referenceRig = try ReferenceRigReport.readValidated(from: URL(fileURLWithPath: configuration.referenceRigPath))
     let rmeFastestAudio = try RmeFastestAudioPathReport.readValidated(fromPath: configuration.rmeFastestAudioPath)
     let videoCapture = try VideoCaptureReport.readValidated(fromPath: configuration.videoCapturePath)
@@ -162,11 +169,14 @@ private func runHardwareValidationCommand(_ args: [String]) throws {
             videoCapture: videoCapture,
             atemControl: atemControl,
             lightingGate: lightingGate,
-            integratedProfile: integratedProfile
+            integratedProfile: integratedProfile,
+            fieldRunReport: fieldRunReport
         )
     )
     try writeValidatedReport(report, to: configuration.outputPath)
     print("hardware validation report written: \(configuration.outputPath)")
     print("routes: \(report.routes.count)")
+    print("field-run: \(report.evidence.first { $0.lane == .fieldRun }?.notes ?? "")")
+    print("duration-seconds: taken from the field-run report")
     printVerdict(report.verdict)
 }

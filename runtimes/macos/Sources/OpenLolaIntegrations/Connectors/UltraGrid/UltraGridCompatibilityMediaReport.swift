@@ -52,6 +52,17 @@ public struct UltraGridCompatibilityMediaReport: ReportValidatingArtifact, Prett
     public var rtpTimestampRegressionCount: Int
     public var rtpJitterLikeArrivalDeltaCount: Int
     public var videoFrameReassemblyFailureCount: Int
+    /// The five counts below are set by receiving roles; nil in older JSON.
+    /// Datagrams from a host that is not the sender of the session.
+    public var rejectedForeignDatagramCount: Int?
+    /// Unencrypted media that arrived although encryption is configured.
+    public var rejectedPlaintextDatagramCount: Int?
+    /// Times another sender took the place of a silent one.
+    public var senderTakeoverCount: Int?
+    /// Frames cut in two by the start or the end of a run bounded by its duration.
+    public var videoPartialBoundaryFrameCount: Int?
+    /// Frames of which not one packet arrived.
+    public var videoFramesNotReceivedCount: Int?
     public var unsupportedModes: [String]
     public var topology: UltraGridTopologyReport
     public var control: UltraGridControlReport
@@ -72,11 +83,12 @@ public struct UltraGridCompatibilityMediaReport: ReportValidatingArtifact, Prett
         self.role = input.identity.role
         self.mediaMode = input.identity.mediaMode
         self.datagrams = input.packets.datagrams
-        self.audioDatagramCount = input.packets.datagrams.filter { $0.stream == .audio }.count
-        self.videoDatagramCount = input.packets.datagrams.filter { $0.stream == .video }.count
-        self.audioPayloadByteCount = Self.audioPayloadByteCount(input.packets.datagrams)
-        self.videoFramePayloadByteCount = Self.videoFramePayloadByteCount(input.packets.datagrams)
-        self.rtpPayloadByteCount = input.packets.datagrams.reduce(0) { $0 + $1.rtp.payload.count }
+        let totals = UltraGridStreamTotals(input.packets.datagrams)
+        self.audioDatagramCount = totals.audioDatagramCount
+        self.videoDatagramCount = totals.videoDatagramCount
+        self.audioPayloadByteCount = totals.audioPayloadByteCount
+        self.videoFramePayloadByteCount = totals.videoFramePayloadByteCount
+        self.rtpPayloadByteCount = totals.rtpPayloadByteCount
         self.transmittedDatagramCount = input.packets.transmittedDatagramCount
         self.receivedDatagramCount = input.packets.receivedDatagramCount
         self.rtpPacketsLost = input.quality.rtpPacketsLost
@@ -137,14 +149,24 @@ public struct UltraGridCompatibilityMediaReport: ReportValidatingArtifact, Prett
         }
     }
 
+    /// Puts the counts of the whole session in place of those of the evidence sample.
+    mutating func apply(_ totals: UltraGridStreamTotals) {
+        audioDatagramCount = totals.audioDatagramCount
+        videoDatagramCount = totals.videoDatagramCount
+        audioPayloadByteCount = totals.audioPayloadByteCount
+        videoFramePayloadByteCount = totals.videoFramePayloadByteCount
+        rtpPayloadByteCount = totals.rtpPayloadByteCount
+    }
+
+    /// The counts cover the whole session, of which `datagrams` may be a sample.
     private func validateDatagramCounts() throws {
-        guard audioDatagramCount == datagrams.filter({ $0.stream == .audio }).count else {
+        guard audioDatagramCount >= datagrams.filter({ $0.stream == .audio }).count else {
             throw ExternalConnectorSessionError.invalidPositiveInteger(
                 "ultraGridMedia.audioDatagramCount",
             String(audioDatagramCount)
         )
         }
-        guard videoDatagramCount == datagrams.filter({ $0.stream == .video }).count else {
+        guard videoDatagramCount >= datagrams.filter({ $0.stream == .video }).count else {
         throw ExternalConnectorSessionError.invalidPositiveInteger(
             "ultraGridMedia.videoDatagramCount",
                 String(videoDatagramCount)
@@ -163,34 +185,16 @@ public struct UltraGridCompatibilityMediaReport: ReportValidatingArtifact, Prett
             ("ultraGridMedia.rtpSsrcChangeCount", rtpSsrcChangeCount),
             ("ultraGridMedia.rtpTimestampRegressionCount", rtpTimestampRegressionCount),
             ("ultraGridMedia.rtpJitterLikeArrivalDeltaCount", rtpJitterLikeArrivalDeltaCount),
-            ("ultraGridMedia.videoFrameReassemblyFailureCount", videoFrameReassemblyFailureCount)
+            ("ultraGridMedia.videoFrameReassemblyFailureCount", videoFrameReassemblyFailureCount),
+            ("ultraGridMedia.rejectedForeignDatagramCount", rejectedForeignDatagramCount ?? 0),
+            ("ultraGridMedia.rejectedPlaintextDatagramCount", rejectedPlaintextDatagramCount ?? 0),
+            ("ultraGridMedia.senderTakeoverCount", senderTakeoverCount ?? 0),
+            ("ultraGridMedia.videoPartialBoundaryFrameCount", videoPartialBoundaryFrameCount ?? 0),
+            ("ultraGridMedia.videoFramesNotReceivedCount", videoFramesNotReceivedCount ?? 0)
         ] {
             guard value >= 0 else {
                 throw ExternalConnectorSessionError.invalidPositiveInteger(field, String(value))
             }
-        }
-    }
-
-    private static func audioPayloadByteCount(_ datagrams: [UltraGridCompatibilityDatagram]) -> Int {
-        datagrams.reduce(0) { total, datagram in
-            guard datagram.stream == .audio,
-                  let audio = try? UltraGridAudioPayload.decode(datagram.rtp.payload) else {
-                return total
-            }
-            return total + audio.pcmPayload.count
-        }
-    }
-
-    private static func videoFramePayloadByteCount(_ datagrams: [UltraGridCompatibilityDatagram]) -> Int {
-        let fragments = datagrams.compactMap { datagram -> UltraGridVideoRawFragmentPayload? in
-            guard datagram.stream == .video else {
-                return nil
-            }
-            return try? UltraGridVideoRawFragmentPayload.decode(datagram.rtp.payload)
-        }
-        let byFrame = Dictionary(grouping: fragments, by: \.frameID)
-        return byFrame.values.reduce(0) { total, frameFragments in
-            total + Int(frameFragments.first?.framePayloadByteCount ?? 0)
         }
     }
 }

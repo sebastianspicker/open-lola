@@ -24,7 +24,7 @@ public struct MadiTransmitPacketizationMeasurement: Codable, Equatable, Sendable
     public var packetFragmentCount: Int
     public var maxPacketByteCount: Int
     public var packetizationMicroseconds: Double
-    public var allocationWarnings: Int
+    public var allocationWarnings: Int?
 }
 
 /// Records `id`, `capturedAt`, `measurements`, and `verdict` so MADI full-duplex transport measurements and verdicts can be checked after a run.
@@ -72,7 +72,7 @@ public struct MadiTransmitSyntheticReport: PrettyJSONCodable, Equatable, Sendabl
                 "measurement.packetizationMicroseconds"
             )
             try MadiTransmitValidator.requireNonNegative(
-                measurement.allocationWarnings,
+                measurement.allocationWarnings ?? 0,
                 "measurement.allocationWarnings"
             )
         }
@@ -110,7 +110,8 @@ public enum MadiTransmitSyntheticSmoke {
             capturedAt: "2026-05-04T00:00:00Z",
             measurements: measurements,
             verdict: .partial,
-            notes: "Synthetic packetization only; physical RME MADI TX evidence is required for PASS."
+            notes: "Synthetic packetization only; physical RME MADI TX evidence is required for PASS. "
+                + "Allocations were not measured."
         )
     }
 

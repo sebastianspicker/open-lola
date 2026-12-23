@@ -127,7 +127,9 @@ extension PerformanceAuditReport {
         try validate(counters.callbackDuration, field: "\(field).callbackDuration")
         try validate(counters.packetizationDuration, field: "\(field).packetizationDuration")
         try validate(counters.depacketizationDuration, field: "\(field).depacketizationDuration")
-        try validatePacketAge(counters.videoFrameAge, field: "\(field).videoFrameAge")
+        if let videoFrameAge = counters.videoFrameAge {
+            try validatePacketAge(videoFrameAge, field: "\(field).videoFrameAge")
+        }
         try PerformanceAuditValidator.requireNonNegative(counters.ringOccupancyBlocks, "\(field).ringOccupancyBlocks")
         try PerformanceAuditValidator.requireNonNegative(counters.ringDropCount, "\(field).ringDropCount")
         try PerformanceAuditValidator.requireNonNegative(counters.queueDepthPackets, "\(field).queueDepthPackets")
@@ -137,7 +139,7 @@ extension PerformanceAuditReport {
     )
         try PerformanceAuditValidator.requireNonNegative(counters.audioDropCount, "\(field).audioDropCount")
     try PerformanceAuditValidator.requireNonNegative(
-        counters.allocationWarningCount,
+        counters.allocationWarningCount ?? 0,
         "\(field).allocationWarningCount"
     )
         try PerformanceAuditValidator.requireNonNegative(
@@ -312,6 +314,9 @@ extension PerformanceAuditReport {
     }
 
     private func validatePassCounters() throws {
+        guard counters.videoFrameAge != nil else {
+            throw PerformanceAuditValidationError.passWithoutMeasuredVideoFrameAge
+        }
         try PerformanceAuditValidator.validateThreshold(
             value: counters.ringDropCount,
             max: 0,
@@ -323,7 +328,7 @@ extension PerformanceAuditReport {
             error: PerformanceAuditValidationError.passWithCounterWarning("audioDropCount")
         )
         try PerformanceAuditValidator.validateThreshold(
-            value: counters.allocationWarningCount,
+            value: counters.allocationWarningCount ?? 0,
             max: 0,
             error: PerformanceAuditValidationError.passWithCounterWarning("allocationWarningCount")
         )
@@ -366,7 +371,7 @@ extension PerformanceAuditReport {
     private func validatePassSessionProfiles() throws {
         for sessionProfile in requiredPerformanceSessionProfiles
             where !profileReports.contains(where: { $0.sessionProfile == sessionProfile }) {
-            throw PerformanceAuditValidationError.passWithoutSettingsTier(.experimental)
+            throw PerformanceAuditValidationError.passWithoutSessionProfile(sessionProfile)
         }
     }
 }

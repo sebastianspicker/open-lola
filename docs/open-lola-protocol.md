@@ -31,6 +31,46 @@ A peer rejects incompatible profiles, duplicate or invalid stream IDs, malformed
 endpoints, unsupported formats, and any media start before the session is
 accepted. Audio metadata is advisory; safe playback never depends on it.
 
+### Setup over UDP
+
+Setup is, in order: the initiator's hello and capabilities, the responder's hello
+and capabilities, the initiator's proposal, the responder's accept, then audio
+metadata and media start from each side. Any of these can be lost.
+
+- A peer that waits for a message repeats its own last one, first after 1 s and
+  then every 250 ms. While it waits for the peer's media start it repeats its
+  audio metadata too. A setup that loses nothing sends nothing twice.
+- A message with the same bytes as one already accepted from the configured peer
+  does not reach the state machine again. The responder answers it with the bytes
+  it sent before, at most once per 100 ms for each message type; hello and
+  capabilities only until it has accepted the proposal. The initiator only
+  repeats on its own timer, so two peers cannot keep each other sending.
+- A message of a later step that overtakes the awaited one is held until its
+  turn. Any other message out of order, and one that names another session, is
+  counted as dropped and left out, so repeats of an earlier attempt do not end a
+  peer that was started again. A responder that waits for the proposal takes a
+  new hello or new capabilities as the start of a new attempt.
+- A send that the system refuses, because the other computer is still off for
+  example, counts as a lost message.
+- Media that waits in the sockets when a peer starts its own media belongs to an
+  earlier session and is discarded.
+- Media from the peer stands in for its media start, because a peer sends media
+  only after its setup. No setup message is answered once a side is in media.
+- Repeats do not extend the time limit for each awaited message.
+
+A responder that refuses the proposal, or finds that the peer IDs do not match,
+sends `sessionReject` three times, 50 ms apart, and ends with its own error. The
+reason is one line of at most 512 characters without IDs or paths. The message
+carries no session ID: the initiator takes it from the configured peer address
+while its own setup is running, and ignores it after the accept.
+
+A peer of an earlier revision repeats nothing and ends its setup on most
+repeated messages, so both peers need this revision to recover from every loss.
+
+A peer that fails while media is running sends one `error` message marked fatal,
+and the receiver ends its run. While media is running, a repeated, late or
+invalid control message is dropped without ending the session.
+
 ## Media plane
 
 The UDP media envelope carries protocol version, payload type, stream, sequence,

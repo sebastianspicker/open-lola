@@ -23,13 +23,18 @@ public enum NetworkDiagnosticsRunner {
         // Both tools parse options with getopt, so "--" ends option parsing before the peer.
         let pingProcess = runNetworkDiagnosticsProcess(
             executable: "/sbin/ping",
-            arguments: ["-c", "\(configuration.pingCount)", "-n", "--", configuration.peer],
-            timeoutSeconds: max(2, configuration.pingCount + 2)
+            // "-t" lets ping end itself and print its statistics also when no reply arrives.
+            arguments: [
+                "-c", "\(configuration.pingCount)", "-n", "-t", "\(configuration.pingCount + 2)",
+                "--", configuration.peer
+            ],
+            timeoutSeconds: configuration.pingCount + 4
         )
         let tracerouteProcess = runNetworkDiagnosticsProcess(
             executable: "/usr/sbin/traceroute",
-            arguments: ["-n", "-m", "\(configuration.maxHops)", "--", configuration.peer],
-            timeoutSeconds: max(2, configuration.maxHops + 2)
+            // One probe per hop, waited for 1 s, so that silent hops fit into the time limit.
+            arguments: ["-n", "-m", "\(configuration.maxHops)", "-q", "1", "-w", "1", "--", configuration.peer],
+            timeoutSeconds: configuration.maxHops + 3
         )
         return makeReport(
             configuration: configuration,
@@ -148,6 +153,15 @@ public enum NetworkDiagnosticsRunner {
             )
         }
         let error = processResult.exitCode == 0 ? nil : "traceroute exited with status \(processResult.exitCode)"
+        // A trace in which nothing answered says nothing about the path.
+        if error == nil, !parsed.blocked, parsed.hops.allSatisfy({ $0.address == "*" }) {
+            let traceroute = NetworkTracerouteResult(
+                hops: parsed.hops,
+                blocked: true,
+                blockedReason: "no traceroute hop answered"
+            )
+            return NetworkDiagnosticsTracerouteOutcome(result: traceroute, error: traceroute.blockedReason)
+        }
         return NetworkDiagnosticsTracerouteOutcome(result: parsed, error: error)
     }
 }

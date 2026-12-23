@@ -178,6 +178,9 @@ public enum RecordingSessionRunConfigurationError: Error, Equatable, Sendable {
     case integratedBaselineReadFailed(String)
     case integratedBaselineDecodeFailed(String)
     case unsafeOutputDirectory(String)
+    /// The folder holds recorded audio or video, which is never replaced.
+    case outputDirectoryHoldsRecording(String)
+    case outputDirectoryNotWritable(String)
 }
 /// Runs the recording-session artifact evaluation from supplied artifacts while retaining their measurement provenance in the resulting report.
 public enum RecordingSessionRunner {
@@ -186,7 +189,7 @@ public enum RecordingSessionRunner {
         integratedBaseline: IntegratedAvReport
     ) throws -> RecordingSessionArtifactReport {
         // Refuse an unusable output folder before capturing, so a take is never recorded and then lost.
-        try requireReplaceableRecordingOutput(at: URL(fileURLWithPath: configuration.outputDirectory, isDirectory: true))
+        try requireWritableRecordingOutput(at: URL(fileURLWithPath: configuration.outputDirectory, isDirectory: true))
         try requireRecordingAudioTakeFitsMemory(configuration)
         let stop = DispatchSemaphore(value: 0)
         let capturesMedia = configuration.capture.audio.mode == .on || configuration.capture.video.mode == .on
@@ -213,31 +216,21 @@ public enum RecordingSessionRunner {
         integratedBaseline: IntegratedAvReport,
         capturedMedia: RecordingCapturedMedia
     ) throws -> RecordingSessionArtifactReport {
+        let timing = RecordingTakeTiming(capturedMedia, requestedSeconds: configuration.durationSeconds)
         let written = try RecordingMediaArtifactWriter.write(
             outputDirectory: configuration.outputDirectory,
             durationSeconds: configuration.durationSeconds,
             capture: configuration.capture,
             capturedMedia: capturedMedia
         )
-        let baselineP99 = integratedBaseline.audio.integratedCallbackP99Microseconds
-        let baselineMax = integratedBaseline.audio.integratedCallbackMaxMicroseconds
-        let recordingCallback = recordingAudioCallbackMetrics(
-            baselineP99: baselineP99,
-            baselineMax: baselineMax,
-            capturedAudio: capturedMedia.audio
-        )
-        let playoutFrames = integratedBaseline.audio.integratedPlayoutTargetFrames
-
         return RecordingSessionArtifactReport(
             metadata: RecordingSessionArtifactReportMetadata(
                 id: "m14-recording-session-run",
                 title: "Recording side-lane runtime report",
                 capturedAt: ISO8601DateFormatter().string(from: Date()),
-                runMode: .measured,
-                durationSeconds: Double(configuration.durationSeconds),
-                notes: "Recording side-lane wrote opted-in raw media artifacts without realtime file I/O. "
-                    + "Media is held in memory and written after capture ends; writerPressure counts those "
-                    + "file writes, not a queue drained during capture."
+                runMode: timing.runMode,
+                durationSeconds: timing.durationSeconds,
+                notes: recordingRunNotes(configuration, capturedMedia, timing: timing, written: written)
             ),
             evidence: RecordingSessionArtifactReportEvidence(
                 session: recordingSessionMetadata(capturedMedia),
@@ -245,11 +238,8 @@ public enum RecordingSessionRunner {
                 capture: configuration.capture,
                 writerPressure: written.writerPressure,
                 mediaImpact: recordingMediaImpact(
-                    baselineP99: baselineP99,
-                    baselineMax: baselineMax,
-                    recordingCallback: recordingCallback,
-                    playoutFrames: playoutFrames,
-                    integratedBaseline: integratedBaseline
+                    integratedBaseline: integratedBaseline,
+                    capturedAudio: capturedMedia.audio
                 ),
                 audioArtifact: written.audio,
                 videoArtifact: written.video,
@@ -260,31 +250,50 @@ public enum RecordingSessionRunner {
     }
 }
 
-private struct RecordingAudioCallbackMetrics {
-    var p99Microseconds: Double
-    var maxMicroseconds: Double
-    var underruns: Int
+/// The measured take length; a run that captured nothing, or has no capture times, is not a measurement.
+struct RecordingTakeTiming: Equatable {
+    var runMode: RecordingSessionRunMode
+    var durationSeconds: Double
+
+    init(_ capturedMedia: RecordingCapturedMedia, requestedSeconds: Int) {
+        let captured = capturedMedia.audio != nil || capturedMedia.video != nil
+        guard let startedAt = capturedMedia.startedAt, let endedAt = capturedMedia.endedAt else {
+            runMode = .synthetic
+            durationSeconds = Double(requestedSeconds)
+            return
+        }
+        runMode = captured ? .measured : .synthetic
+        // A report needs a positive duration, also for a run that did nothing.
+        durationSeconds = max(0.001, endedAt.timeIntervalSince(startedAt))
+    }
 }
 
-private func recordingAudioCallbackMetrics(
-    baselineP99: Double,
-    baselineMax: Double,
-    capturedAudio: RecordingCapturedAudio?
-) -> RecordingAudioCallbackMetrics {
-    guard let capturedAudio,
-          let p99 = capturedAudio.callbackP99Microseconds,
-          let max = capturedAudio.callbackMaxMicroseconds else {
-        return RecordingAudioCallbackMetrics(
-            p99Microseconds: baselineP99,
-            maxMicroseconds: baselineMax,
-            underruns: 0
+private func recordingRunNotes(
+    _ configuration: RecordingSessionRunConfiguration,
+    _ capturedMedia: RecordingCapturedMedia,
+    timing: RecordingTakeTiming,
+    written: RecordingWrittenMediaArtifacts
+) -> String {
+    var notes = [
+        "Recording side-lane wrote opted-in raw media artifacts without realtime file I/O. "
+            + "Media is held in memory and written after capture ends; writerPressure counts those "
+            + "file writes, not a queue drained during capture.",
+        "Requested duration: \(configuration.durationSeconds) s; durationSeconds is "
+            + (capturedMedia.startedAt == nil || capturedMedia.endedAt == nil
+                ? "the requested one because no capture times are known."
+                : "the time from capture start to end.")
+    ]
+    if capturedMedia.audio?.callbackP99Microseconds != nil {
+        notes.append("The recording callback times are those of the recorder's own copy callback, not of a session.")
+    }
+    notes += capturedMedia.audio?.warnings ?? []
+    if written.manifest.rootDirectory != configuration.outputDirectory {
+        notes.append(
+            "The take was written to \(written.manifest.rootDirectory) because \(configuration.outputDirectory) "
+                + "holds files that are not replaced."
         )
     }
-    return RecordingAudioCallbackMetrics(
-        p99Microseconds: p99,
-        maxMicroseconds: max,
-        underruns: capturedAudio.underruns
-    )
+    return notes.joined(separator: " ")
 }
 
 private func recordingSessionMetadata(_ capturedMedia: RecordingCapturedMedia) -> RecordingSessionMetadata {
@@ -309,29 +318,27 @@ private func recordingSideLanePolicy() -> RecordingSideLanePolicy {
     )
 }
 
+/// Only the baseline and what the recorder measured; this command runs no session, so the rest stays empty.
 private func recordingMediaImpact(
-    baselineP99: Double,
-    baselineMax: Double,
-    recordingCallback: RecordingAudioCallbackMetrics,
-    playoutFrames: Int,
-    integratedBaseline: IntegratedAvReport
+    integratedBaseline: IntegratedAvReport,
+    capturedAudio: RecordingCapturedAudio?
 ) -> RecordingMediaImpactMetrics {
     RecordingMediaImpactMetrics(
         audio: RecordingAudioCallbackImpact(
-            baselineP99Microseconds: baselineP99,
-            recordingP99Microseconds: recordingCallback.p99Microseconds,
-            baselineMaxMicroseconds: baselineMax,
-            recordingMaxMicroseconds: recordingCallback.maxMicroseconds,
-            underruns: recordingCallback.underruns
+            baselineP99Microseconds: integratedBaseline.audio.integratedCallbackP99Microseconds,
+            recordingP99Microseconds: capturedAudio?.callbackP99Microseconds,
+            baselineMaxMicroseconds: integratedBaseline.audio.integratedCallbackMaxMicroseconds,
+            recordingMaxMicroseconds: capturedAudio?.callbackMaxMicroseconds,
+            underruns: capturedAudio?.underruns
         ),
         playout: RecordingPlayoutImpact(
-            baselineTargetFrames: playoutFrames,
-            recordingTargetFrames: playoutFrames,
-            hiddenGrowthDetected: false
+            baselineTargetFrames: integratedBaseline.audio.integratedPlayoutTargetFrames,
+            recordingTargetFrames: nil,
+            hiddenGrowthDetected: nil
         ),
         videoDrops: RecordingVideoDropImpact(
             beforeRecording: integratedBaseline.video.receiverDroppedFrames,
-            duringRecording: integratedBaseline.video.receiverDroppedFrames
+            duringRecording: nil
         )
     )
 }
@@ -400,7 +407,7 @@ private func syntheticRecordingArtifactManifest() -> RecordingArtifactManifest {
     RecordingArtifactManifest(
         rootDirectory: "synthetic",
         includesConfigurationMetadata: true,
-        includesVerdictMetadata: true,
+        includesVerdictMetadata: false,
         entries: [
             RecordingArtifactEntry(
                 kind: .manifest,

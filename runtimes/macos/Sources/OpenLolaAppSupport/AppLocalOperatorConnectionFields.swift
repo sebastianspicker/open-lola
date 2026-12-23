@@ -78,24 +78,12 @@ struct AppNormalMacToMacConnectionFieldsView: View {
     let appSettings: AppSettings
 
     var body: some View {
-        DesignPanel(title: "Mac-to-Mac connection", systemImage: "macpro.gen3.server") {
+        DesignPanel(title: "Rehearsal peers", systemImage: "macpro.gen3.server") {
             AppDirectPeerConnectionGrid(
                 fields: $operatorSurface.directPeerCommandFields,
                 appSettings: appSettings
             ) {
-                GridRow {
-                    TextField(
-                        "Remote host",
-                        text: AppDirectPeerIdentityRow.textBinding(
-                            fields: $operatorSurface.directPeerCommandFields,
-                            appSettings: appSettings,
-                            \.remoteHost,
-                            storage: \.remoteHost
-                        )
-                    )
-                        .appConnectionFieldLabel("Remote host")
-                        .gridCellColumns(2)
-                }
+                EmptyView()
             }
             .frame(maxWidth: 680, alignment: .leading)
         }
@@ -193,14 +181,11 @@ struct AppWindowsLoLaConnectionFieldsView: View {
                             .appConnectionFieldLabel("Audio port")
                     }
                     GridRow {
-                        Picker("Control", selection: controlTransportBinding) {
-                            Text("UDP").tag(ExternalConnectorControlTransport.udp)
-                            Text("TCP").tag(ExternalConnectorControlTransport.tcp)
-                        }
                         Picker("Audio source", selection: audioDeviceModeBinding) {
                             Text("Generated").tag(LoLaAudioDeviceMode.generated)
                             Text("Core Audio").tag(LoLaAudioDeviceMode.coreAudio)
                         }
+                        .gridCellColumns(2)
                     }
                     GridRow {
                         UInt16Field("Video port", value: uint16Binding(\.videoPort, storage: \.windowsLoLaVideoPort))
@@ -213,7 +198,6 @@ struct AppWindowsLoLaConnectionFieldsView: View {
                             Text("Generated").tag(LoLaVideoPayloadKind.generated)
                             Text("AVFoundation MJPEG").tag(LoLaVideoPayloadKind.avFoundationMjpeg)
                             Text("AVFoundation Raw 8").tag(LoLaVideoPayloadKind.avFoundationRaw8)
-                            Text("AVFoundation JPEG XS").tag(LoLaVideoPayloadKind.avFoundationJpegXS)
                         }
                         .gridCellColumns(2)
                     }
@@ -262,16 +246,6 @@ struct AppWindowsLoLaConnectionFieldsView: View {
             set: {
                 operatorSurface.windowsLoLaPeerFields.payloadMode = $0
                 appSettings.windowsLoLaPayloadMode = $0.rawValue
-            }
-        )
-    }
-
-    private var controlTransportBinding: Binding<ExternalConnectorControlTransport> {
-        Binding(
-            get: { operatorSurface.windowsLoLaPeerFields.resolvedControlTransport },
-            set: {
-                operatorSurface.windowsLoLaPeerFields.controlTransport = $0
-                appSettings.windowsLoLaControlTransport = $0.rawValue
             }
         )
     }
@@ -384,16 +358,8 @@ struct AppExternalConnectorConnectionFieldsView: View {
         Binding(
             get: { currentFields.mediaMode },
             set: { value in
-                if operatorSurface.sessionMode == .jackTrip {
-                    operatorSurface.jackTripPeerFields.mediaMode = .audio
-                } else {
-                    operatorSurface.ultraGridPeerFields.mediaMode = value
-                }
-                if operatorSurface.sessionMode == .ultraGrid {
-                    appSettings.ultraGridMediaMode = value.rawValue
-                } else {
-                    appSettings.jackTripMediaMode = ExternalConnectorMediaMode.audio.rawValue
-                }
+                operatorSurface.ultraGridPeerFields.mediaMode = value
+                appSettings.ultraGridMediaMode = value.rawValue
             }
         )
     }

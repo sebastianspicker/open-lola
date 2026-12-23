@@ -95,8 +95,8 @@ public struct VideoTransportRouteEvidence: Codable, Equatable, Sendable {
 }
 /// Binds `mode`, `streamID`, `streamCount`, and `visibleStreamCount` before video capture and frame transport starts, preventing implicit runtime defaults.
 public struct VideoTransportRunConfiguration: Codable, Equatable, Sendable {
-    public static let maximumFrameCount = 3_600
     public static let maximumStreamCount = 4
+    public static let frameRateRange: ClosedRange<Double> = 1...240
     public var mode: VideoTransportMode
     public var streamID: UInt32
     public var streamCount: Int
@@ -115,11 +115,15 @@ public struct VideoTransportRunConfiguration: Codable, Equatable, Sendable {
     public var routeKind: VideoTransportRouteKind
     public var packetCapturePoint: String
     public var frameCount: Int {
-        let requestedFrames = min(Double(Self.maximumFrameCount), Double(durationSeconds) * frameRate)
-        return max(1, Int(requestedFrames.rounded(.toNearestOrAwayFromZero)))
+        let requestedFrames = (Double(durationSeconds) * boundedFrameRate).rounded(.toNearestOrAwayFromZero)
+        return max(1, Int(exactly: requestedFrames) ?? Int.max)
     }
     public var frameIntervalNanoseconds: UInt64 {
-        max(1, UInt64((1_000_000_000 / frameRate).rounded(.toNearestOrAwayFromZero)))
+        UInt64((1_000_000_000 / boundedFrameRate).rounded(.toNearestOrAwayFromZero))
+    }
+    /// A configuration built in code can hold any value; NaN becomes the lower bound.
+    private var boundedFrameRate: Double {
+        min(Self.frameRateRange.upperBound, max(Self.frameRateRange.lowerBound, frameRate))
     }
     public struct Input: Equatable, Sendable {
         public var mode: VideoTransportMode
@@ -406,11 +410,15 @@ private func videoTransportRunStream(
 private func videoTransportRunFrame(
     _ values: [String: String]
 ) throws -> VideoTransportRunConfiguration.Input.Frame {
-    VideoTransportRunConfiguration.Input.Frame(
+    let frameRate = try optionalVideoTransportRunPositiveDouble("--frame-rate", values, defaultValue: 30)
+    guard VideoTransportRunConfiguration.frameRateRange.contains(frameRate) else {
+        throw VideoTransportRunConfigurationError.frameRateOutOfRange(frameRate)
+    }
+    return VideoTransportRunConfiguration.Input.Frame(
         width: try optionalVideoTransportRunPositiveInteger("--width", values, defaultValue: 1_280),
         height: try optionalVideoTransportRunPositiveInteger("--height", values, defaultValue: 720),
         pixelFormat: values["--pixel-format"] ?? "synthetic-rgb",
-        frameRate: try optionalVideoTransportRunPositiveDouble("--frame-rate", values, defaultValue: 30),
+        frameRate: frameRate,
         queueDepth: try optionalVideoTransportRunPositiveInteger("--queue-depth", values, defaultValue: 1),
         maxPacketBytes: try optionalVideoTransportRunPositiveInteger(
             "--max-packet-bytes",
@@ -440,6 +448,7 @@ public enum VideoTransportRunConfigurationError: Error, Equatable, Sendable {
     case invalidDouble(argument: String, value: String)
     case nonPositiveArgument(String)
     case invalidPort(Int)
+    case frameRateOutOfRange(Double)
     case invalidSourceRole(String)
     case unsupportedMode(String)
     case invalidRouteKind(String)
@@ -472,13 +481,16 @@ public struct VideoReceiverMetrics: Codable, Equatable, Sendable {
     public var droppedFrames: Int
     public var lateFrames: Int
     public var observedQueueDepth: Int
+    /// Datagrams that were not a usable fragment of this run; nil where they were not counted.
+    public var rejectedDatagrams: Int?
     public init(
         queuePolicy: VideoQueuePolicy,
         receivedFrames: Int,
         displayedFrames: Int,
         droppedFrames: Int,
         lateFrames: Int,
-        observedQueueDepth: Int
+        observedQueueDepth: Int,
+        rejectedDatagrams: Int? = nil
     ) {
         self.queuePolicy = queuePolicy
         self.receivedFrames = receivedFrames
@@ -486,6 +498,7 @@ public struct VideoReceiverMetrics: Codable, Equatable, Sendable {
         self.droppedFrames = droppedFrames
         self.lateFrames = lateFrames
         self.observedQueueDepth = observedQueueDepth
+        self.rejectedDatagrams = rejectedDatagrams
     }
 }
 /// Constrains `actions`, `triggeredBeforeAudioTargetChange`, and `triggeredBeforeAudioOrRouteImpact` so video capture and frame transport tradeoffs remain explicit and testable.
@@ -552,6 +565,8 @@ public enum VideoTransportValidationError: Error, Equatable, Sendable {
     case passWithoutMeasuredAudioPriorityProtection
     case passWithUnprotectedAudioPriority
     case passWithoutAVSyncTimingMetrics
+    case passWithoutMeasuredFrameAge
+    case passWithRejectedDatagrams(Int)
 }
 
 extension VideoTransportValidationError: ValidationEmptyFieldError {}

@@ -47,8 +47,11 @@ nothing.
 - Use compression only after encode and decode latency, queueing, reordering,
   CPU and memory use, and impact on audio have been measured.
 
-ATEM support is a read-only TCP reachability probe. It does not check the
-protocol, model, or switching, and the code sends no switching commands.
+ATEM support is a read-only TCP connect probe. It reports connected, refused
+(host reachable, TCP port closed), or no answer. ATEM control runs over UDP,
+which the probe does not speak, so none of these results says anything about the
+switcher. It does not check the protocol, model, or switching, and the code sends
+no switching commands.
 
 ## What a hardware result needs
 

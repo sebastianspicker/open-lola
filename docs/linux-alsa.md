@@ -22,6 +22,25 @@ on `connect`/`listen`, or with the settings keys `audio.input_device` /
 `channels`, `bits_per_sample` and `buffer_samples` to values the hardware
 supports natively. If opening fails, the error lists the `hw:` devices found.
 
+## Buffers and latency
+
+The period is `buffer_samples`, exactly. The ring asked for is 8 periods and at
+least 20 ms for capture, 4 periods and at least 10 ms for playback. A device that
+grants another size is used if it holds at least 2 periods.
+
+- When more than two whole blocks of capture are waiting, the oldest are dropped
+  down to one and counted in `audio_capture_backlog_drops`. A capture read that
+  gets no block in time is counted in `audio_capture_timeouts`.
+- When the output stays full for one transfer limit (4 periods, 4 to 20 ms), the
+  block is dropped and counted as a local discard. An output that accepts
+  nothing for 1 s ends the session.
+- Capture restarts once the camera is open, so streaming starts with an empty
+  ring.
+
+ALSA always captures from the first channel, so a session with
+`audio.input_offset` other than 0 is refused. `audio.local_audio_loop` has no
+effect with ALSA; the session prints a notice and goes on.
+
 ## Tests without hardware
 
 Run on any test host:

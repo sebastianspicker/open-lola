@@ -7,6 +7,10 @@ import Foundation
 import OpenLolaEvidenceModels
 
 private enum NatRelayClient {
+    /// The relay does not answer, so the registration goes out several times before any media does.
+    private static let registrationCopies = 5
+    private static let registrationIntervalMicroseconds: UInt64 = 50_000
+
     static func register(
         socket: Int32,
         configuration: NatFriendlyRouteRunConfiguration,
@@ -18,10 +22,19 @@ private enum NatRelayClient {
             sessionID: configuration.sessionID,
             peerID: configuration.peerID
         )
-        try sendConnectedDatagram(try JSONEncoder().encode(request), socket: socket)
+        let data = try JSONEncoder().encode(request)
+        var sentCopies = 0
+        for copy in 0..<registrationCopies {
+            if copy > 0 {
+                sleepRouteMicroseconds(registrationIntervalMicroseconds)
+            }
+            if try sendProbeDatagram(data, socket: socket) == .sent {
+                sentCopies += 1
+            }
+        }
         debug.record(
             event: "nat-relay-fallback-registered",
-            fields: ["relayEndpoint": endpointDescription(relayEndpoint)]
+            fields: ["relayEndpoint": endpointDescription(relayEndpoint), "sentCopies": "\(sentCopies)"]
         )
     }
 }
@@ -56,20 +69,25 @@ struct NatTraversalKeepaliveMessage: Codable {
 }
 
 struct NatKeepaliveExchangeState {
-    let sequence: UInt64
+    /// Sequence of the latest attempt; an acknowledgement names the attempt it answers.
+    var sequence: UInt64
     let timeoutNanoseconds: UInt64
     var attempts = 0
     var lastSend: UInt64 = 0
-    var outstandingSentAtNanoseconds: UInt64?
+    /// The latest unanswered attempts, the oldest overwritten first; sequence 0 marks a free slot.
+    var outstanding = [(sequence: UInt64, sentAt: UInt64)](repeating: (0, 0), count: 64)
+    /// Named in the periodic keepalive, so that the peer learns it was heard.
+    var lastPeerSequence: UInt64?
     var sawPeerKeepalive = false
     var rttMicroseconds: Double?
 
+    var nextSequence: UInt64 { sequence &+ 1 }
+
     mutating func recordKeepaliveSent(at now: UInt64) {
+        sequence = nextSequence
+        outstanding[attempts % outstanding.count] = (sequence, now)
         attempts += 1
         lastSend = now
-        if outstandingSentAtNanoseconds == nil {
-            outstandingSentAtNanoseconds = now
-        }
     }
 
     mutating func recordAcknowledgedKeepalive(
@@ -77,13 +95,13 @@ struct NatKeepaliveExchangeState {
         receivedAt now: UInt64
     ) {
         // Peer uptime is not comparable to this process's monotonic clock.
-        guard message.ackSequence == sequence,
-              let sentAt = outstandingSentAtNanoseconds,
-              now >= sentAt else {
+        guard let acknowledged = message.ackSequence, acknowledged != 0,
+              let index = outstanding.firstIndex(where: { $0.sequence == acknowledged }),
+              now >= outstanding[index].sentAt else {
             return
         }
-        rttMicroseconds = Double(now - sentAt) / 1_000
-        outstandingSentAtNanoseconds = nil
+        rttMicroseconds = Double(now - outstanding[index].sentAt) / 1_000
+        outstanding[index] = (0, 0)
     }
 }
 
@@ -266,7 +284,7 @@ public enum NatFriendlyRouteRunner {
             peerEndpoint: peerEndpoint,
             debug: &debug
         )
-        loopback.notes = "UDP PCM loopback measured through the self-hosted UDP relay fallback. " +
+        loopback.notes += " Measured through the self-hosted UDP relay fallback. " +
             "This is compatibility evidence only."
         return loopback
     }

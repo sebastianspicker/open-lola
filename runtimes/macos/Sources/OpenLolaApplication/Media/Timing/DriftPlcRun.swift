@@ -9,7 +9,8 @@ import Foundation
 /// Binds `routeReportPath`, `durationSeconds`, `policy`, and `artifactAssessmentCompleted` before timing and drift control starts, preventing implicit runtime defaults.
 public struct DriftPlcRunConfiguration: Codable, Equatable, Sendable {
     public let routeReportPath: String
-    public let durationSeconds: Int
+    /// Accepted and not used: the run takes the duration of the route report.
+    public let durationSeconds: Int?
     public let policy: SameDeadlinePlcPolicy
     public let artifactAssessmentCompleted: Bool
     public let artifactNotes: String
@@ -17,7 +18,7 @@ public struct DriftPlcRunConfiguration: Codable, Equatable, Sendable {
 
     public init(
         routeReportPath: String,
-        durationSeconds: Int,
+        durationSeconds: Int? = nil,
         policy: SameDeadlinePlcPolicy,
         artifactAssessmentCompleted: Bool,
         artifactNotes: String,
@@ -50,7 +51,8 @@ public struct DriftPlcRunConfiguration: Codable, Equatable, Sendable {
 
         return DriftPlcRunConfiguration(
             routeReportPath: try requiredDriftRunString("--route-report", values),
-            durationSeconds: try requiredDriftRunPositiveInteger("--duration-seconds", values),
+            durationSeconds: values["--duration-seconds"] == nil
+                ? nil : try requiredDriftRunPositiveInteger("--duration-seconds", values),
             policy: try parseDriftRunPolicy(try requiredDriftRunString("--policy", values)),
             artifactAssessmentCompleted: try requiredDriftRunBoolean(
                 "--artifact-assessment-completed",
@@ -89,7 +91,9 @@ public enum DriftPlcFixedTargetRunner {
         configuration: DriftPlcRunConfiguration
     ) throws -> DriftPlcFixedTargetRunState {
         let playoutTargetFrames = fixedPlayoutTargetFrames(routeReport: routeReport)
-        let packetCount = fixedTargetPacketCount(routeReport: routeReport, configuration: configuration)
+        // The run models the route report's measured time, not the number typed after --duration-seconds.
+        let durationSeconds = routeReport.measuredDurationSeconds ?? 0
+        let packetCount = fixedTargetPacketCount(routeReport: routeReport, durationSeconds: durationSeconds)
         let telemetry = fixedTargetTelemetry(
             packetCount: packetCount,
             playoutTargetFrames: playoutTargetFrames,
@@ -114,7 +118,7 @@ public enum DriftPlcFixedTargetRunner {
             ? defaultFixedTargetCorrectionEvents(
                 playoutTargetFrames: playoutTargetFrames,
                 routeReport: routeReport,
-                configuration: configuration
+                durationSeconds: durationSeconds
             )
             : measuredCorrectionEvents
         let rxBufferPolicy = try RxBufferPolicy.direct(
@@ -135,11 +139,11 @@ public enum DriftPlcFixedTargetRunner {
 
     private static func fixedTargetPacketCount(
         routeReport: UdpPcmRouteReport,
-        configuration: DriftPlcRunConfiguration
+        durationSeconds: Int
     ) -> Int {
         max(
             1,
-            configuration.durationSeconds * routeReport.packetMode.sampleRateHertz
+            durationSeconds * routeReport.packetMode.sampleRateHertz
                 / routeReport.packetMode.framesPerPacket
         )
     }
@@ -147,9 +151,9 @@ public enum DriftPlcFixedTargetRunner {
     private static func defaultFixedTargetCorrectionEvents(
         playoutTargetFrames: Int,
         routeReport: UdpPcmRouteReport,
-        configuration: DriftPlcRunConfiguration
+        durationSeconds: Int
     ) -> [DriftCorrectionEvent] {
-        let durationFrames = configuration.durationSeconds * routeReport.packetMode.sampleRateHertz
+        let durationFrames = durationSeconds * routeReport.packetMode.sampleRateHertz
         return [
             DriftCorrectionEvent(
                 playoutFrameIndex: max(playoutTargetFrames, durationFrames / 3),
@@ -157,7 +161,7 @@ public enum DriftPlcFixedTargetRunner {
                 driftFramesAfter: 0,
                 location: .outsideCallback,
                 targetGrowthFrames: 0,
-                notes: "Fixed-target drift audit completed outside the realtime callback."
+                notes: "Modelled placeholder for a correction outside the realtime callback; none was observed."
             )
         ]
     }
@@ -169,8 +173,8 @@ public enum DriftPlcFixedTargetRunner {
     ) -> DriftPlcReport {
         DriftPlcReport(
             identity: .init(
-                id: "m06-drift-plc-fixed-target",
-                title: "Fixed-target drift and same-deadline PLC report",
+                id: DriftPlcReport.runnerReportId,
+                title: "Modelled fixed-target drift and same-deadline PLC report",
                 capturedAt: ISO8601DateFormatter().string(from: Date()),
                 route: routeReport.route,
                 packetMode: routeReport.packetMode
@@ -179,32 +183,30 @@ public enum DriftPlcFixedTargetRunner {
                 telemetry: state.telemetry,
                 plcEvents: state.plcEvents,
                 correctionEvents: state.correctionEvents,
-                metrics: makeMetrics(
-                    routeReport: routeReport,
-                    configuration: configuration,
-                    state: state
-                )
+                metrics: makeMetrics(routeReport: routeReport, state: state)
             ),
             assessment: .init(
                 artifactAssessmentCompleted: configuration.artifactAssessmentCompleted,
                 artifactNotes: configuration.artifactNotes,
-                verdict: passEligible(routeReport: routeReport, configuration: configuration) ? .pass : .partial,
-                notes: "Fixed playout target stayed constant; drift correction is scheduled outside the realtime callback."
-            )
+                verdict: .partial,
+                notes: "Values are modelled from the route report, not measured: telemetry, drift, underruns "
+                    + "and correction events are assumed, and no audio path ran. Duration and callback times "
+                    + "are those of the route report."
+            ),
+            runMode: .synthetic
         )
     }
 
     private static func makeMetrics(
         routeReport: UdpPcmRouteReport,
-        configuration: DriftPlcRunConfiguration,
         state: DriftPlcFixedTargetRunState
     ) -> DriftPlcMetrics {
         DriftPlcMetrics(
             callbackTiming: .init(
-                durationSeconds: configuration.durationSeconds,
+                durationSeconds: routeReport.measuredDurationSeconds,
                 playoutTargetFrames: state.playoutTargetFrames,
-                callbackP99Microseconds: routeReport.metrics.callbackP99Microseconds ?? 0,
-                callbackMaxMicroseconds: routeReport.metrics.callbackMaxMicroseconds ?? 0
+                callbackP99Microseconds: routeReport.metrics.callbackP99Microseconds,
+                callbackMaxMicroseconds: routeReport.metrics.callbackMaxMicroseconds
             ),
             recovery: .init(
                 underruns: 0,
@@ -228,18 +230,6 @@ public enum DriftPlcFixedTargetRunner {
                 playoutCounters: .init(plcEvents: state.plcEvents.count)
             )
         )
-    }
-
-    private static func passEligible(
-        routeReport: UdpPcmRouteReport,
-        configuration: DriftPlcRunConfiguration
-    ) -> Bool {
-        configuration.durationSeconds >= DriftPlcMetrics.minimumPassDurationSeconds
-            && configuration.artifactAssessmentCompleted
-            && routeReport.verdict == .pass
-            && !routeReport.metrics.hiddenPlayoutGrowthDetected
-            && routeReport.metrics.callbackP99Microseconds != nil
-            && routeReport.metrics.callbackMaxMicroseconds != nil
     }
 }
 

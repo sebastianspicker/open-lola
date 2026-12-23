@@ -31,8 +31,7 @@ public enum LoLaCompatibilityCaptureDecoder {
         }
         let summary = LoLaCompatibilityCaptureSummary(packets: packets)
         let verdict: MeasurementVerdict = unexpectedErrorCount == 0
-            && summary.packetCount > 0
-            && summary.malformedPacketCount < summary.packetCount
+            && summary.ipv4UdpPacketCount > 0
             ? .partial
             : .fail
         return LoLaCompatibilityCaptureReport(
@@ -48,6 +47,8 @@ public enum LoLaCompatibilityCaptureDecoder {
                 verdict: verdict,
                 evidenceBoundary: captureEvidenceBoundary,
                 notes: captureNotes(unexpectedErrorCount: unexpectedErrorCount)
+                    + (result.skippedPackets > 0
+                        ? " \(result.skippedPackets) packet(s) of interfaces that are not Ethernet were left out." : "")
             )
         )
     }
@@ -56,6 +57,17 @@ public enum LoLaCompatibilityCaptureDecoder {
         _ captured: LoLaCapturedPacket,
         index: Int
     ) throws -> DecodedCapturePacket {
+        if isOtherTraffic(captured.bytes) {
+            return DecodedCapturePacket(
+                report: LoLaCompatibilityCapturePacketReport(
+                    index: index,
+                    capturedLength: captured.bytes.count,
+                    originalLength: captured.originalLength,
+                    stream: .nonUDP
+                ),
+                unexpectedErrorCount: 0
+            )
+        }
         do {
             let udp = try LoLaIPv4UDPPacket.decode(captured.bytes)
             let stream = classify(sourcePort: udp.sourcePort, destinationPort: udp.destinationPort)
@@ -81,6 +93,13 @@ public enum LoLaCompatibilityCaptureDecoder {
                 unexpectedErrorCount: 1
             )
         }
+    }
+
+    /// ARP, IPv6, TCP and the like. A frame too short to tell, or a broken IPv4/UDP one, is not other traffic.
+    private static func isOtherTraffic(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count >= LoLaCompatibilityMediaModel.ethernetHeaderByteCount else { return false }
+        guard readUInt16BE(bytes, offset: 12) == LoLaCompatibilityWireFrame.etherTypeIPv4 else { return true }
+        return bytes.count > 23 && bytes[23] != LoLaCompatibilityWireFrame.ipv4ProtocolUDP
     }
 
     private static func decodedPacket(
@@ -265,13 +284,12 @@ public enum LoLaCompatibilityCaptureDecoder {
             throw LoLaCompatibilityCaptureDecodeError.payloadTooLarge(payload.count)
         }
         let bytes = [UInt8](payload)
-        guard bytes.count >= 4 else {
+        // The last end marker decides for every start, so one search for it keeps the scan linear.
+        guard bytes.count >= 4, let lastEnd = lastJPEGEndMarker(bytes) else {
             return false
         }
-        for start in 0..<(bytes.count - 3) where hasJPEGStartMarker(bytes, at: start) {
-            if containsJPEGEndMarker(bytes, after: start) { return true }
-        }
-        return false
+        return stride(from: 0, through: min(lastEnd - 2, bytes.count - 4), by: 1)
+            .contains { hasJPEGStartMarker(bytes, at: $0) }
     }
 
     private static func hasJPEGStartMarker(_ bytes: [UInt8], at start: Int) -> Bool {
@@ -281,12 +299,8 @@ public enum LoLaCompatibilityCaptureDecoder {
             && isLikelyJPEGSegmentMarker(bytes[start + 3])
     }
 
-    private static func containsJPEGEndMarker(_ bytes: [UInt8], after start: Int) -> Bool {
-        for end in stride(from: bytes.count - 2, through: start + 2, by: -1)
-            where bytes[end] == 0xff && bytes[end + 1] == 0xd9 {
-            return true
-        }
-        return false
+    private static func lastJPEGEndMarker(_ bytes: [UInt8]) -> Int? {
+        stride(from: bytes.count - 2, through: 0, by: -1).first { bytes[$0] == 0xff && bytes[$0 + 1] == 0xd9 }
     }
 
     private static func isLikelyJPEGSegmentMarker(_ marker: UInt8) -> Bool {

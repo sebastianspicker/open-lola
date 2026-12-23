@@ -20,6 +20,9 @@ func runOpenLolaCommand(_ arguments: [String]) throws {
     default:
         break
     }
+    if printCommandHelpIfRequested(arguments) {
+        return
+    }
 
     let delegatedCommandHandlers: [([String]) throws -> Bool] = [
         handleNetworkCommand,
@@ -108,7 +111,7 @@ func printVerdict(_ verdict: MeasurementVerdict) {
 
 func printTopLevelUsage() {
     print(CLICommandCatalog.usageText())
-    print("Use '<command> --help' for command-specific arguments where available.")
+    print("Use '<command> --help' or 'help <command>' for command-specific arguments.")
     print("udp-pcm-route-run physical evidence flags include --route-label --route-topology --sender-label " +
         "--sender-host --sender-ip --receiver-label --receiver-host --receiver-ip --link-rate-mbps --vlan " +
         "--multicast-policy --capture-notes --dscp-not-tested-reason --report-id --title --notes.")
@@ -139,18 +142,11 @@ func writeJSONData(_ data: Data, to path: String) throws {
     try data.write(to: outputURL, options: [.atomic])
 }
 
-func requiredArgument(_ name: String, in args: [String]) throws -> String {
-    guard let index = args.firstIndex(of: name),
-          index + 1 < args.count else {
-        throw CommandError.invalidArgument("missing \(name)")
-    }
-    return args[index + 1]
-}
-
 enum CommandError: Error, Equatable {
     case invalidPort(String)
     case invalidArgument(String)
     case loopbackRunFailed(String)
+    case runFailed(String)
 }
 
 func commandErrorDescription(_ error: Error) -> String {
@@ -163,6 +159,8 @@ func commandErrorDescription(_ error: Error) -> String {
             return "invalid argument: \(value)"
         case .loopbackRunFailed(let value):
             return "loopback run failed: \(value)"
+        case .runFailed(let value):
+            return "run failed: \(value)"
         }
     default:
         return String(describing: error)

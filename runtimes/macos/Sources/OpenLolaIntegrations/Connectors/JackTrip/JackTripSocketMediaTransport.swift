@@ -32,22 +32,40 @@ public struct JackTripSocketMediaTransmitter: JackTripCompatibilityMediaTransmit
             try bindIPv4(socket, host: localHost, port: 0)
         }
         var transmitted = 0
+        var peerPort: UInt16?
+        // The peer is told that the audio ends, also after a stop or an error.
+        defer {
+            if let peerPort { sendJackTripStop(socket: socket, peer: peer, port: peerPort) }
+        }
         try generate { datagram in
-            let result = try trySendDatagram(
-                try JackTripAudioPayloadCodec.encodeDatagram(
-                    datagram.packets,
-                    headerMode: datagram.headerMode
-                ),
-                socket: socket,
-                host: peer,
-                port: datagram.destinationPort.bigEndian,
-                nonBlocking: true
+            peerPort = datagram.destinationPort
+            let packet = try JackTripAudioPayloadCodec.encodeDatagram(
+                datagram.packets,
+                headerMode: datagram.headerMode
             )
+            let result = try sendRetryingRefusal {
+                try trySendDatagram(
+                    packet, socket: socket, host: peer, port: datagram.destinationPort.bigEndian, nonBlocking: true
+                )
+            }
             if result == .sent {
                 transmitted += 1
             }
         }
         return transmitted
+    }
+}
+
+private let jackTripStopRepetitions = 5
+private let jackTripStopIntervalMicroseconds: useconds_t = 20_000
+
+/// JackTrip ends a stream with 63 bytes of 0xff; it is sent several times because UDP may lose it.
+private func sendJackTripStop(socket: Int32, peer: String, port: UInt16) {
+    let packet = Data(repeating: 0xff, count: JackTripCompatibility.stopControlDatagramByteCount)
+    for repetition in 0..<jackTripStopRepetitions {
+        if repetition > 0 { usleep(jackTripStopIntervalMicroseconds) }
+        // A packet the system refuses is one more lost datagram.
+        _ = try? trySendDatagram(packet, socket: socket, host: peer, port: port.bigEndian, nonBlocking: true)
     }
 }
 

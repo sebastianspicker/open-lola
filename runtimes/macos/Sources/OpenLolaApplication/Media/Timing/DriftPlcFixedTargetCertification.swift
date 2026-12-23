@@ -20,6 +20,7 @@ public enum DriftPlcFixedTargetCertificationValidationError: Error, Equatable, S
     case passWithoutRealtimeEngineReport
     case passWithoutAcceptedRouteCertification
     case passWithoutAcceptedDriftPlcReport
+    case passWithModelledDriftPlcReport
     case passWithoutAcceptedRealtimeEngineReport
     case passWithRealtimeRouteMismatch(expected: String, actual: String)
     case passWithoutDirectLinkRoute
@@ -170,6 +171,9 @@ public struct DriftPlcFixedTargetCertificationReport: ReportValidatingArtifact, 
         }
         guard reports.driftPlcReport.verdict == .pass else {
             throw DriftPlcFixedTargetCertificationValidationError.passWithoutAcceptedDriftPlcReport
+        }
+        guard !reports.driftPlcReport.valuesAreModelled else {
+            throw DriftPlcFixedTargetCertificationValidationError.passWithModelledDriftPlcReport
         }
         guard reports.sourceRealtimeEngineReport.verdict == .pass else {
             throw DriftPlcFixedTargetCertificationValidationError.passWithoutAcceptedRealtimeEngineReport

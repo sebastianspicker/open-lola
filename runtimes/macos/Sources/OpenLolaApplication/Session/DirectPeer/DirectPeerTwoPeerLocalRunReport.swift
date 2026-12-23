@@ -129,6 +129,8 @@ public struct DirectPeerTwoPeerLocalRunProcessResult: Codable, Equatable, Sendab
     public var finishedAt: String?
     /// Why the peer's artifacts could not be collected; nil when collection worked or was not needed.
     public var collectionError: String?
+    /// Why the other peer refused the session; nil when it did not, and in reports written before this field existed.
+    public var refusalReason: String?
 
     public init(identity: Identity, execution: Execution, collection: Collection = .init()) {
         self.peerID = identity.peerID

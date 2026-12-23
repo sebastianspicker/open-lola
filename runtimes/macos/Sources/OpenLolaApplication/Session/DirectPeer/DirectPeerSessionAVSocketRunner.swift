@@ -66,18 +66,42 @@ private func runManualAddressAudioVideoSession(
     case .responder:
         avRuntime = try runManualAVResponder(runner: &runner, session: session)
     }
-    // A stopped run reports what moved so far; the useful-media gate applies to full-length runs only.
-    if !stopRequest.isRequested {
+    // A run that ended early reports what moved so far; the useful-media gate applies to full-length runs only.
+    if !stopRequest.isRequested, runner.peerReportedError == nil, avRuntime.deviceFault == nil {
         try validateUsefulMediaMoved(runtime: avRuntime, policy: configuration.qualityPolicy)
     }
 
-    return stopRequest.annotating(try buildAVReport(
-        configuration: configuration,
-        runner: runner,
-        control: control,
-        runtime: avRuntime,
-        resourceRecorder: resourceRecorder
+    return stopRequest.annotating(annotatingEarlyEnd(
+        try buildAVReport(
+            configuration: configuration,
+            runner: runner,
+            control: control,
+            runtime: avRuntime,
+            resourceRecorder: resourceRecorder
+        ),
+        peerError: runner.peerReportedError,
+        runtime: avRuntime
     ))
+}
+
+private func annotatingEarlyEnd(
+    _ report: DirectPeerSessionReport,
+    peerError: SessionErrorMessage?,
+    runtime: DirectPeerSessionAVRuntimeResult
+) -> DirectPeerSessionReport {
+    var annotated = report
+    if let deviceFault = runtime.deviceFault {
+        annotated.verdict = .fail
+        annotated.notes += " The session ended early: \(deviceFault)."
+    }
+    if let peerError {
+        annotated.verdict = .fail
+        annotated.notes += " The peer ended the session with an error: \(directPeerOneLine(peerError.message))"
+    }
+    if let silenceNote = runtime.peerSilenceNote {
+        annotated.notes += " \(silenceNote)"
+    }
+    return annotated
 }
 
 /// Sockets, configuration and stop flag shared by the control and media phases of one A/V peer run.
@@ -291,23 +315,11 @@ private func runManualAVInitiator(
     runner: inout PeerSessionRunner,
     session: DirectPeerManualAVSession
 ) throws -> DirectPeerSessionAVRuntimeResult {
-    let control = session.control
-    let remoteControl = session.remoteControl
-    try DirectPeerSessionSocketRunner.send(try runner.beginHandshake(), from: control, to: remoteControl)
-    try runner.receiveControlMessages(try control.receiveMessages(
-        count: 2,
-        label: "responder handshake",
-        expectedSource: remoteControl
-    ))
-    try control.send(
-        try makeManualAVSessionProposal(runner: &runner, configuration: session.configuration),
-        to: remoteControl
-    )
-    try runner.receiveControlMessages([try control.receiveMessage(
-        label: "session accept",
-        expectedSource: remoteControl
-    )])
-    return try finishManualAVSession(runner: &runner, session: session)
+    var setup = DirectPeerSetupExchange(control: session.control, remote: session.remoteControl, role: .initiator)
+    try DirectPeerSessionSocketRunner.completeInitiatorControlHandshake(runner: &runner, setup: &setup) {
+        try makeManualAVSessionProposal(runner: &$0, configuration: session.configuration)
+    }
+    return try finishManualAVSession(runner: &runner, setup: &setup, session: session)
 }
 
 private func makeManualAVSessionProposal(
@@ -335,39 +347,41 @@ private func runManualAVResponder(
     runner: inout PeerSessionRunner,
     session: DirectPeerManualAVSession
 ) throws -> DirectPeerSessionAVRuntimeResult {
-    try runner.receiveControlMessages(try session.control.receiveMessages(
-        count: 2,
-        label: "initiator handshake",
-        expectedSource: session.remoteControl
-    ))
-    try DirectPeerSessionSocketRunner.completeResponderControlHandshake(
-        runner: &runner,
-        control: session.control,
-        remoteControl: session.remoteControl
-    )
-    return try finishManualAVSession(runner: &runner, session: session)
+    var setup = DirectPeerSetupExchange(control: session.control, remote: session.remoteControl, role: .responder)
+    try DirectPeerSessionSocketRunner.completeResponderControlHandshake(runner: &runner, setup: &setup) {
+        try validateAcceptedStreams(configuration: session.configuration, accepted: $0)
+    }
+    return try finishManualAVSession(runner: &runner, setup: &setup, session: session)
+}
+
+private func validateAcceptedStreams(
+    configuration: DirectPeerSessionAVRunConfiguration,
+    accepted: SessionConfiguration?
+) throws {
+    try validateAcceptedAudioStream(configuration: configuration, accepted: accepted)
+    try validateAcceptedVideoStream(configuration: configuration, accepted: accepted)
 }
 
 private func finishManualAVSession(
     runner: inout PeerSessionRunner,
+    setup: inout DirectPeerSetupExchange,
     session: DirectPeerManualAVSession
 ) throws -> DirectPeerSessionAVRuntimeResult {
     let control = session.control
     let remoteControl = session.remoteControl
-    let configuration = session.configuration
-    try validateAcceptedAudioStream(configuration: configuration, accepted: runner.acceptedConfiguration)
-    try validateAcceptedVideoStream(configuration: configuration, accepted: runner.acceptedConfiguration)
-    try DirectPeerSessionSocketRunner.publishAndExchangeAudioMetadata(
-        runner: &runner,
-        control: control,
-        remoteControl: remoteControl
-    )
-    try DirectPeerSessionSocketRunner.startAndExchangeMediaStart(
-        runner: &runner,
-        control: control,
-        remoteControl: remoteControl
-    )
-    return try runAVMediaLoops(runner: &runner, session: session)
+    try validateAcceptedStreams(configuration: session.configuration, accepted: runner.acceptedConfiguration)
+    try DirectPeerSessionSocketRunner.publishAndExchangeAudioMetadata(runner: &runner, setup: &setup)
+    try DirectPeerSessionSocketRunner.startAndExchangeMediaStart(runner: &runner, setup: &setup)
+    do {
+        return try runAVMediaLoops(runner: &runner, session: session)
+    } catch {
+        // The error itself can name a device UID, often with a serial number, so it stays on this computer.
+        sendDirectPeerAVSessionError(
+            "its audio or video could not run; the cause is in the output on that computer",
+            runner: runner, control: control, remoteControl: remoteControl
+        )
+        throw error
+    }
 }
 
 private func runAVMediaLoops(
@@ -401,19 +415,50 @@ private func runAVMediaLoops(
         timing: timing
     )
     var stopReason: DirectPeerAVControlStopReason?
+    var silence = DirectPeerAVPeerSilence(startNanoseconds: DispatchTime.now().uptimeNanoseconds)
+    state.captureBaseline = DirectPeerAVCaptureCounterBaseline(
+        audioGraph: resources.audioGraph,
+        discardBacklog: configuration.avProfile == .fastest && configuration.rxBufferProfile == .direct
+    )
+    let deviceWatch = makeDirectPeerAVDeviceWatch(
+        resources.audioGraph, isStarted: lifecycle.audioGraphStarted, role: configuration.manual.role
+    )
+    var deviceFault: DirectPeerAudioDeviceFault?
     // A stop request ends the loop as if the duration had elapsed, so the pause exchange and teardown still run.
     while DispatchTime.now().uptimeNanoseconds < timing.deadlineNanoseconds, !session.stopRequest.isRequested {
+        deviceFault = deviceWatch?.fault(nowNanoseconds: DispatchTime.now().uptimeNanoseconds)
+        if deviceFault != nil {
+            break
+        }
         stopReason = try runDirectPeerAVMediaLoopIteration(
             runner: &runner,
             resources: &resources,
             state: &state,
             context: iterationContext
         )
+        silence.observe(
+            arrivals: control.receivedDatagrams + runner.metrics.mediaPacketsReceived
+                + runner.metrics.remoteMetricsMessagesReceived + runner.metrics.timingProbePacketsReceived,
+            nowNanoseconds: DispatchTime.now().uptimeNanoseconds
+        )
         if stopReason != nil {
             break
         }
     }
-    if stopReason != .terminal {
+    let peerSilenceNote = silence.note(endNanoseconds: DispatchTime.now().uptimeNanoseconds)
+    // Media quality is measured while media moved, not during the pause exchange below.
+    accumulateDirectPeerAVAudioGraphRuntimeCounters(
+        resources.audioGraph,
+        captureBaseline: state.captureBaseline,
+        underrunBaselineBlocks: state.audioRXState.underrunBaselineBlocks,
+        into: &state.metrics
+    )
+    runner.closeOpenReceiveSequences()
+    if let deviceFault {
+        sendDirectPeerAVSessionError(
+            deviceFault.peerDescription, runner: runner, control: control, remoteControl: remoteControl
+        )
+    } else if stopReason != .terminal {
         try DirectPeerSessionSocketRunner.exchangeMediaPauseForStopBoundary(
             runner: &runner,
             control: control,
@@ -427,6 +472,29 @@ private func runAVMediaLoops(
     return DirectPeerSessionAVRuntimeResult(
         metrics: state.metrics,
         videoFormat: state.videoFormat,
-        receiveProof: state.receiveProof
+        receiveProof: state.receiveProof,
+        peerSilenceNote: peerSilenceNote,
+        deviceFault: deviceFault
     )
+}
+
+#if DEBUG
+/// Replaces the device watch of a peer, so that tests can lose a device that does not exist.
+enum DirectPeerAVDeviceWatchTesting {
+    nonisolated(unsafe) static var makeWatch: ((DirectPeerSessionManualRole) -> DirectPeerAudioDeviceWatch?)?
+}
+#endif
+
+/// A lost or reconfigured device ends the run early: the peer is told, and the report fails with the reason.
+private func makeDirectPeerAVDeviceWatch(
+    _ audioGraph: DirectPeerRealtimeAudioGraph,
+    isStarted: Bool,
+    role: DirectPeerSessionManualRole
+) -> DirectPeerAudioDeviceWatch? {
+    #if DEBUG
+    if let makeWatch = DirectPeerAVDeviceWatchTesting.makeWatch {
+        return makeWatch(role)
+    }
+    #endif
+    return isStarted ? audioGraph.makeDeviceWatch(nowNanoseconds: DispatchTime.now().uptimeNanoseconds) : nil
 }

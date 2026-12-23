@@ -6,6 +6,25 @@ import OpenLolaMediaPlatform
 // Encodes and decodes UltraGrid RTP headers, extensions, payloads, and sequence metadata.
 import Foundation
 
+/// A packet that decoded: the datagram with its payload in the clear, and the parsed media. Neither `audio`
+/// nor `video` for JPEG and H.264, which nothing here plays or assembles.
+struct UltraGridDecodedPacket {
+    var datagram: UltraGridCompatibilityDatagram
+    var audio: UltraGridAudioPayload?
+    var video: UltraGridVideoPacket?
+
+    init(
+        stream: LoLaCompatibilityMediaStream,
+        rtp: RTPPacket,
+        audio: UltraGridAudioPayload? = nil,
+        video: UltraGridVideoPacket.Content? = nil
+    ) {
+        datagram = UltraGridCompatibilityDatagram(stream: stream, destinationPort: 0, rtp: rtp)
+        self.audio = audio
+        self.video = video.map { UltraGridVideoPacket(rtp: rtp, content: $0) }
+    }
+}
+
 /// Defines the values accepted for UltraGrid RTP packet codec.
 public enum UltraGridRTPPacketCodec {
     private static let staticPayloadClassifications: [UInt8: UltraGridRTPPayloadClassification] = [
@@ -45,49 +64,70 @@ public enum UltraGridRTPPacketCodec {
         throw UltraGridCompatibilityError.unsupportedPayloadType(payloadType)
     }
 
+    static let plaintextMode = "plaintext-media-with-encryption"
+
+    /// With an `encryptionConfiguration`, only encrypted media decodes.
     public static func decode(
         _ packet: RTPPacket,
         registry: UltraGridRTPPayloadRegistry = .default,
         encryptionConfiguration: UltraGridEncryptionConfiguration? = nil
     ) throws -> UltraGridCompatibilityDatagram {
-        switch try classification(for: packet.header.payloadType, registry: registry) {
+        try decodePacket(packet, registry: registry, cipher: encryptionConfiguration.map(UltraGridMediaCipher.init))
+            .datagram
+    }
+
+    /// `decode`, keeping what was parsed so that a receiver does not decrypt or parse the packet again.
+    static func decodePacket(
+        _ packet: RTPPacket,
+        registry: UltraGridRTPPayloadRegistry,
+        cipher: UltraGridMediaCipher?
+    ) throws -> UltraGridDecodedPacket {
+        let classification = try classification(for: packet.header.payloadType, registry: registry)
+        if cipher != nil, classification != .audioEncrypted, classification != .videoEncrypted {
+            throw UltraGridCompatibilityError.unsupportedMode(plaintextMode)
+        }
+        switch classification {
         case .audioPCM:
-            _ = try UltraGridAudioPayload.decode(packet.payload)
-            return UltraGridCompatibilityDatagram(stream: .audio, destinationPort: 0, rtp: packet)
+            return try decodedAudio(packet)
         case .audioEncrypted:
-            let decrypted = try decryptAudio(packet, configuration: encryptionConfiguration)
-            _ = try UltraGridAudioPayload.decode(decrypted.payload)
-            return UltraGridCompatibilityDatagram(stream: .audio, destinationPort: 0, rtp: decrypted)
+            return try decodedAudio(try decryptAudio(packet, cipher: cipher))
         case .videoRaw:
-            _ = try UltraGridVideoRawFragmentPayload.decode(packet.payload)
-            return UltraGridCompatibilityDatagram(stream: .video, destinationPort: 0, rtp: packet)
+            return try decodedFragment(packet)
         case .videoFEC:
-            _ = try UltraGridFECPayload.decode(packet.payload)
-            return UltraGridCompatibilityDatagram(stream: .video, destinationPort: 0, rtp: packet)
+            let parity = try UltraGridFECPayload.decode(packet.payload)
+            return UltraGridDecodedPacket(stream: .video, rtp: packet, video: .parity(parity))
         case .videoEncrypted:
-            let decrypted = try decryptVideo(packet, configuration: encryptionConfiguration)
-            _ = try UltraGridVideoRawFragmentPayload.decode(decrypted.payload)
-            return UltraGridCompatibilityDatagram(stream: .video, destinationPort: 0, rtp: decrypted)
+            return try decodedFragment(try decryptVideo(packet, cipher: cipher))
         case .videoJPEG:
             _ = try UltraGridRTPJPEGPayload.decode(packet.payload)
-            return UltraGridCompatibilityDatagram(stream: .video, destinationPort: 0, rtp: packet)
+            return UltraGridDecodedPacket(stream: .video, rtp: packet)
         case .videoH264:
             _ = try UltraGridRTPH264Payload.decode(packet.payload)
-            return UltraGridCompatibilityDatagram(stream: .video, destinationPort: 0, rtp: packet)
+            return UltraGridDecodedPacket(stream: .video, rtp: packet)
         }
+    }
+
+    private static func decodedAudio(_ packet: RTPPacket) throws -> UltraGridDecodedPacket {
+        let audio = try UltraGridAudioPayload.decode(packet.payload)
+        return UltraGridDecodedPacket(stream: .audio, rtp: packet, audio: audio)
+    }
+
+    private static func decodedFragment(_ packet: RTPPacket) throws -> UltraGridDecodedPacket {
+        let fragment = try UltraGridVideoRawFragmentPayload.decode(packet.payload)
+        return UltraGridDecodedPacket(stream: .video, rtp: packet, video: .fragment(fragment))
     }
 
     private static func decryptAudio(
         _ packet: RTPPacket,
-        configuration: UltraGridEncryptionConfiguration?
+        cipher: UltraGridMediaCipher?
     ) throws -> RTPPacket {
-        guard let configuration else {
+        guard let cipher else {
             throw UltraGridCompatibilityError.unsupportedMode("encrypted-audio-missing-key")
         }
         let payload = try decryptedPayload(
             packet.payload,
             mediaHeaderByteCount: UltraGridAudioPayloadHeader.byteCount,
-            configuration: configuration
+            cipher: cipher
         )
         return RTPPacket(
             header: RTPPacketHeader(
@@ -103,15 +143,15 @@ public enum UltraGridRTPPacketCodec {
 
     private static func decryptVideo(
         _ packet: RTPPacket,
-        configuration: UltraGridEncryptionConfiguration?
+        cipher: UltraGridMediaCipher?
     ) throws -> RTPPacket {
-        guard let configuration else {
+        guard let cipher else {
             throw UltraGridCompatibilityError.unsupportedMode("encrypted-video-missing-key")
         }
         let payload = try decryptedPayload(
             packet.payload,
             mediaHeaderByteCount: UltraGridVideoPayloadHeader.byteCount,
-            configuration: configuration
+            cipher: cipher
         )
         return RTPPacket(
             header: RTPPacketHeader(
@@ -128,7 +168,7 @@ public enum UltraGridRTPPacketCodec {
     private static func decryptedPayload(
         _ input: Data,
         mediaHeaderByteCount: Int,
-        configuration: UltraGridEncryptionConfiguration
+        cipher: UltraGridMediaCipher
     ) throws -> Data {
         let payload = Data(input) // rebase so a slice with a non-zero startIndex indexes from 0
         let minimum = mediaHeaderByteCount
@@ -146,11 +186,7 @@ public enum UltraGridRTPPacketCodec {
         guard cryptoHeader.cipherMode == .aes128GCM else {
             throw UltraGridCompatibilityError.unsupportedMode("encryption-mode-\(cryptoHeader.cipherMode.rawValue)")
         }
-        let plaintext = try UltraGridOpenSSLEncryption.decrypt(
-            ciphertext: payload[cryptoHeaderEnd..<payload.count],
-            aad: mediaHeader,
-            configuration: configuration
-        )
+        let plaintext = try cipher.open(payload[cryptoHeaderEnd..<payload.count], mediaHeader)
         var decrypted = Data(mediaHeader)
         decrypted.append(plaintext)
         return decrypted

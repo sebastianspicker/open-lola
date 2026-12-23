@@ -16,18 +16,25 @@ use thiserror::Error;
 
 mod asio;
 mod callback;
+mod com;
 #[cfg(test)]
 mod device_tests;
 mod devices;
 mod ffi;
+mod policy;
 mod strict;
 
 #[doc(hidden)]
 pub use callback::mix_pcm_saturating;
 pub use callback::PortAudioCallbackStats;
-pub use devices::{load_portaudio, probe_portaudio};
+pub use devices::{load_portaudio, probe_portaudio, refresh_portaudio};
 pub use devices::{
     AudioBackendInfo, PortAudioConfig, PortAudioDeviceInfo, PortAudioDeviceSelector,
     PortAudioError, PortAudioLibrary, PortAudioResult, PortAudioTransferMode,
 };
-pub use strict::{open_portaudio_strict, StrictPortAudio};
+#[doc(hidden)]
+pub use policy::{
+    capture_backlog_limit, ring_blocks_for_latency, suggested_latency_seconds, CaptureBacklogLimit,
+    PaLifecycle,
+};
+pub use strict::{open_portaudio_strict, PortAudioLatency, StrictPortAudio};

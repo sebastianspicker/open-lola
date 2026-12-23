@@ -10,6 +10,7 @@ pub(super) type CleanupFinalizer<'a> = (&'a str, &'a mut dyn FnMut() -> Result<(
 #[derive(Debug, Default)]
 pub(super) struct CleanupReport {
     pub(super) warnings: Vec<String>,
+    pub(super) switch_off_bb_sent: bool,
     pub(super) stop_audio_signal_sent: bool,
     pub(super) disconnect_sent: bool,
     finalized: bool,

@@ -45,9 +45,9 @@ public struct DirectPeerSessionResourceUsage: Codable, Equatable, Sendable {
 public struct DirectPeerSessionMediaTraffic: Codable, Equatable, Sendable {
     public var bytesSent: Int?
     public var bytesReceived: Int?
-    /// Packets older than the newest sequence number seen on their stream that were not duplicates.
+    /// Datagrams that arrived behind a later sequence number or fragment of their stream, duplicates excluded.
     public var reorderedPackets: Int?
-    /// Packets whose sequence number already arrived within the 256-packet window of their stream.
+    /// Datagrams whose sequence number and fragment already arrived within the last 64 sequences of their stream.
     public var duplicatePackets: Int?
     /// Wall time over which the byte counters accumulated.
     public var durationSeconds: Double?

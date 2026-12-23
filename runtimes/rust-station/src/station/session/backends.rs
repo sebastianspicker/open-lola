@@ -1,3 +1,4 @@
+use super::capture::FramePacer;
 use super::device_hints::{explain_alsa_failure, explain_v4l2_failure};
 use super::SessionOptions;
 use crate::audio::alsa::{AlsaAudio, AlsaConfig};
@@ -6,8 +7,8 @@ use crate::audio::{
 };
 use crate::config::{AudioBackend, CameraMode, StationSettings, VideoBackend};
 use crate::station::SessionError;
-use crate::video::mediafoundation::{MfCamera, MfConfig};
-use crate::video::v4l2::{V4l2Camera, V4l2Config};
+use crate::video::mediafoundation::{MfCamera, MfConfig, MfShutdownHandle};
+use crate::video::v4l2::{V4l2Camera, V4l2Cancellation, V4l2Config};
 use crate::video::{open_ximea_strict, SoftwareCamera, StrictXimeaCamera, XimeaConfig};
 use std::time::{Duration, Instant};
 
@@ -16,11 +17,26 @@ const MAX_CONSECUTIVE_GRAB_ERRORS: u32 = 30;
 /// Transient grab errors also give up this long after the first of the current run.
 const MAX_GRAB_ERROR_RUN: Duration = Duration::from_secs(3);
 
+/// Ends a camera wait from the stopping thread.
+pub(super) enum CameraInterrupt {
+    V4l2(V4l2Cancellation),
+    MediaFoundation(MfShutdownHandle),
+}
+
+impl CameraInterrupt {
+    pub(super) fn interrupt(&self) {
+        match self {
+            Self::V4l2(token) => token.cancel(),
+            Self::MediaFoundation(handle) => handle.shutdown(),
+        }
+    }
+}
+
 pub(super) enum SessionCameraBackend {
     Diagnostic(SoftwareCamera),
-    Ximea(StrictXimeaCamera),
-    V4l2(V4l2Camera),
-    MediaFoundation(MfCamera),
+    Ximea(StrictXimeaCamera, FramePacer),
+    V4l2(V4l2Camera, FramePacer),
+    MediaFoundation(MfCamera, FramePacer),
 }
 
 impl SessionCameraBackend {
@@ -47,6 +63,7 @@ impl SessionCameraBackend {
         mode: &CameraMode,
     ) -> Result<Self, SessionError> {
         let requested = options.camera_backend;
+        let pacer = FramePacer::new(settings.video.fps);
         match requested {
             VideoBackend::Diagnostic => {
                 let mut camera = SoftwareCamera::default();
@@ -79,11 +96,11 @@ impl SessionCameraBackend {
                     |error| SessionError::VideoBackend(explain_v4l2_failure(&error, &config));
                 let mut camera = V4l2Camera::open(config.clone()).map_err(explain)?;
                 camera.start().map_err(explain)?;
-                Ok(Self::V4l2(camera))
+                Ok(Self::V4l2(camera, pacer))
             }
             VideoBackend::MediaFoundation => MfConfig::from_settings(&settings.video)
                 .and_then(MfCamera::open)
-                .map(Self::MediaFoundation)
+                .map(|camera| Self::MediaFoundation(camera, pacer))
                 .map_err(|error| SessionError::VideoBackend(error.to_string())),
             VideoBackend::Ximea => {
                 let config = XimeaConfig::from_mode(settings.video.local_camera_index, mode);
@@ -92,7 +109,7 @@ impl SessionCameraBackend {
                 camera
                     .start()
                     .map_err(|error| SessionError::VideoBackend(error.to_string()))?;
-                Ok(Self::Ximea(camera))
+                Ok(Self::Ximea(camera, pacer))
             }
         }
     }
@@ -100,16 +117,36 @@ impl SessionCameraBackend {
     pub(super) fn name(&self) -> &'static str {
         match self {
             Self::Diagnostic(_) => "DiagnosticCamera (synthetic)",
-            Self::Ximea(_) => "Ximea",
-            Self::V4l2(_) => "V4L2",
-            Self::MediaFoundation(_) => "Media Foundation",
+            Self::Ximea(..) => "Ximea",
+            Self::V4l2(..) => "V4L2",
+            Self::MediaFoundation(..) => "Media Foundation",
         }
     }
 
-    /// Grab one frame. Transient errors (late, truncated or undecodable frames) skip the
+    /// Grab one frame. A native camera that delivers faster than the configured
+    /// rate has the frames above it dropped here, before they are prepared.
+    pub(super) fn grab(&mut self) -> Result<(Vec<u8>, String), SessionError> {
+        loop {
+            let frame = self.grab_next()?;
+            if self.pacer().is_none_or(|pacer| pacer.admit(Instant::now())) {
+                return Ok(frame);
+            }
+        }
+    }
+
+    fn pacer(&mut self) -> Option<&mut FramePacer> {
+        match self {
+            Self::Diagnostic(_) => None,
+            Self::Ximea(_, pacer) | Self::V4l2(_, pacer) | Self::MediaFoundation(_, pacer) => {
+                Some(pacer)
+            }
+        }
+    }
+
+    /// The camera's next frame. Transient errors (late, truncated or undecodable frames) skip the
     /// frame; the grab fails after `MAX_CONSECUTIVE_GRAB_ERRORS` in a row or `MAX_GRAB_ERROR_RUN`. Fatal errors
     /// (device gone, cancelled) fail at once.
-    pub(super) fn grab(&mut self) -> Result<(Vec<u8>, String), SessionError> {
+    fn grab_next(&mut self) -> Result<(Vec<u8>, String), SessionError> {
         let mut consecutive = 0;
         let mut first_error = None;
         loop {
@@ -132,22 +169,33 @@ impl SessionCameraBackend {
     fn grab_once(&mut self) -> Result<(Vec<u8>, String), (String, bool)> {
         match self {
             Self::Diagnostic(camera) => Ok(camera.grab()),
-            Self::V4l2(camera) => camera
+            Self::V4l2(camera, _) => camera
                 .grab()
                 .map_err(|error| (error.to_string(), error.is_transient())),
-            Self::Ximea(camera) => camera
+            Self::Ximea(camera, _) => camera
                 .grab()
                 .map(|frame| (frame.pixels, frame.pixel_format))
                 .map_err(|error| (error.to_string(), error.is_transient())),
-            Self::MediaFoundation(camera) => camera
+            Self::MediaFoundation(camera, _) => camera
                 .grab()
                 .map_err(|error| (error.to_string(), error.is_transient())),
         }
     }
 
-    pub(super) fn cancellation_handle(&self) -> Option<crate::video::v4l2::V4l2Cancellation> {
+    pub(super) fn cancellation_handle(&self) -> Option<CameraInterrupt> {
         match self {
-            Self::V4l2(camera) => Some(camera.cancellation_handle()),
+            Self::V4l2(camera, _) => Some(CameraInterrupt::V4l2(camera.cancellation_handle())),
+            Self::MediaFoundation(camera, _) => {
+                Some(CameraInterrupt::MediaFoundation(camera.shutdown_handle()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The camera's own rate where it may differ from the requested one.
+    pub(super) fn frame_rate(&self) -> Option<f64> {
+        match self {
+            Self::MediaFoundation(camera, _) => camera.frame_rate(),
             _ => None,
         }
     }
@@ -158,13 +206,13 @@ impl SessionCameraBackend {
                 camera.stop();
                 Ok(())
             }
-            Self::V4l2(camera) => camera
+            Self::V4l2(camera, _) => camera
                 .stop()
                 .map_err(|error| SessionError::Cleanup(format!("video backend: {error}"))),
-            Self::Ximea(camera) => camera
+            Self::Ximea(camera, _) => camera
                 .stop()
                 .map_err(|error| SessionError::Cleanup(format!("video backend: {error}"))),
-            Self::MediaFoundation(camera) => camera
+            Self::MediaFoundation(camera, _) => camera
                 .stop()
                 .map_err(|error| SessionError::Cleanup(format!("video backend: {error}"))),
         }
@@ -192,10 +240,6 @@ pub(super) enum SessionAudioBackend {
         capture_timeouts: u64,
     },
 }
-
-/// Queued capture blocks above which the backlog is trimmed to one block, so
-/// a stalled session thread does not add its stall to the capture latency.
-const CAPTURE_BACKLOG_TRIM_ABOVE: usize = 2;
 
 impl SessionAudioBackend {
     pub(super) fn open(
@@ -313,10 +357,7 @@ impl SessionAudioBackend {
                 capture_timeouts,
                 ..
             } => {
-                let queued = audio.callback_stats().capture_queued_blocks;
-                if queued > CAPTURE_BACKLOG_TRIM_ABOVE {
-                    *capture_backlog_drops += audio.discard_capture_backlog(1) as u64;
-                }
+                *capture_backlog_drops += audio.trim_capture_backlog() as u64;
                 let callback_period = f64::from(audio.config().frames_per_buffer)
                     / f64::from(audio.config().sample_rate.max(1));
                 let timeout = Duration::from_secs_f64((callback_period * 4.0).clamp(0.002, 0.02));
@@ -349,9 +390,9 @@ impl SessionAudioBackend {
                     usize::from(config.channels) * usize::from(config.bits_per_sample / 8);
                 let block_bytes = frame_bytes * config.frames_per_buffer as usize;
                 write_reblocked(playout, pcm, block_bytes, frame_bytes, |block| {
+                    // `true`: the output stayed full and this block is lost.
                     audio
                         .write_pcm(block)
-                        .map(|()| false)
                         .map_err(|error| SessionError::AudioBackend(error.to_string()))
                 })
             }
@@ -388,11 +429,40 @@ impl SessionAudioBackend {
         }
     }
 
-    /// Complete capture blocks waiting in a callback-mode device queue;
-    /// `None` when the backend has no device-side queue to pace from.
+    /// Complete capture blocks waiting in the device queue; `None` when the
+    /// backend has no device-side queue to pace from.
     pub(super) fn capture_blocks_ready(&self) -> Option<usize> {
         match self {
             Self::PortAudio { audio, .. } => Some(audio.callback_stats().capture_queued_blocks),
+            Self::Alsa { audio, .. } => audio.capture_blocks_ready(),
+            _ => None,
+        }
+    }
+
+    /// Drops what the device captured while the camera opened, so the stream
+    /// does not start late by that much.
+    pub(super) fn start_with_empty_capture(&mut self) -> Result<(), SessionError> {
+        match self {
+            Self::PortAudio { audio, .. } => {
+                audio.discard_capture_backlog(0);
+                Ok(())
+            }
+            Self::Alsa { audio, .. } => audio
+                .discard_capture_backlog()
+                .map_err(|error| SessionError::AudioBackend(error.to_string())),
+            _ => Ok(()),
+        }
+    }
+
+    /// Input and output latency the driver granted, in milliseconds.
+    pub(super) fn latency_ms(&self) -> Option<(f64, f64)> {
+        match self {
+            Self::PortAudio { audio, .. } => audio.latency().map(|latency| {
+                (
+                    latency.input_seconds * 1_000.0,
+                    latency.output_seconds * 1_000.0,
+                )
+            }),
             _ => None,
         }
     }
@@ -403,6 +473,7 @@ impl SessionAudioBackend {
                 capture_backlog_drops,
                 ..
             } => *capture_backlog_drops,
+            Self::Alsa { audio, .. } => audio.capture_backlog_drops(),
             _ => 0,
         }
     }
@@ -412,6 +483,7 @@ impl SessionAudioBackend {
             Self::PortAudio {
                 capture_timeouts, ..
             } => *capture_timeouts,
+            Self::Alsa { audio, .. } => audio.capture_timeouts(),
             _ => 0,
         }
     }

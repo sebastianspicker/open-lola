@@ -1,11 +1,11 @@
-//! Peer-liveness watchdog for persistent sessions.
+//! Peer-liveness watchdog for persistent sessions and sessions with a duration.
 
 use super::SessionOptions;
 use crate::config::StationSettings;
 use crate::station::SessionError;
 use std::time::{Duration, Instant};
 
-/// Ends a persistent session whose peer has gone silent. "Activity" is any counter that
+/// Ends a persistent or timed session whose peer has gone silent. "Activity" is any counter that
 /// moves when a datagram from the peer arrives (media datagrams plus control messages).
 /// Sessions that expect nothing from the peer (transmit-only) cannot tell silence from
 /// a healthy receiver, so the watchdog stays disarmed for them.
@@ -20,7 +20,8 @@ impl PeerWatchdog {
         let expects_media =
             options.stream_rx_audio || (options.stream_rx_video && !options.audio_only);
         let seconds = settings.network.peer_silence_timeout_secs;
-        let armed = options.persistent && expects_media && seconds.is_finite() && seconds > 0.0;
+        let unbounded_by_frames = options.persistent || options.duration_sec.is_some();
+        let armed = unbounded_by_frames && expects_media && seconds.is_finite() && seconds > 0.0;
         Self {
             timeout: armed.then(|| Duration::from_secs_f64(seconds)),
             last_activity: 0,

@@ -8,7 +8,9 @@
 use super::backends::{SessionAudioBackend, SessionCameraBackend};
 use super::types::stream_dims;
 use super::SessionOptions;
-use crate::config::{AudioBackend, StationSettings, VideoBackend};
+use crate::config::{
+    check_npcap_packet_size, AudioBackend, MediaTransportKind, StationSettings, VideoBackend,
+};
 use crate::protocol::{clamp_packet_size, FRAGMENT_HEADER_SIZE, MAX_MEDIA_FRAGMENT_COUNT};
 use crate::station::SessionError;
 
@@ -23,17 +25,64 @@ fn needs_camera(options: &SessionOptions) -> bool {
         && options.camera_backend != VideoBackend::Diagnostic
 }
 
+/// Refuses saved or typed values the selected transport or audio backend cannot
+/// honour, before anything is sent or opened.
+pub(super) fn check_backend_settings(
+    settings: &StationSettings,
+    options: &SessionOptions,
+) -> Result<(), SessionError> {
+    let transport = options
+        .media_transport
+        .unwrap_or(settings.network.media_transport);
+    if transport == MediaTransportKind::Npcap {
+        check_npcap_packet_size(settings.network.video_packet_size)
+            .map_err(|error| SessionError::Configuration(error.to_string()))?;
+    }
+    let audio_streams = options.stream_tx_audio || options.stream_rx_audio;
+    if !audio_streams || options.audio_backend != AudioBackend::Alsa {
+        return Ok(());
+    }
+    if settings.audio.input_offset != 0 {
+        return Err(SessionError::Configuration(format!(
+            "audio input_offset {} is not supported with ALSA, which always captures from the first channel; set it to 0",
+            settings.audio.input_offset
+        )));
+    }
+    if settings.audio.local_audio_loop {
+        eprintln!("notice: audio local_audio_loop has no effect with ALSA");
+    }
+    Ok(())
+}
+
 /// Rejects an uncompressed video configuration whose frame needs more fragments than
 /// the receiver accepts; such frames would be dropped on every send.
 pub(super) fn check_video_fragment_limit(
     settings: &StationSettings,
     options: &SessionOptions,
 ) -> Result<(), SessionError> {
-    if !options.stream_tx_video || options.audio_only || settings.video.compression {
+    let video = &settings.video;
+    let (width, height) = stream_dims(video.width, video.height, options);
+    check_frame_fragments(
+        settings,
+        options,
+        (width, height),
+        video.bpp,
+        video.compression,
+    )
+}
+
+/// The same for a frame of the size and format that the peer asked for.
+pub(super) fn check_frame_fragments(
+    settings: &StationSettings,
+    options: &SessionOptions,
+    (width, height): (u32, u32),
+    bpp: u32,
+    compressed: bool,
+) -> Result<(), SessionError> {
+    if !options.stream_tx_video || options.audio_only || compressed {
         return Ok(());
     }
-    let (width, height) = stream_dims(settings.video.width, settings.video.height, options);
-    let bytes_per_pixel = if settings.video.bpp >= 24 { 3 } else { 1 };
+    let bytes_per_pixel = if bpp >= 24 { 3 } else { 1 };
     // The serialized frame adds an 8-byte sequence/length header.
     let frame_bytes = u64::from(width) * u64::from(height) * bytes_per_pixel + 8;
     let packet_size = clamp_packet_size(settings.network.video_packet_size as usize);

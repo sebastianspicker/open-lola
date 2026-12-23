@@ -89,9 +89,10 @@ public enum ExternalConnectorMediaMode: String, Codable, Equatable, Sendable {
     }
 }
 
-/// Selects UDP or TCP for the external connector control exchange.
+/// The external connector control transport. LoLa control is UDP.
 public enum ExternalConnectorControlTransport: String, Codable, Equatable, Sendable {
     case udp
+    /// Only read from older reports and configurations; nothing runs it and the parser refuses it.
     case tcp
 }
 

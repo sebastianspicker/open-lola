@@ -88,70 +88,6 @@ func rejectConnectionPlanPlaceholders(_ values: [String], field: String) throws 
     }
 }
 
-func validateRawLinkConfiguration(_ configuration: ExternalConnectorConnectionPlanConfiguration) throws {
-    guard hasRawLinkInput(configuration) else {
-        return
-    }
-    guard configuration.connector == .lola else {
-        throw ExternalConnectorSessionError.connectorDoesNotSupportRawLink(configuration.connector)
-    }
-    try requireRawLinkEndpointInputs(configuration)
-}
-
-func hasRawLinkInput(_ configuration: ExternalConnectorConnectionPlanConfiguration) -> Bool {
-    configuration.localRawLinkInterface != nil
-        || configuration.remoteRawLinkInterface != nil
-        || configuration.localMAC != nil
-        || configuration.remoteMAC != nil
-}
-
-func requireRawLinkEndpointInputs(_ configuration: ExternalConnectorConnectionPlanConfiguration) throws {
-    guard configuration.localRawLinkInterface != nil else {
-        throw ExternalConnectorSessionError.missingRequiredArgument("--local-raw-link-interface")
-    }
-    guard configuration.remoteRawLinkInterface != nil else {
-        throw ExternalConnectorSessionError.missingRequiredArgument("--remote-raw-link-interface")
-    }
-    guard configuration.localMAC != nil else {
-        throw ExternalConnectorSessionError.missingRequiredArgument("--local-mac")
-    }
-    guard configuration.remoteMAC != nil else {
-        throw ExternalConnectorSessionError.missingRequiredArgument("--remote-mac")
-    }
-}
-
-func rawLinkInterface(
-    _ configuration: ExternalConnectorConnectionPlanConfiguration,
-    side: ExternalConnectorConnectionSide
-) -> String? {
-    guard configuration.connector == .lola else {
-        return nil
-    }
-    return side == .local ? configuration.localRawLinkInterface : configuration.remoteRawLinkInterface
-}
-
-func rawLinkSourceMAC(
-    _ configuration: ExternalConnectorConnectionPlanConfiguration,
-    side: ExternalConnectorConnectionSide,
-    role: ExternalConnectorSessionRole
-) -> LoLaEthernetAddress? {
-    guard configuration.connector == .lola, role.transmits else {
-        return nil
-    }
-    return side == .local ? configuration.localMAC : configuration.remoteMAC
-}
-
-func rawLinkDestinationMAC(
-    _ configuration: ExternalConnectorConnectionPlanConfiguration,
-    side: ExternalConnectorConnectionSide,
-    role: ExternalConnectorSessionRole
-) -> LoLaEthernetAddress? {
-    guard configuration.connector == .lola, role.transmits else {
-        return nil
-    }
-    return side == .local ? configuration.remoteMAC : configuration.localMAC
-}
-
 func connectorCLIValue(_ connector: ExternalConnectorKind) -> String {
     switch connector {
     case .lola:
@@ -172,8 +108,4 @@ func mediaModeCLIValue(_ mediaMode: ExternalConnectorMediaMode) -> String {
     case .audioVideo:
         return "audio-video"
     }
-}
-
-func ethernetAddressCLIValue(_ address: LoLaEthernetAddress) -> String {
-    address.octets.map { String(format: "%02x", $0) }.joined(separator: ":")
 }

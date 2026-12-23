@@ -25,8 +25,7 @@ public final class UdpMediaTransport: @unchecked Sendable {
     private var metricsState = UdpMediaMetrics()
     private var packetizationWindow = PerformanceCounterWindow()
     private var depacketizationWindow = PerformanceCounterWindow()
-    private var nextSequenceByStream: [UdpMediaSequenceKey: UInt64] = [:]
-    private var recentSequencesByStream: [UdpMediaSequenceKey: UdpMediaRecentSequences] = [:]
+    private var receiveWindowByStream: [UdpMediaSequenceKey: UdpMediaStreamReceiveWindow] = [:]
     private var receiveStreamOrder: [UdpMediaSequenceKey] = []
     private var receiveScratch: [UInt8] = []
     // Used only by the blocking receive, which runs without the state lock on a single reader.
@@ -128,9 +127,7 @@ public final class UdpMediaTransport: @unchecked Sendable {
     }
 
     public func send(_ packet: UdpMediaPacket) throws {
-        guard try trySend(packet) == .sent else {
-            throw UdpPcmRouteProbeError.sendFailed(EWOULDBLOCK)
-        }
+        try trySend(packet).requireSent()
     }
 
     package func trySend(_ packet: UdpMediaPacket) throws -> UdpDatagramSendResult {
@@ -218,9 +215,7 @@ public final class UdpMediaTransport: @unchecked Sendable {
     }
 
     public func sendRawDatagram(_ data: Data) throws {
-        guard try trySendRawDatagram(data) == .sent else {
-            throw UdpPcmRouteProbeError.sendFailed(EWOULDBLOCK)
-        }
+        try trySendRawDatagram(data).requireSent()
     }
 
     package func trySendRawDatagram(_ data: Data) throws -> UdpDatagramSendResult {
@@ -306,13 +301,19 @@ public final class UdpMediaTransport: @unchecked Sendable {
             var received = try receiveDatagramReportingOversize(
                 socket: descriptor,
                 byteCount: maxByteCount,
-                buffer: &receiveScratch
+                buffer: &receiveScratch,
+                includingEmptyDatagrams: true
             )
             // Truncated datagrams must not look like complete packets; drop them and keep draining.
+            // An empty datagram is no packet either, and a nil result would mean the queue is empty.
             var skipped = 0
-            while received.isOversize {
+            while received.isOversize || received.data?.isEmpty == true {
                 // withOpenSocketLock holds stateLock, so count inline rather than via recordOversizeReceived.
-                metricsState.oversizeDatagrams = saturatingOpenLolaCounterSum(metricsState.oversizeDatagrams ?? 0, 1)
+                if received.isOversize {
+                    metricsState.oversizeDatagrams = saturatingOpenLolaCounterSum(metricsState.oversizeDatagrams ?? 0, 1)
+                } else {
+                    metricsState.malformedPackets = saturatingOpenLolaCounterSum(metricsState.malformedPackets, 1)
+                }
                 skipped += 1
                 guard skipped < Self.maximumOversizeSkipsPerReceive else {
                     return nil
@@ -320,7 +321,8 @@ public final class UdpMediaTransport: @unchecked Sendable {
                 received = try receiveDatagramReportingOversize(
                     socket: descriptor,
                     byteCount: maxByteCount,
-                    buffer: &receiveScratch
+                    buffer: &receiveScratch,
+                    includingEmptyDatagrams: true
                 )
             }
             let data = received.data
@@ -335,8 +337,7 @@ public final class UdpMediaTransport: @unchecked Sendable {
     @discardableResult
     package func resetReceiveContinuity(maxByteCount: Int, drainLimit: Int) throws -> Int {
         try withOpenSocketLock {
-            nextSequenceByStream.removeAll(keepingCapacity: true)
-            recentSequencesByStream.removeAll(keepingCapacity: true)
+            receiveWindowByStream.removeAll(keepingCapacity: true)
             receiveStreamOrder.removeAll(keepingCapacity: true)
             jitterState = UdpMediaJitterState()
 
@@ -367,7 +368,7 @@ public final class UdpMediaTransport: @unchecked Sendable {
             throw UdpMediaMalformedDatagramError(reason: String(describing: error))
         }
         recordReceived(
-            decoded.packet,
+            decoded,
             byteCount: data.count,
             receivedAt: receivedAt,
             depacketizationDurationMicroseconds: mediaTransportElapsedMicroseconds(since: decodeStart)
@@ -375,54 +376,52 @@ public final class UdpMediaTransport: @unchecked Sendable {
         return decoded
     }
 
-    private func recordReceived(
-        _ packet: UdpMediaPacket,
+    func recordReceived(
+        _ decoded: UdpMediaDecodedPacket,
         byteCount: Int,
         receivedAt: UInt64,
         depacketizationDurationMicroseconds: Double
     ) {
+        let header = decoded.packet.header
+        let fragment = UdpMediaFragmentPosition(decoded.decodedPayload)
         stateLock.lock()
         defer { stateLock.unlock() }
         depacketizationWindow.record(depacketizationDurationMicroseconds)
         metricsState.packetsReceived = saturatingOpenLolaCounterSum(metricsState.packetsReceived, 1)
         metricsState.bytesReceived = saturatingOpenLolaCounterSum(metricsState.bytesReceived, byteCount)
-        let key = UdpMediaSequenceKey(
-            payloadType: packet.header.payloadType,
-            streamID: packet.header.streamID
-        )
-        trackReceiveStream(key)
-        let sequenceNumber = packet.header.sequenceNumber
-        let isDuplicate = !recentSequencesByStream[key, default: UdpMediaRecentSequences()]
-            .insert(sequenceNumber)
-        if isDuplicate {
-            metricsState.duplicatePackets = saturatingOpenLolaCounterSum(metricsState.duplicatePackets, 1)
-        }
-        if let expected = nextSequenceByStream[key] {
-            if sequenceNumber == expected {
-                nextSequenceByStream[key] = sequenceNumber &+ 1
-            } else if udpMediaSequenceIsForward(actual: sequenceNumber, expected: expected) {
-                let lostPackets = udpMediaForwardSequenceGap(
-                    expected: expected,
-                    actual: sequenceNumber
-                )
-                metricsState.packetsLost = saturatingOpenLolaCounterSum(metricsState.packetsLost, lostPackets)
-                nextSequenceByStream[key] = sequenceNumber &+ 1
-            } else {
-                metricsState.latePackets = saturatingOpenLolaCounterSum(metricsState.latePackets, 1)
-                if !isDuplicate {
-                    metricsState.reorderedPackets = saturatingOpenLolaCounterSum(metricsState.reorderedPackets, 1)
-                }
-            }
-        } else {
-            nextSequenceByStream[key] = sequenceNumber &+ 1
-        }
+        let key = UdpMediaSequenceKey(payloadType: header.payloadType, streamID: header.streamID)
+        let counts = receiveWindow(for: key).record(sequence: header.sequenceNumber, fragment: fragment)
+        metricsState.packetsLost = saturatingOpenLolaCounterSum(metricsState.packetsLost, counts.lost)
+        metricsState.latePackets = saturatingOpenLolaCounterSum(metricsState.latePackets, counts.late)
+        metricsState.reorderedPackets = saturatingOpenLolaCounterSum(metricsState.reorderedPackets, counts.reordered)
+        metricsState.duplicatePackets = saturatingOpenLolaCounterSum(metricsState.duplicatePackets, counts.duplicate)
 
+        // Fragments of one sequence share a timestamp; their pacing is not network jitter.
+        guard counts.isFirstOfSequence || fragment.count == 1 else {
+            return
+        }
         metricsState.jitterMicroseconds = jitterState.record(
-            payloadType: packet.header.payloadType,
-            streamID: packet.header.streamID,
-            senderNanoseconds: packet.header.timestampNanoseconds,
+            payloadType: header.payloadType,
+            streamID: header.streamID,
+            senderNanoseconds: header.timestampNanoseconds,
             arrivalNanoseconds: receivedAt
         )
+    }
+
+    /// Call when receiving ends: fragments still missing from earlier sequences are counted as lost.
+    package func closeOpenReceiveSequences() {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        for window in receiveWindowByStream.values {
+            metricsState.packetsLost = saturatingOpenLolaCounterSum(metricsState.packetsLost, window.closeOpenSequences())
+        }
+    }
+
+    /// Adds loss found by a protocol that reads raw datagrams and tracks its own sequence numbers.
+    package func recordLostPackets(_ count: Int) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        metricsState.packetsLost = saturatingOpenLolaCounterSum(metricsState.packetsLost, max(0, count))
     }
 
     // Caller holds `stateLock`; counts the UDP payload bytes of one sent datagram.
@@ -453,18 +452,21 @@ public final class UdpMediaTransport: @unchecked Sendable {
         stateLock.unlock()
     }
 
-    private func trackReceiveStream(_ key: UdpMediaSequenceKey) {
-        guard nextSequenceByStream[key] == nil else {
-            return
+    // Caller holds `stateLock`.
+    private func receiveWindow(for key: UdpMediaSequenceKey) -> UdpMediaStreamReceiveWindow {
+        if let window = receiveWindowByStream[key] {
+            return window
         }
-        while nextSequenceByStream.count >= Self.maximumTrackedReceiveStreams,
+        while receiveWindowByStream.count >= Self.maximumTrackedReceiveStreams,
               let evicted = receiveStreamOrder.first {
             receiveStreamOrder.removeFirst()
-            nextSequenceByStream.removeValue(forKey: evicted)
-            recentSequencesByStream.removeValue(forKey: evicted)
+            receiveWindowByStream.removeValue(forKey: evicted)
             jitterState.remove(evicted)
         }
         receiveStreamOrder.append(key)
+        let window = UdpMediaStreamReceiveWindow()
+        receiveWindowByStream[key] = window
+        return window
     }
 }
 
@@ -490,22 +492,4 @@ private func mediaTransportElapsedMicroseconds(since startNanoseconds: UInt64) -
 struct UdpMediaSequenceKey: Hashable {
     var payloadType: SessionPayloadType
     var streamID: UInt32
-}
-
-private let udpMediaSequenceHalfWindowThreshold = UInt64.max / 2
-
-private func udpMediaSequenceIsForward(actual: UInt64, expected: UInt64) -> Bool {
-    let forwardDistance = actual &- expected
-    return forwardDistance > 0 && forwardDistance <= udpMediaSequenceHalfWindowThreshold
-}
-
-private func udpMediaForwardSequenceGap(expected: UInt64, actual: UInt64) -> Int {
-    guard actual != expected else {
-        return 0
-    }
-    let forwardDistance = actual &- expected
-    guard forwardDistance <= UInt64(Int.max) else {
-        return 0
-    }
-    return Int(forwardDistance)
 }

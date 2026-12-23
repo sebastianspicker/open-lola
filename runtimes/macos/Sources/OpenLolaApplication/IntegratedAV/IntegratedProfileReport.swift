@@ -54,7 +54,7 @@ public struct IntegratedProfileReport: ReportValidatingArtifact, PrettyJSONCodab
     public var notes: String
 
     public var aggregateSubordinateVerdict: MeasurementVerdict {
-        aggregateIntegratedProfileVerdicts(
+        aggregateIntegratedProfileRuntimeVerdicts(
             profileOptions.map(\.verdict)
                 + subordinateEvidence.map(\.verdict)
                 + benchmarkMatrix.map(\.verdict)
@@ -113,16 +113,6 @@ let integratedProfileCostScenarios: [
     (.audioLighting, .audioControl),
     (.audioVideoLighting, .audioVideoControl)
 ]
-
-private func aggregateIntegratedProfileVerdicts(_ verdicts: [MeasurementVerdict]) -> MeasurementVerdict {
-    if verdicts.contains(.fail) {
-        return .fail
-    }
-    if verdicts.allSatisfy({ $0 == .pass }) {
-        return .pass
-    }
-    return .partial
-}
 
 func requireIntegratedProfileNonEmpty(_ value: String, _ field: String) throws {
     if value.isEmpty {

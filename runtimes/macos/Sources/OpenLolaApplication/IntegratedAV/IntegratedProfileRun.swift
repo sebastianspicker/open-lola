@@ -89,24 +89,13 @@ public struct IntegratedProfileRunConfiguration: Codable, Equatable, Sendable {
             "--lighting-control-report",
             "--output"
         ])
-        var values: [String: String] = [:]
-        var index = 0
-
-        while index < arguments.count {
-            let argument = arguments[index]
-            guard allowed.contains(argument) else {
-                throw IntegratedProfileRunConfigurationError.unknownArgument(argument)
-            }
-            guard values[argument] == nil else {
-                throw IntegratedProfileRunConfigurationError.duplicateArgument(argument)
-            }
-            let valueIndex = index + 1
-            guard valueIndex < arguments.count, !arguments[valueIndex].hasPrefix("--") else {
-                throw IntegratedProfileRunConfigurationError.missingValue(argument)
-            }
-            values[argument] = arguments[valueIndex]
-            index += 2
-        }
+        let values = try KeyValueArgumentParser.parseValuesCheckingDuplicatesFirst(
+            arguments,
+            allowed: allowed,
+            unknown: IntegratedProfileRunConfigurationError.unknownArgument,
+            duplicate: IntegratedProfileRunConfigurationError.duplicateArgument,
+            missingValue: IntegratedProfileRunConfigurationError.missingValue
+        )
 
         return IntegratedProfileRunConfiguration(
             fastestAudioReportId: try requiredIntegratedProfileRunString("--fastest-audio", values),
@@ -302,43 +291,43 @@ private func integratedProfileDefaultMatrixReportIds() -> [IntegratedProfileBenc
 }
 
 private func integratedProfileDefaultBenchmarkMatrix(
- reportIds: [IntegratedProfileBenchmarkScenario: String]
+    reportIds: [IntegratedProfileBenchmarkScenario: String]
 ) -> [IntegratedProfileBenchmarkRow] {
- [
- integratedProfileDefaultMatrixRow(.init(
-scenario: .audioOnly,
-reportId: reportIds[.audioOnly] ?? "m12-audio-only-required",
-droppedVideoFrames: 0,
-cueTimingP99Microseconds: 0,
-residentMemoryMegabytes: 96,
-notes: "Synthetic audio-only matrix row; physical fastest-audio benchmark not supplied."
-)),
- integratedProfileDefaultMatrixRow(.init(
-scenario: .audioVideo,
-reportId: reportIds[.audioVideo] ?? "m12-audio-video-required",
-droppedVideoFrames: 2,
-cueTimingP99Microseconds: 0,
-residentMemoryMegabytes: 160,
-notes: "Synthetic audio plus video matrix row; physical capture transport evidence not supplied."
-)),
-integratedProfileDefaultMatrixRow(.init(
-scenario: .audioControl,
-reportId: reportIds[.audioControl] ?? "m12-audio-control-required",
-droppedVideoFrames: 0,
-cueTimingP99Microseconds: SourceValidationMetrics.localPacketAge.p99Microseconds,
-residentMemoryMegabytes: 110,
-notes: "Synthetic audio plus control matrix row; physical " +
-"lighting/control cue timing evidence not supplied."
-)),
- integratedProfileDefaultMatrixRow(.init(
-scenario: .audioVideoControl,
-reportId: reportIds[.audioVideoControl] ?? "m12-audio-video-control-required",
-droppedVideoFrames: 2,
-cueTimingP99Microseconds: SourceValidationMetrics.localPacketAge.p99Microseconds,
-residentMemoryMegabytes: 190,
-notes: "Synthetic audio plus video plus control matrix row; physical full matrix evidence not supplied."
-))
- ]
+    [
+        integratedProfileDefaultMatrixRow(.init(
+            scenario: .audioOnly,
+            reportId: reportIds[.audioOnly] ?? "m12-audio-only-required",
+            droppedVideoFrames: 0,
+            cueTimingP99Microseconds: 0,
+            residentMemoryMegabytes: 96,
+            notes: "Synthetic audio-only matrix row; physical fastest-audio benchmark not supplied."
+        )),
+        integratedProfileDefaultMatrixRow(.init(
+            scenario: .audioVideo,
+            reportId: reportIds[.audioVideo] ?? "m12-audio-video-required",
+            droppedVideoFrames: 2,
+            cueTimingP99Microseconds: 0,
+            residentMemoryMegabytes: 160,
+            notes: "Synthetic audio plus video matrix row; physical capture transport evidence not supplied."
+        )),
+        integratedProfileDefaultMatrixRow(.init(
+            scenario: .audioControl,
+            reportId: reportIds[.audioControl] ?? "m12-audio-control-required",
+            droppedVideoFrames: 0,
+            cueTimingP99Microseconds: SourceValidationMetrics.localPacketAge.p99Microseconds,
+            residentMemoryMegabytes: 110,
+            notes: "Synthetic audio plus control matrix row; physical " +
+                "lighting/control cue timing evidence not supplied."
+        )),
+        integratedProfileDefaultMatrixRow(.init(
+            scenario: .audioVideoControl,
+            reportId: reportIds[.audioVideoControl] ?? "m12-audio-video-control-required",
+            droppedVideoFrames: 2,
+            cueTimingP99Microseconds: SourceValidationMetrics.localPacketAge.p99Microseconds,
+            residentMemoryMegabytes: 190,
+            notes: "Synthetic audio plus video plus control matrix row; physical full matrix evidence not supplied."
+        ))
+    ]
 }
 
 private struct IntegratedProfileDefaultMatrixRowInput {

@@ -19,12 +19,6 @@ struct AppExecutionSettingsTab: View {
     @Binding var planPath: String
     @Binding var supervisorReportPath: String
     @Binding var executionMode: DirectPeerTwoPeerRunExecutionMode
-    @Binding var macASSH: String
-    @Binding var macBSSH: String
-    @Binding var macAWorkingDirectory: String
-    @Binding var macBWorkingDirectory: String
-    @Binding var sshExecutable: String
-    @Binding var scpExecutable: String
     let lastValidationSummary: String
 
     var body: some View {
@@ -44,7 +38,7 @@ struct AppExecutionSettingsTab: View {
                 .foregroundStyle(.secondary)
 
             if sessionMode.supportsAppExecution {
-                TextField("Executable", text: $executablePath)
+                TextField("Executable", text: $executablePath).appSettingsError(\.executablePath)
             }
             LabeledContent("Last validation", value: lastValidationSummary)
             if let validationShortcutLabel = AppExecutionSettingsShortcutCopy.validationShortcutLabel() {
@@ -54,9 +48,9 @@ struct AppExecutionSettingsTab: View {
             }
 
             if controlMode == .advanced, sessionMode == .directMacPeer {
-                TextField("Plan path", text: $planPath)
-                TextField("Supervisor report", text: $supervisorReportPath)
-                Text("Live two-peer runs require a fresh preflight report bound to this plan.")
+                TextField("Plan path", text: $planPath).appSettingsError(\.planPath)
+                TextField("Supervisor report", text: $supervisorReportPath).appSettingsError(\.supervisorReportPath)
+                Text("Rehearsals on this Mac run without a connection preflight.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Picker("Execution mode", selection: $executionMode) {
@@ -67,16 +61,6 @@ struct AppExecutionSettingsTab: View {
                 Text(AppExecutionModeAvailability.unsupportedSettingsHelp)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                if executionMode == .ssh {
-                    Section("SSH Fallback") {
-                        TextField("Mac A SSH target", text: $macASSH)
-                        TextField("Mac B SSH target", text: $macBSSH)
-                        TextField("Mac A working directory", text: $macAWorkingDirectory)
-                        TextField("Mac B working directory", text: $macBWorkingDirectory)
-                        TextField("SSH executable", text: $sshExecutable)
-                        TextField("SCP executable", text: $scpExecutable)
-                    }
-                }
             }
         }
         .tabItem { Label("Execution", systemImage: "playpause.circle") }
@@ -118,23 +102,47 @@ struct AppExternalConnectorNoticeTab: View {
     }
 }
 
+/// The draft fields behind one connector tab, which JackTrip and UltraGrid share.
+struct AppConnectorNumberFields {
+    let localHost: ReferenceWritableKeyPath<AppSettingsDraft, String>
+    let peerHost: ReferenceWritableKeyPath<AppSettingsDraft, String>
+    let outputPath: ReferenceWritableKeyPath<AppSettingsDraft, String>
+    let audioPort: ReferenceWritableKeyPath<AppSettingsDraft, Int>
+    let peerAudioPort: ReferenceWritableKeyPath<AppSettingsDraft, Int>
+    let videoPort: ReferenceWritableKeyPath<AppSettingsDraft, Int>
+    let duration: ReferenceWritableKeyPath<AppSettingsDraft, Int>
+
+    @MainActor static var jackTrip: Self {
+        Self(
+            localHost: \.jackTripLocalHost, peerHost: \.jackTripPeerHost, outputPath: \.jackTripOutputPath,
+            audioPort: \.jackTripAudioPort, peerAudioPort: \.jackTripPeerAudioPort,
+            videoPort: \.jackTripVideoPort, duration: \.jackTripDuration
+        )
+    }
+
+    @MainActor static var ultraGrid: Self {
+        Self(
+            localHost: \.ultraGridLocalHost, peerHost: \.ultraGridPeerHost, outputPath: \.ultraGridOutputPath,
+            audioPort: \.ultraGridAudioPort, peerAudioPort: \.ultraGridPeerAudioPort,
+            videoPort: \.ultraGridVideoPort, duration: \.ultraGridDuration
+        )
+    }
+}
+
 struct AppExternalConnectorSettingsTab: View {
     let title: String
     let allowsMediaSelection: Bool
+    let numbers: AppConnectorNumberFields
     @Binding var localHost: String
     @Binding var peerHost: String
     @Binding var role: ExternalConnectorSessionRole
-    @Binding var audioPort: UInt16
-    @Binding var peerAudioPort: UInt16
-    @Binding var videoPort: UInt16
     @Binding var mediaMode: ExternalConnectorMediaMode
-    @Binding var duration: Int
     @Binding var outputPath: String
 
     var body: some View {
         Form {
-            TextField("Local host", text: $localHost)
-            TextField("Peer host", text: $peerHost)
+            TextField("Local host", text: $localHost).appSettingsError(numbers.localHost)
+            TextField("Peer host", text: $peerHost).appSettingsError(numbers.peerHost)
             Picker("Role", selection: $role) {
                 Text("TX-RX").tag(ExternalConnectorSessionRole.txRx)
                 Text("TX").tag(ExternalConnectorSessionRole.tx)
@@ -148,15 +156,15 @@ struct AppExternalConnectorSettingsTab: View {
             } else {
                 LabeledContent("Media", value: ExternalConnectorMediaMode.audio.cliValue)
             }
-            UInt16Field("Audio port", value: $audioPort)
+            AppSettingsNumberField("Audio port", numbers.audioPort)
             if role.transmits {
-                UInt16Field("Peer audio port", value: $peerAudioPort)
+                AppSettingsNumberField("Peer audio port", numbers.peerAudioPort)
             }
             if allowsMediaSelection {
-                UInt16Field("Video port", value: $videoPort)
+                AppSettingsNumberField("Video port", numbers.videoPort)
             }
-            IntField("Duration", value: $duration)
-            TextField("Output report", text: $outputPath)
+            AppSettingsNumberField("Duration", numbers.duration)
+            TextField("Output report", text: $outputPath).appSettingsError(numbers.outputPath)
         }
         .tabItem { Label(title, systemImage: "antenna.radiowaves.left.and.right") }
     }
@@ -166,87 +174,41 @@ struct AppWindowsLoLaSettingsTab: View {
     @Binding var localHost: String
     @Binding var windowsHost: String
     @Binding var role: ExternalConnectorSessionRole
-    @Binding var controlTransport: ExternalConnectorControlTransport
-    @Binding var controlPort: UInt16
-    @Binding var audioPort: UInt16
-    @Binding var videoPort: UInt16
     @Binding var mediaMode: ExternalConnectorMediaMode
     @Binding var payloadMode: LoLaVideoPayloadKind
-    @Binding var videoWidth: Int
-    @Binding var videoHeight: Int
-    @Binding var videoFrameRate: Int
-    @Binding var videoBitsPerPixel: Int
-    @Binding var duration: Int
     @Binding var outputPath: String
-    @Binding var sampleRate: Int
-    @Binding var frames: Int
-    @Binding var channelCount: Int
-    @Binding var compression: Int
-    @Binding var bayer: Int
     @Binding var audioDeviceMode: LoLaAudioDeviceMode
 
     init(
         localHost: Binding<String>,
         windowsHost: Binding<String>,
         role: Binding<ExternalConnectorSessionRole>,
-        controlTransport: Binding<ExternalConnectorControlTransport>,
-        controlPort: Binding<UInt16>,
-        audioPort: Binding<UInt16>,
-        videoPort: Binding<UInt16>,
         mediaMode: Binding<ExternalConnectorMediaMode>,
         payloadMode: Binding<LoLaVideoPayloadKind>,
-        videoWidth: Binding<Int>,
-        videoHeight: Binding<Int>,
-        videoFrameRate: Binding<Int>,
-        videoBitsPerPixel: Binding<Int>,
-        duration: Binding<Int>,
         outputPath: Binding<String>,
-        sampleRate: Binding<Int>,
-        frames: Binding<Int>,
-        channelCount: Binding<Int>,
-        compression: Binding<Int>,
-        bayer: Binding<Int>,
         audioDeviceMode: Binding<LoLaAudioDeviceMode>
     ) {
         _localHost = localHost
         _windowsHost = windowsHost
         _role = role
-        _controlTransport = controlTransport
-        _controlPort = controlPort
-        _audioPort = audioPort
-        _videoPort = videoPort
         _mediaMode = mediaMode
         _payloadMode = payloadMode
-        _videoWidth = videoWidth
-        _videoHeight = videoHeight
-        _videoFrameRate = videoFrameRate
-        _videoBitsPerPixel = videoBitsPerPixel
-        _duration = duration
         _outputPath = outputPath
-        _sampleRate = sampleRate
-        _frames = frames
-        _channelCount = channelCount
-        _compression = compression
-        _bayer = bayer
         _audioDeviceMode = audioDeviceMode
     }
 
     var body: some View {
         Form {
-            TextField("Local host", text: $localHost)
-            TextField("Windows host", text: $windowsHost)
+            TextField("Local host", text: $localHost).appSettingsError(\.windowsLoLaLocalHost)
+            TextField("Windows host", text: $windowsHost).appSettingsError(\.windowsLoLaWindowsHost)
             Picker("Role", selection: $role) {
                 Text("TX-RX").tag(ExternalConnectorSessionRole.txRx)
                 Text("TX").tag(ExternalConnectorSessionRole.tx)
                 Text("RX").tag(ExternalConnectorSessionRole.rx)
             }
-            Picker("Control", selection: $controlTransport) {
-                Text("UDP").tag(ExternalConnectorControlTransport.udp)
-                Text("TCP").tag(ExternalConnectorControlTransport.tcp)
-            }
-            UInt16Field("Control port", value: $controlPort)
-            UInt16Field("Audio port", value: $audioPort)
-            UInt16Field("Video port", value: $videoPort)
+            AppSettingsNumberField("Control port", \.windowsLoLaControlPort)
+            AppSettingsNumberField("Audio port", \.windowsLoLaAudioPort)
+            AppSettingsNumberField("Video port", \.windowsLoLaVideoPort)
             Picker("Media", selection: $mediaMode) {
                 Text("Audio + Video").tag(ExternalConnectorMediaMode.audioVideo)
                 Text("Audio").tag(ExternalConnectorMediaMode.audio)
@@ -256,23 +218,23 @@ struct AppWindowsLoLaSettingsTab: View {
                 Text("Generated").tag(LoLaVideoPayloadKind.generated)
                 Text("AVFoundation MJPEG").tag(LoLaVideoPayloadKind.avFoundationMjpeg)
                 Text("AVFoundation Raw 8").tag(LoLaVideoPayloadKind.avFoundationRaw8)
-                Text("AVFoundation JPEG XS").tag(LoLaVideoPayloadKind.avFoundationJpegXS)
             }
-            IntField("Video width", value: $videoWidth)
-            IntField("Video height", value: $videoHeight)
-            IntField("Video FPS", value: $videoFrameRate)
-            IntField("Video BPP", value: $videoBitsPerPixel)
-            IntField("Duration", value: $duration)
-            TextField("Output report", text: $outputPath)
-            IntField("Sample rate", value: $sampleRate)
-            IntField("Frames", value: $frames)
-            IntField("Channels", value: $channelCount)
-            IntField("Compression", value: $compression, minimumValue: 0)
-            IntField("Bayer", value: $bayer, minimumValue: 0)
+            .appSettingsError(\.windowsLoLaPayloadMode)
+            AppSettingsNumberField("Video width", \.windowsLoLaVideoWidth)
+            AppSettingsNumberField("Video height", \.windowsLoLaVideoHeight)
+            AppSettingsNumberField("Video FPS", \.windowsLoLaVideoFrameRate)
+            AppSettingsNumberField("Video BPP", \.windowsLoLaVideoBitsPerPixel)
+            AppSettingsNumberField("Duration", \.windowsLoLaDuration)
+            TextField("Output report", text: $outputPath).appSettingsError(\.windowsLoLaOutputPath)
+            AppSettingsNumberField("Sample rate", \.windowsLoLaSampleRate)
+            AppSettingsNumberField("Frames", \.windowsLoLaFrames)
+            AppSettingsNumberField("Channels", \.windowsLoLaChannelCount)
+            AppSettingsNumberField("Bayer", \.windowsLoLaBayer)
             Picker("Audio source", selection: $audioDeviceMode) {
                 Text("Generated").tag(LoLaAudioDeviceMode.generated)
                 Text("Core Audio").tag(LoLaAudioDeviceMode.coreAudio)
             }
+            .appSettingsError(\.windowsLoLaAudioDeviceMode)
         }
         .tabItem { Label("Windows LoLa", systemImage: "display.and.arrow.down") }
     }
@@ -282,37 +244,26 @@ struct AppPeersSettingsTab: View {
     @Binding var localPeer: String
     @Binding var remotePeer: String
     @Binding var localHost: String
-    @Binding var remoteHost: String
-    @Binding var controlPort: UInt16
-    @Binding var remoteControlPort: UInt16
-    @Binding var audioPort: UInt16
-    @Binding var videoPort: UInt16
-    @Binding var metricsPort: UInt16
     @Binding var outputPath: String
 
     var body: some View {
         Form {
             LabeledContent("Role", value: AppSessionRunLabels.directPeerRoleSummary)
-            TextField("Local peer", text: $localPeer)
-            TextField("Remote peer", text: $remotePeer)
-            TextField("Local host", text: $localHost)
-            TextField("Remote host", text: $remoteHost)
-            UInt16Field("Control port", value: $controlPort)
-            UInt16Field("Remote control port", value: $remoteControlPort)
-            UInt16Field("Audio port", value: $audioPort)
-            UInt16Field("Video port", value: $videoPort)
-            UInt16Field("Metrics port", value: $metricsPort)
-            TextField("Output path", text: $outputPath)
+            TextField("Local peer", text: $localPeer).appSettingsError(\.localPeer)
+            TextField("Remote peer", text: $remotePeer).appSettingsError(\.remotePeer)
+            TextField("Local host", text: $localHost).appSettingsError(\.localHost)
+            AppSettingsNumberField("Control port", \.controlPort)
+            AppSettingsNumberField("Remote control port", \.remoteControlPort)
+            AppSettingsNumberField("Audio port", \.audioPort)
+            AppSettingsNumberField("Video port", \.videoPort)
+            AppSettingsNumberField("Metrics port", \.metricsPort)
+            TextField("Output path", text: $outputPath).appSettingsError(\.outputPath)
         }
         .tabItem { Label("Peers", systemImage: "network") }
     }
 }
 
 struct AppAudioSettingsTab: View {
-    @Binding var channelCount: Int
-    @Binding var sampleRate: Int
-    @Binding var frames: Int
-    @Binding var duration: Int
     @Binding var sampleFormat: String
     @Binding var audioTransport: DirectPeerSessionAudioTransport
     @Binding var avProfile: DirectPeerSessionAVProfile
@@ -320,10 +271,10 @@ struct AppAudioSettingsTab: View {
 
     var body: some View {
         Form {
-            IntField("Channels", value: $channelCount)
-            IntField("Sample rate", value: $sampleRate)
-            IntField("Frames", value: $frames)
-            IntField("Duration", value: $duration)
+            AppSettingsNumberField("Channels", \.channelCount)
+            AppSettingsNumberField("Sample rate", \.sampleRate)
+            AppSettingsNumberField("Frames", \.frames)
+            AppSettingsNumberField("Duration", \.duration)
             Picker("Sample format", selection: $sampleFormat) {
                 Text("Float 32").tag("float32")
                 Text("Int 16").tag("int16")
@@ -342,6 +293,7 @@ struct AppAudioSettingsTab: View {
                     Text(profile.rawValue).tag(profile)
                 }
             }
+            .appSettingsError(\.rxBufferProfile)
         }
         .tabItem { Label("Audio", systemImage: "waveform") }
     }
@@ -357,19 +309,14 @@ struct AppAudioSettingsTab: View {
 }
 
 struct AppVideoSettingsTab: View {
-    @Binding var videoWidth: Int
-    @Binding var videoHeight: Int
     @Binding var videoPixelFormat: String
     @Binding var videoCompression: DirectPeerSessionVideoCompression
-    @Binding var videoFrameRate: Int
-    @Binding var videoStreamID: Int
-    @Binding var timeoutSeconds: Int
     @Binding var preview: DirectPeerSessionPreviewMode
 
     var body: some View {
         Form {
-            IntField("Video width", value: $videoWidth)
-            IntField("Video height", value: $videoHeight)
+            AppSettingsNumberField("Video width", \.videoWidth)
+            AppSettingsNumberField("Video height", \.videoHeight)
             Picker("Video pixel format", selection: $videoPixelFormat) {
                 Text("BGRA 8").tag("bgra8")
                 Text("RGB 24").tag("rgb24")
@@ -380,9 +327,9 @@ struct AppVideoSettingsTab: View {
                     Text(AppVideoCompressionChoices.label(compression)).tag(compression)
                 }
             }
-            IntField("Video frame rate", value: $videoFrameRate)
-            IntField("Video stream ID", value: $videoStreamID)
-            IntField("Timeout seconds", value: $timeoutSeconds)
+            AppSettingsNumberField("Video frame rate", \.videoFrameRate)
+            AppSettingsNumberField("Video stream ID", \.videoStreamID)
+            AppSettingsNumberField("Timeout seconds", \.timeoutSeconds)
             Picker("Preview", selection: $preview) {
                 Text("On").tag(DirectPeerSessionPreviewMode.on)
                 Text("Off").tag(DirectPeerSessionPreviewMode.off)
@@ -396,7 +343,6 @@ struct AppPreviewSettingsTab: View {
     @Binding var audioPreviewEnabled: Bool
     @Binding var videoPreviewEnabled: Bool
     @Binding var showSafeFrame: Bool
-    @Binding var monitorGain: Double
     @Binding var videoScale: Double
 
     var body: some View {
@@ -404,12 +350,10 @@ struct AppPreviewSettingsTab: View {
             Toggle("Audio Preview", isOn: $audioPreviewEnabled)
             Toggle("Video Preview", isOn: $videoPreviewEnabled)
             Toggle("Safe frame", isOn: $showSafeFrame)
-            Slider(value: $monitorGain, in: 0...1) {
-                Text("Monitor gain")
-            }
             Slider(value: $videoScale, in: 0.5...2) {
                 Text("Video scale")
             }
+            .appVideoScaleAccessibility(videoScale)
         }
         .tabItem { Label("Preview", systemImage: "macwindow.on.rectangle") }
     }

@@ -26,17 +26,6 @@ struct AppShellDetailView: View {
             }
 
             switch section {
-            case .overview:
-                AppOverviewSectionView(
-                    report: report,
-                    operatorPlan: operatorPlan,
-                    executionController: executionController,
-                    latencyMetrics: executionController.lastLatencyMetrics,
-                    hasValidatedRuntimeEvidence: executionController.hasValidatedRuntimeEvidence,
-                    sessionState: sessionState,
-                    captureReport: captureReport,
-                    navigateToSection: navigateToSection
-                )
             case .session:
                 AppSessionSectionView(
                     phase: sessionPhase,
@@ -97,13 +86,9 @@ struct AppShellDetailView: View {
                     ),
                     navigateToSection: navigateToSection
                 )
-            case .settings:
-                AppShellSettingsSummaryView(
-                    operatorSurface: operatorSurface,
-                    executionSettings: executionController.settings,
-                    executionController: executionController,
-                    appSettings: appSettings
-                )
+            case .overview, .settings:
+                // Contract sections without a workspace; navigation never offers them.
+                EmptyView()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -113,13 +98,8 @@ struct AppShellDetailView: View {
         section == .devices ? "Configure your session" : AppSignalDeskSectionCopy.title(for: section)
     }
 
-    private var showsPhaseRail: Bool {
-        section == .session || section == .overview
-    }
-
-    @ViewBuilder
     private var pageHeader: some View {
-        let titleStack = VStack(alignment: .leading, spacing: AppSpacing.xs) {
+        VStack(alignment: .leading, spacing: AppSpacing.xs) {
             Text(sectionTitle)
                 .font(.largeTitle.weight(.semibold))
             Text(AppSignalDeskSectionCopy.detail(for: section))
@@ -127,31 +107,6 @@ struct AppShellDetailView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-
-        if showsPhaseRail {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: AppSpacing.s) {
-                    titleStack
-                    Spacer(minLength: AppSpacing.s)
-                    phaseRail
-                }
-                VStack(alignment: .leading, spacing: AppSpacing.s) {
-                    titleStack
-                    phaseRail
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                }
-            }
-        } else {
-            titleStack
-        }
-    }
-
-    private var phaseRail: some View {
-        AppSessionPhaseRail(
-            sessionState: sessionState,
-            hasValidatedRuntimeEvidence: executionController.hasValidatedRuntimeEvidence,
-            lastExitCode: executionController.lastExitCode
-        )
     }
 }
 
@@ -166,21 +121,4 @@ struct AppOperatorSectionLayout<Content: View>: View {
         .frame(maxWidth: 1440, alignment: .topLeading)
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
-}
-
-@MainActor
-func appOverviewOperatorSummary(
-    report: NativeAppShellReport,
-    operatorPlan: AppOperatorPrototypePlan,
-    executionController: AppExecutionController,
-    sessionState: AppSessionState,
-    captureReport: LoLaCompatibilityCaptureReport?
-) -> AppOverviewOperatorSummary {
-    AppOverviewOperatorSummary.make(
-        report: report,
-        plan: operatorPlan,
-        executionController: executionController,
-        sessionState: sessionState,
-        captureReport: captureReport
-    )
 }

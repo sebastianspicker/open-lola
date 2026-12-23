@@ -168,7 +168,6 @@ public enum L24PCMCodecError: Error, Equatable, Sendable {
     case invalidFloatPayloadByteCount(Int)
     case invalidL24PayloadByteCount(Int)
     case unsupportedChannelCount(Int)
-    case unsupportedFrameCount(Int)
 }
 
 /// Converts interleaved stereo Float32 PCM to and from 24-bit big-endian L24 network payloads.
@@ -356,6 +355,28 @@ public struct AES67ST2110L24RTPReceiveValidator: Sendable {
         }
         resyncCandidate = nil
         discontinuities += 1
+        lostPackets += missingPackets(beforeLineEndingWith: header)
+    }
+
+    /// Packets lost in a gap too long to accept at once: counted only when the adopted line continues the old
+    /// one, that is when the timestamp gap covers the same packets as the sequence gap.
+    private func missingPackets(beforeLineEndingWith header: RTPPacketHeader) -> Int {
+        guard let nextSequenceNumber, let nextTimestamp else {
+            return 0
+        }
+        let confirming = UInt16(Self.resyncPacketCount - 1)
+        let framesPerPacket = UInt32(packetTime.framesPerPacket)
+        let firstSequenceNumber = header.sequenceNumber &- confirming
+        let firstTimestamp = header.timestamp &- UInt32(confirming) &* framesPerPacket
+        let frameGap = firstTimestamp &- nextTimestamp
+        let packetGap = frameGap / framesPerPacket
+        // The timestamp says how often the 16-bit sequence number wrapped during the outage.
+        guard frameGap <= UInt32.max / 2,
+              frameGap % framesPerPacket == 0,
+              UInt16(truncatingIfNeeded: packetGap) == firstSequenceNumber &- nextSequenceNumber else {
+            return 0
+        }
+        return Int(packetGap)
     }
 }
 
@@ -397,11 +418,14 @@ public struct AES67ST2110L24SDP: Codable, Equatable, Sendable {
             "a=\(direction.sdpAttribute)"
         ]
         if let ptpEvidenceSummary, !ptpEvidenceSummary.isEmpty {
-            lines.append("a=ts-refclk:ptp=IEEE1588-2019 \(ptpEvidenceSummary)")
+            lines.append(Self.ptpClockPrefix + Self.ptpStandard + ptpEvidenceSummary)
             lines.append("a=mediaclk:direct=0")
         }
-        return lines.joined(separator: "\n") + "\n"
+        return lines.joined(separator: "\r\n") + "\r\n"
     }
+
+    private static let ptpClockPrefix = "a=ts-refclk:ptp="
+    private static let ptpStandard = "IEEE1588-2019 "
 
     public static func parse(_ text: String) throws -> AES67ST2110L24SDP {
         let lines = text.split(whereSeparator: \.isNewline).map(String.init)
@@ -429,7 +453,11 @@ public struct AES67ST2110L24SDP: Codable, Equatable, Sendable {
         let address = lines.first(where: { $0.hasPrefix("c=IN IP4 ") })?.replacingOccurrences(of: "c=IN IP4 ", with: "")
             ?? "0.0.0.0"
         let direction = lines.compactMap(MediaStreamDirection.init(sdpAttribute:)).first ?? .bidirectional
-        let ptp = lines.first(where: { $0.hasPrefix("a=ts-refclk:ptp=") })
+        let ptp = lines.first(where: { $0.hasPrefix(ptpClockPrefix) })
+            .map { line in
+                let value = line.dropFirst(ptpClockPrefix.count)
+                return String(value.hasPrefix(ptpStandard) ? value.dropFirst(ptpStandard.count) : value)
+            }
         return AES67ST2110L24SDP(
             address: address,
             port: port,
@@ -447,6 +475,7 @@ public enum AES67ST2110L24SDPError: Error, Equatable, Sendable {
     case unsupportedMedia(String)
     case unsupportedRTPMap
     case unsupportedPacketTime
+    case sessionMismatch(String)
 }
 
 private extension MediaStreamDirection {

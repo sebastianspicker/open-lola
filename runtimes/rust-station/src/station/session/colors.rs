@@ -6,7 +6,8 @@ use crate::shipped_ximea_colors;
 
 /// Caller-supplied gains always apply; the shipped `XimeaColors.ini` gains apply only
 /// to the XIMEA backend, so V4L2 and diagnostic cameras get no colour cast.
-pub(super) fn session_color_settings(
+#[doc(hidden)]
+pub fn session_color_settings(
     options: &SessionOptions,
     load_shipped: impl FnOnce() -> Option<ColorSettings>,
 ) -> Option<ColorSettings> {

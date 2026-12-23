@@ -1,7 +1,11 @@
 use super::asio::require_asio_device_locked;
 use super::callback::*;
+use super::com::StreamThreadCom;
 use super::devices::*;
 use super::ffi::*;
+use super::policy::{
+    capture_backlog_limit, ring_blocks_for_latency, suggested_latency_seconds, CaptureBacklogLimit,
+};
 use super::*;
 use std::time::{Duration, Instant};
 /// `yield_now` attempts before a capture wait starts sleeping between polls.
@@ -14,23 +18,78 @@ const CAPTURE_WAIT_SLEEP: Duration = Duration::from_micros(100);
 pub struct StrictPortAudio {
     stream: PaStreamHandle,
     config: PortAudioConfig,
+    latency: Option<PortAudioLatency>,
+    backlog_limit: CaptureBacklogLimit,
+    /// Declared after the stream, so the stream closes while COM is alive.
+    _com: StreamThreadCom,
+}
+
+/// The latency the driver granted, from `Pa_GetStreamInfo`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PortAudioLatency {
+    pub input_seconds: f64,
+    pub output_seconds: f64,
 }
 
 impl StrictPortAudio {
     pub fn open(config: PortAudioConfig) -> PortAudioResult<Self> {
         config.validate()?;
         let callback = CallbackState::new(&config)?;
+        let com = StreamThreadCom::enter().map_err(|detail| PortAudioError::Native {
+            operation: "CoInitializeEx",
+            detail,
+        })?;
         let _guard = pa_lock();
+        // A connect attempt tries again what failed before.
+        retry_pa_locked();
         ensure_pa_ready_locked().map_err(|detail| PortAudioError::Native {
             operation: "Pa_Initialize",
             detail,
         })?;
-        let stream = with_pa_fns_locked(|fns| open_duplex_stream_locked(fns, &config, callback))
-            .map_err(|detail| PortAudioError::Native {
+        let (stream, latency) = with_pa_fns_locked(|fns| {
+            let stream = open_duplex_stream_locked(fns, &config, callback)?;
+            fns.lifecycle.stream_opened();
+            let latency = stream_latency_locked(fns, stream.stream);
+            Ok::<_, PortAudioError>((stream, latency))
+        })
+        .map_err(|detail| PortAudioError::Native {
             operation: "Pa_OpenStream",
             detail,
         })??;
-        Ok(Self { stream, config })
+        let PortAudioTransferMode::Callback { ring_blocks } = config.transfer_mode;
+        let blocks = |seconds| {
+            ring_blocks_for_latency(
+                seconds,
+                config.frames_per_buffer,
+                config.sample_rate,
+                ring_blocks,
+            )
+        };
+        // The stream is not started yet, so no callback uses the rings.
+        stream
+            .callback
+            .capture
+            .set_capacity_before_use(blocks(latency.map(|latency| latency.input_seconds)));
+        stream
+            .callback
+            .playback
+            .set_capacity_before_use(blocks(latency.map(|latency| latency.output_seconds)));
+        let backlog_limit = capture_backlog_limit(
+            latency.map(|latency| latency.input_seconds),
+            config.frames_per_buffer,
+            config.sample_rate,
+        );
+        Ok(Self {
+            stream,
+            config,
+            latency,
+            backlog_limit,
+            _com: com,
+        })
+    }
+
+    pub fn latency(&self) -> Option<PortAudioLatency> {
+        self.latency
     }
 
     pub fn config(&self) -> &PortAudioConfig {
@@ -117,6 +176,17 @@ impl StrictPortAudio {
         }
     }
 
+    /// Drops capture that waits beyond what the driver delivers at once and
+    /// returns how many blocks that were.
+    pub fn trim_capture_backlog(&self) -> usize {
+        let CaptureBacklogLimit { above, keep } = self.backlog_limit;
+        if self.stream.callback.capture.queued_blocks() > above {
+            self.discard_capture_backlog(keep)
+        } else {
+            0
+        }
+    }
+
     /// Drops the oldest queued capture blocks until at most `keep` remain and
     /// returns how many were dropped.
     pub fn discard_capture_backlog(&self, keep: usize) -> usize {
@@ -178,14 +248,14 @@ pub(super) fn open_duplex_stream_locked(
         device: input_device,
         channel_count: config.input_channels()?,
         sample_format,
-        suggested_latency: 0.01,
+        suggested_latency: suggested_latency_seconds(config.frames_per_buffer, config.sample_rate),
         host_api_specific_stream_info: std::ptr::null_mut(),
     };
     let output = PaStreamParameters {
         device: output_device,
         channel_count: channels,
         sample_format,
-        suggested_latency: 0.01,
+        suggested_latency: input.suggested_latency,
         host_api_specific_stream_info: std::ptr::null_mut(),
     };
     let callback_function = {
@@ -218,5 +288,23 @@ pub(super) fn open_duplex_stream_locked(
         stream,
         started: false,
         callback,
+    })
+}
+
+/// Granted latency of an open stream; `None` when this PortAudio cannot tell.
+fn stream_latency_locked(fns: &PaFns, stream: *mut std::ffi::c_void) -> Option<PortAudioLatency> {
+    let get_stream_info = fns.get_stream_info?;
+    // SAFETY: `stream` is the handle Pa_OpenStream just returned, not yet
+    // closed, and `pa_lock` is held.
+    let info = unsafe { get_stream_info(stream) };
+    if info.is_null() {
+        return None;
+    }
+    // SAFETY: a non-null result points to the stream's own `PaStreamInfo`,
+    // valid until the stream closes; its values are copied out here.
+    let info = unsafe { &*info };
+    Some(PortAudioLatency {
+        input_seconds: info.input_latency,
+        output_seconds: info.output_latency,
     })
 }

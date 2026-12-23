@@ -91,7 +91,8 @@ extension AppShellStoredDefaults {
             "remoteControlPort": Recovery.reset(\.remoteControlPort),
             "audioPort": Recovery.reset(\.audioPort),
             "videoPort": Recovery.reset(\.videoPort),
-            "metricsPort": Recovery.reset(\.metricsPort)
+            "metricsPort": Recovery.reset(\.metricsPort),
+            "rxBufferProfile": { fields, _ in fields.rxBufferProfile = fields.avProfile.defaultRXBufferProfile }
         ]
     }
 
@@ -109,7 +110,6 @@ extension AppShellStoredDefaults {
             "videoHeight": Recovery.reset(\.videoHeight),
             "videoFrameRate": Recovery.reset(\.videoFrameRate),
             "videoBitsPerPixel": Recovery.reset(\.videoBitsPerPixel),
-            "compression": Recovery.reset(\.compression),
             "bayer": Recovery.reset(\.bayer),
             "audioDeviceMode": Recovery.reset(\.audioDeviceMode),
             "payloadMode": Recovery.reset(\.payloadMode),

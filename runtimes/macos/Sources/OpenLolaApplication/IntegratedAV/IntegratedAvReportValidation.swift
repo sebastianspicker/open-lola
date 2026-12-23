@@ -101,22 +101,24 @@ extension IntegratedAvReport {
                 )
             ],
             positiveInts: audioPositiveIntFields(),
-            nonNegativeDoubles: audioNonNegativeDoubleFields()
+            nonNegativeDoubles: integratedMeasuredFields(audioNonNegativeDoubleFields())
         )
         if let packetAge = audio.packetAge {
             try requireIntegratedPacketAge(packetAge, "audio.packetAge")
         }
         try validateIntegratedFieldSet(nonNegativeInts: integratedMeasuredFields(audioNonNegativeIntFields()))
 
-        guard audio.baselineCallbackP99Microseconds <= audio.baselineCallbackMaxMicroseconds else {
+        if let p99 = audio.baselineCallbackP99Microseconds,
+           let max = audio.baselineCallbackMaxMicroseconds, p99 > max {
             throw IntegratedAvValidationError.unorderedAudioCallbackMetrics("audio.baseline")
         }
-        guard audio.integratedCallbackP99Microseconds <= audio.integratedCallbackMaxMicroseconds else {
+        if let p99 = audio.integratedCallbackP99Microseconds,
+           let max = audio.integratedCallbackMaxMicroseconds, p99 > max {
             throw IntegratedAvValidationError.unorderedAudioCallbackMetrics("audio.integrated")
         }
     }
 
-    private func audioNonNegativeDoubleFields() -> [IntegratedValidationField<Double>] {
+    private func audioNonNegativeDoubleFields() -> [IntegratedValidationField<Double?>] {
         [
             IntegratedValidationField(
                 name: "audio.baselineCallbackP99Microseconds",
@@ -172,8 +174,12 @@ extension IntegratedAvReport {
         if let deviceUniqueId = video.source.deviceUniqueId {
             try requireIntegratedNonEmpty(deviceUniqueId, "video.source.deviceUniqueId")
         }
-        try requireIntegratedPacketAge(video.captureFrameAge, "video.captureFrameAge")
-        try requireIntegratedPacketAge(video.transportFrameAge, "video.transportFrameAge")
+        if let captureFrameAge = video.captureFrameAge {
+            try requireIntegratedPacketAge(captureFrameAge, "video.captureFrameAge")
+        }
+        if let transportFrameAge = video.transportFrameAge {
+            try requireIntegratedPacketAge(transportFrameAge, "video.transportFrameAge")
+        }
         try validateIntegratedFieldSet(nonNegativeInts: videoReceiverNonNegativeIntFields())
         try validateVideoFrameTiming()
         try validateVideoRenderSync()
@@ -217,11 +223,11 @@ extension IntegratedAvReport {
             "video.frameTiming.lastFrameMonotonicNanoseconds"
         )
         try requireIntegratedNonNegative(
-            video.frameTiming.nonMonotonicTimestampCount,
+            video.frameTiming.nonMonotonicTimestampCount ?? 0,
             "video.frameTiming.nonMonotonicTimestampCount"
         )
         try requireIntegratedNonNegative(
-            video.frameTiming.duplicateFrameIdentityCount,
+            video.frameTiming.duplicateFrameIdentityCount ?? 0,
             "video.frameTiming.duplicateFrameIdentityCount"
         )
         guard video.frameTiming.firstFrameId <= video.frameTiming.lastFrameId else {
@@ -244,9 +250,14 @@ extension IntegratedAvReport {
             video.renderSync.staleFrameLimitMicroseconds,
             "video.renderSync.staleFrameLimitMicroseconds"
         )
-        try requireIntegratedPacketAge(video.renderSync.renderedFrameAge, "video.renderSync.renderedFrameAge")
+        if let renderedFrameAge = video.renderSync.renderedFrameAge {
+            try requireIntegratedPacketAge(renderedFrameAge, "video.renderSync.renderedFrameAge")
+        }
         try requireIntegratedNonNegative(video.renderSync.staleFramesDropped, "video.renderSync.staleFramesDropped")
-        try requireIntegratedNonNegative(video.renderSync.staleFramesRendered, "video.renderSync.staleFramesRendered")
+        try requireIntegratedNonNegative(
+            video.renderSync.staleFramesRendered ?? 0,
+            "video.renderSync.staleFramesRendered"
+        )
         try requireIntegratedNonNegative(video.renderSync.audioHoldEvents, "video.renderSync.audioHoldEvents")
     }
 

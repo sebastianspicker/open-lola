@@ -150,11 +150,8 @@ public enum IntegratedAvRunner {
                 capturedAt: capturedAt,
                 runMode: videoTransportReport == nil ? .synthetic : .measured,
                 durationSeconds: Double(configuration.durationSeconds),
-                runWindow: IntegratedAvRunWindowEvidence(
-                    startedAt: capturedAt,
-                    endedAt: capturedAt,
-                    audioVideoOverlapSeconds: Double(configuration.durationSeconds)
-                ),
+                // The command runs no media, so there is no run window and nothing sampled it.
+                usesModelledConstants: false,
                 proof: makeIntegratedProofEvidence(
                     configuration: configuration,
                     videoTransportReport: videoTransportReport
@@ -176,7 +173,7 @@ public enum IntegratedHeadlessAvSyntheticSmoke {
                 capturedAt: "2026-05-02T00:00:00Z",
                 runMode: .synthetic,
                 durationSeconds: 60,
-                runWindow: nil,
+                usesModelledConstants: true,
                 proof: makeSyntheticIntegratedProofEvidence(),
                 baselineReportId: "m05-route-baseline-required",
                 videoTransportReport: nil

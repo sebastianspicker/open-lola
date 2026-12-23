@@ -124,9 +124,10 @@ public struct HardwareValidationRunConfiguration: Codable, Equatable, Sendable {
 
     public struct FieldRun: Codable, Equatable, Sendable {
         public var reportID: String
-        public var durationSeconds: Double
+        /// Accepted and not used: the duration is that of the field-run report.
+        public var durationSeconds: Double?
 
-        public init(reportID: String, durationSeconds: Double) {
+        public init(reportID: String, durationSeconds: Double? = nil) {
             self.reportID = reportID
             self.durationSeconds = durationSeconds
         }
@@ -151,8 +152,14 @@ public struct HardwareValidationRunConfiguration: Codable, Equatable, Sendable {
     public let lightingGatePath: String
     public let integratedProfilePath: String
     public let fieldRunReportId: String
-    public let durationSeconds: Double
+    public let durationSeconds: Double?
     public let outputPath: String
+
+    /// `--field-run-report` names a report file when it contains "/" or ends in ".json"; anything else is a plain ID.
+    public var fieldRunReportPath: String? {
+        let value = fieldRunReportId
+        return value.contains("/") || value.lowercased().hasSuffix(".json") ? value : nil
+    }
 
     public init(_ input: Input) {
         self.referenceRigPath = input.artifactPaths.referenceRig
@@ -207,7 +214,8 @@ public struct HardwareValidationRunConfiguration: Codable, Equatable, Sendable {
         )
         let fieldRun = FieldRun(
             reportID: try requiredHardwareValidationRunString("--field-run-report", values),
-            durationSeconds: try requiredHardwareValidationRunPositiveDouble("--duration-seconds", values)
+            durationSeconds: values["--duration-seconds"] == nil
+                ? nil : try requiredHardwareValidationRunPositiveDouble("--duration-seconds", values)
         )
         return HardwareValidationRunConfiguration(
             .init(
@@ -237,6 +245,8 @@ public struct HardwareValidationRunInputs: Sendable {
     public var atemControl: AtemReadOnlyControlReport
     public var lightingGate: LightingFixtureGateReport
     public var integratedProfile: IntegratedProfileReport
+    /// The validated report of the field run; `nil` when it was given as a plain ID.
+    public var fieldRunReport: E2EBenchmarkReport?
 
     public init(
         referenceRig: ReferenceRigReport,
@@ -244,7 +254,8 @@ public struct HardwareValidationRunInputs: Sendable {
         videoCapture: VideoCaptureReport,
         atemControl: AtemReadOnlyControlReport,
         lightingGate: LightingFixtureGateReport,
-        integratedProfile: IntegratedProfileReport
+        integratedProfile: IntegratedProfileReport,
+        fieldRunReport: E2EBenchmarkReport? = nil
     ) {
         self.referenceRig = referenceRig
         self.rmeFastestAudio = rmeFastestAudio
@@ -252,6 +263,7 @@ public struct HardwareValidationRunInputs: Sendable {
         self.atemControl = atemControl
         self.lightingGate = lightingGate
         self.integratedProfile = integratedProfile
+        self.fieldRunReport = fieldRunReport
     }
 }
 
@@ -271,17 +283,16 @@ public enum HardwareValidationRunner {
             atemControl: inputs.atemControl,
             lightingGate: inputs.lightingGate,
             integratedProfile: inputs.integratedProfile,
-            fieldRun: configuration.fieldRunReportId,
-            durationSeconds: configuration.durationSeconds
+            fieldRun: HardwareValidationFieldRun(configuration: configuration, report: inputs.fieldRunReport)
         )
         let evidence = evidenceRows(evidenceContext)
         let inputArtifactNames = hardwareValidationInputArtifactNames(configuration)
-        return hardwareValidationReport(
+        return downgradedUnlessPassValidates(hardwareValidationReport(
             configuration: configuration,
             inputs: inputs,
             evidence: evidence,
             routes: routes,
             inputArtifactNames: inputArtifactNames
-        )
+        ))
     }
 }

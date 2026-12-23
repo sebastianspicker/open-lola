@@ -44,7 +44,7 @@ public enum PerformanceAuditSyntheticSmoke {
             outcome: PerformanceAuditReport.Outcome(
                 verdict: .partial,
                 notes: "Source-validation smoke only; physical Apple Silicon, RME, route, " +
-                    "Metal, and VideoToolbox measurements remain open."
+                    "Metal, and VideoToolbox measurements remain open. Callback allocations were not measured."
             )
         )
     }
@@ -118,7 +118,14 @@ private func syntheticMemoryBandwidth(
 ) -> Double {
     let transmitBytes = transmit.measurements.map(\.payloadByteCount).reduce(0, +)
     let receiveBytes = receive.measurements.map(\.outputPayloadByteCount).reduce(0, +)
-    return Double(transmitBytes + receiveBytes) / (1024 * 1024)
+    // Each transmit measurement models one packet period of audio.
+    let modelledSeconds = transmit.measurements
+        .map { Double($0.framesPerPacket) / Double($0.sampleRateHertz) }
+        .reduce(0, +)
+    guard modelledSeconds > 0 else {
+        return 0
+    }
+    return Double(transmitBytes + receiveBytes) / (1024 * 1024) / modelledSeconds
 }
 
 private func syntheticHotPaths() -> [PerformanceHotPathAudit] {

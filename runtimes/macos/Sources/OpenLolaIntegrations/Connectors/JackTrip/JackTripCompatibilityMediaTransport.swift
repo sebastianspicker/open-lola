@@ -4,6 +4,7 @@ import OpenLolaEvidenceModels
 import OpenLolaTransport
 import OpenLolaMediaPlatform
 // Defines shared JackTrip compatibility media transport contracts and requests.
+import Dispatch
 import Foundation
 
 /// Defines the validated fields for JackTrip compatibility receive result.
@@ -13,6 +14,9 @@ public struct JackTripCompatibilityReceiveResult: Codable, Equatable, Sendable {
     public var receivedDatagramCount: Int
     /// Datagrams that did not decode as JackTrip audio (wrong header mode, junk traffic); nil in older JSON.
     public var rejectedDatagramCount: Int?
+    /// Why datagrams were rejected, and how many of those came from another sender.
+    var refusals: ExternalConnectorRefusals?
+    var senderTakeoverCount: Int?
 
     public init(
         datagrams: [JackTripCompatibilityDatagram],
@@ -25,6 +29,24 @@ public struct JackTripCompatibilityReceiveResult: Codable, Equatable, Sendable {
         self.receivedDatagramCount = receivedDatagramCount ?? datagrams.count
         self.rejectedDatagramCount = rejectedDatagramCount
     }
+
+    init(
+        datagrams: [JackTripCompatibilityDatagram],
+        stopControlDatagramCount: Int,
+        receivedDatagramCount: Int,
+        rejectedDatagramCount: Int,
+        refusals: ExternalConnectorRefusals,
+        senderTakeoverCount: Int
+    ) {
+        self.init(
+            datagrams: datagrams,
+            stopControlDatagramCount: stopControlDatagramCount,
+            receivedDatagramCount: receivedDatagramCount,
+            rejectedDatagramCount: rejectedDatagramCount
+        )
+        self.refusals = refusals
+        self.senderTakeoverCount = senderTakeoverCount
+    }
 }
 
 struct JackTripRunMediaResult: Sendable {
@@ -35,7 +57,9 @@ struct JackTripRunMediaResult: Sendable {
     var stopControlDatagramCount: Int
     var rejectedDatagramCount = 0
     var expectedReceiveCount: Int
-    var sink: ExternalConnectorMediaSinkReport?
+    var sink: JackTripReceiveSinkSummary
+    var refusals: ExternalConnectorRefusals?
+    var senderTakeoverCount: Int?
 }
 
 /// Requires conformers to transmit, transmitGenerated, receive operations for JackTrip compatibility media transmitting.
@@ -97,6 +121,10 @@ public struct JackTripMediaReceiveRequest: Sendable {
     public var runUntilDeadline: Bool
     public var exchangeDeadlineNanoseconds: UInt64?
     var audioSink: JackTripReceiveAudioSink?
+    /// Ends the receive loop early; the loop cancels it itself on the peer's stop packet.
+    var cancellation: LoLaSessionCancellation?
+    /// Measures how long the sender of the session has been silent.
+    var nowNanoseconds: @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
 
     public init(
         expectedDatagrams: Int,

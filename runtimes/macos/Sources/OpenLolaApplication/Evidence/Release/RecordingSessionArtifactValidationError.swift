@@ -33,6 +33,8 @@ public enum RecordingSessionArtifactValidationError: Error, Equatable, Sendable,
     case passWithHiddenPlayoutGrowth
     case passWithoutConfigurationMetadata
     case passWithoutVerdictMetadata
+    case passWithoutRecordedMedia
+    case passWithoutMeasuredRecordingImpact(String)
     case recordedMediaWithoutOptIn(RecordingArtifactKind)
     case mediaOptInWithoutRecordedOrUnavailable(RecordingArtifactKind)
     case unavailableMediaWithoutBlocker(RecordingArtifactKind)

@@ -10,6 +10,9 @@ struct DirectPeerSessionAVRuntimeResult {
     var metrics: DirectPeerSessionAVRuntimeMetrics
     var videoFormat: DirectPeerSessionVideoFormatReport?
     var receiveProof: DirectPeerSessionVideoReceiveProofArtifact?
+    var peerSilenceNote: String?
+    /// Set when a lost or changed audio device ended the run early.
+    var deviceFault: DirectPeerAudioDeviceFault?
 }
 
 func directPeerUsefulMediaProof(

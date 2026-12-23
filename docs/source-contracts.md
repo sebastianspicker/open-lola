@@ -26,9 +26,10 @@ stay compatible while internal modules and file layout change.
 - `inputDeviceUID` and `outputDeviceUID` are the device fields. The single
   `audioDeviceUID` accessor remains only to decode or adapt existing callers;
   new encodings use the split fields.
-- `direct-p2p-two-peer-report` and its validator are the current report name.
-  Prototype-named reports are still decoded where current fixtures and external
-  callers need them, but new commands and docs use the current name.
+- `direct-p2p-two-peer-report` and its validator are the current command names.
+  The prototype-named commands and reports are still accepted, and the
+  supervisor's report file `m06-direct-p2p-two-peer-prototype.json` and its
+  report id `m06-direct-p2p-two-peer-prototype` keep "prototype".
 
 ## Not stable
 

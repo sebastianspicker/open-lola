@@ -37,7 +37,7 @@ public struct AudioLoopbackRunConfiguration: Codable, Equatable, Sendable {
             sampleRateHertz: Int,
             framesPerBuffer: Int,
             channelCount: Int = 2,
-            sampleFormat: UdpPcmSampleFormat = .int16LittleEndian,
+            sampleFormat: UdpPcmSampleFormat = .float32LittleEndian,
             inputChannelMap: [Int]? = nil,
             outputChannelMap: [Int]? = nil
         ) {
@@ -146,6 +146,75 @@ public struct AudioLoopbackRunConfiguration: Codable, Equatable, Sendable {
         self.warningAcknowledged = latency.warningAcknowledged
         self.durationSeconds = run.durationSeconds
         self.outputPath = run.outputPath
+    }
+
+    /// Options that are accepted and recorded in the report but change nothing in a loopback run.
+    public static func optionsWithoutEffect(in arguments: [String]) -> [String] {
+        ["--preallocated-blocks", "--mtu", "--max-fragments", "--metadata-revision"].filter(arguments.contains)
+    }
+
+    /// Profile warnings, and what the selected device does not meet. They are printed and refuse no run.
+    public func latencyProfileNotices(device: CoreAudioDeviceInventory?) -> [String] {
+        let prefix = "latency-profile warning:"
+        var notices = LatencyProfilePolicy.policy(for: latencyProfile).warning.map {
+            ["\(prefix) \(latencyProfileWarningText($0))"]
+        } ?? []
+        do {
+            _ = try LatencyProfileSelection.validate(request: latencyProfileRequest, device: device, route: nil)
+        } catch let error as LatencyProfileValidationError {
+            notices.append("\(prefix) \(latencyProfileFinding(error, deviceName: device?.name ?? "the device"))")
+        } catch {
+            notices.append("\(prefix) \(error)")
+        }
+        return notices
+    }
+
+    private func latencyProfileWarningText(_ warning: LatencyProfileWarning) -> String {
+        switch warning {
+        case .ultraLowLatencyRequiresPhysicalRmeDirectRoute:
+            "--frames \(framesPerBuffer) needs an RME interface and a direct route"
+        case .extremeLowLatencyDropoutRisk:
+            "--frames \(framesPerBuffer) risks dropouts"
+        default:
+            warning.rawValue
+        }
+    }
+
+    private var latencyProfileRequest: LatencyProfileSelectionRequest {
+        LatencyProfileSelectionRequest(
+            profile: latencyProfile,
+            sampleRateHertz: sampleRateHertz,
+            framesPerBuffer: framesPerBuffer,
+            channelCount: channelCount,
+            sampleFormat: sampleFormat,
+            rxBufferProfile: rxBufferProfile,
+            optIns: LatencyProfileSelectionRequest.OptIns(
+                explicitProfile: true,
+                experimentalMode: experimentalEightFrameOptIn,
+                warningAcknowledged: warningAcknowledged
+            )
+        )
+    }
+
+    private func latencyProfileFinding(_ error: LatencyProfileValidationError, deviceName: String) -> String {
+        switch error {
+        case .unsupportedSampleRate:
+            "\(deviceName) does not report \(sampleRateHertz) Hz"
+        case .unsupportedHardwareFrameSize:
+            "\(deviceName) does not report a buffer of \(framesPerBuffer) frames"
+        case .rmeDirectHardwareRequired:
+            "--frames \(framesPerBuffer) is meant for an RME MADI device, and \(deviceName) is not one"
+        default:
+            "\(error)"
+        }
+    }
+
+    func requireUniqueChannelMaps() throws {
+        for (channelMap, argument) in [(inputChannelMap, "--input-channels"), (outputChannelMap, "--output-channels")] {
+            try requireUniqueAudioLoopbackChannels(
+                channelMap, argument: argument, value: channelMap.map(String.init).joined(separator: ",")
+            )
+        }
     }
 
     public static func parse(_ arguments: [String]) throws -> AudioLoopbackRunConfiguration {

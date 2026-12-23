@@ -100,6 +100,9 @@ struct AppConsoleStatusSnapshot {
             guard validationExitCode == 0 else {
                 return AppDesignSystem.stateError
             }
+            if executionController.lastValidationResult == .partial {
+                return .secondary
+            }
             return executionController.hasValidatedRuntimeEvidence
                 ? AppDesignSystem.stateLive
                 : AppDesignSystem.stateWarning
@@ -146,7 +149,6 @@ enum AppCopyVocabulary {
     static let measuredReportValidated = "Measured report · Validated"
     static let measuredReportIncomplete = "Measured report · Incomplete"
     static let notMeasured = "Not measured"
-    static let packetEvidence = "Packet evidence"
     static let remotePlanUnavailable = "Remote plan unavailable"
     static let remotePlanOnly = "Remote plan only"
     static let remotePlanOnlyNoReceivedMedia = "Remote plan only; no received-media proof"

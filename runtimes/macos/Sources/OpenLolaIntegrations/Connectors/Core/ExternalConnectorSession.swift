@@ -29,8 +29,6 @@ public enum ExternalConnectorSessionError: Error, Equatable, Sendable {
     case emptyList(String)
     case missingSourceReference(ExternalConnectorKind)
     case connectorDoesNotSupportMediaMode(ExternalConnectorKind, ExternalConnectorMediaMode)
-    case connectorDoesNotSupportRawLink(ExternalConnectorKind)
-    case rawLinkRequiresLoLaConnector
     case lolaRequiresPeerForTx
     case connectorRequiresPeerForTx(ExternalConnectorKind)
     case connectorRequiresPeerForRx(ExternalConnectorKind)
@@ -48,6 +46,8 @@ public enum ExternalConnectorSessionError: Error, Equatable, Sendable {
     case receiveTimedOut
     case malformedLoLaControlMessage(String)
     case peerRejected(reason: String)
+    /// An NMP run that was not started because its preflight failed; the text names the failed probes.
+    case preflightFailed(String)
     case unsupportedRuntimeMode(String)
     case placeholderValue(String), inconsistentShellCommand(String)
 }
@@ -66,6 +66,7 @@ public struct ExternalConnectorSessionConfigInput: Equatable, Sendable {
     public var controlTransport: ExternalConnectorControlTransport?
     public var lolaControlSide: LoLaControlSide?
     public var durationSeconds: Int = 1
+    public var handshakeTimeoutSeconds: Int?
     public var controlPort: UInt16?
     public var audioPort: UInt16?
     public var peerAudioPort: UInt16?
@@ -85,9 +86,6 @@ public struct ExternalConnectorSessionConfigInput: Equatable, Sendable {
     public var videoCapture: String?
     public var videoDisplay: String?
     public var sessionID: String = "1"
-    public var rawLinkInterface: String?
-    public var sourceMAC: LoLaEthernetAddress?
-    public var destinationMAC: LoLaEthernetAddress?
     public var mediaPacketCount: Int = 1
     /// Opt-in live runtime mode that uses `durationSeconds` as the media-loop deadline.
     public var durationBoundedRuntime: Bool?
@@ -133,6 +131,8 @@ public struct ExternalConnectorSessionConfiguration: Codable, Equatable, Sendabl
     /// Explicit LoLa control side; nil keeps the role default (see `effectiveLoLaControlSide`).
     public var lolaControlSide: LoLaControlSide?
     public var durationSeconds: Int
+    /// Explicit LoLa handshake limit; nil keeps the default of the control side.
+    public var handshakeTimeoutSeconds: Int?
     public var controlPort: UInt16
     public var audioPort: UInt16
     public var peerAudioPort: UInt16?
@@ -152,9 +152,6 @@ public struct ExternalConnectorSessionConfiguration: Codable, Equatable, Sendabl
     public var videoCapture: String?
     public var videoDisplay: String?
     public var sessionID: String
-    public var rawLinkInterface: String?
-    public var sourceMAC: LoLaEthernetAddress?
-    public var destinationMAC: LoLaEthernetAddress?
     public var mediaPacketCount: Int
     /// Optional preserves decoding of persisted session JSON written before duration-bounded runtime existed.
     public var durationBoundedRuntime: Bool?
@@ -183,6 +180,7 @@ public struct ExternalConnectorSessionConfiguration: Codable, Equatable, Sendabl
     self.controlTransport = input.controlTransport ?? defaultControlTransport(for: input.connector)
     self.lolaControlSide = input.lolaControlSide
     self.durationSeconds = input.durationSeconds
+    self.handshakeTimeoutSeconds = input.handshakeTimeoutSeconds
     self.controlPort = input.controlPort ?? defaultControlPort(for: input.connector)
     self.audioPort = input.audioPort ?? defaultAudioPort(for: input.connector)
     self.peerAudioPort = input.peerAudioPort
@@ -202,9 +200,6 @@ public struct ExternalConnectorSessionConfiguration: Codable, Equatable, Sendabl
     self.videoCapture = input.videoCapture
     self.videoDisplay = input.videoDisplay
     self.sessionID = input.sessionID
-    self.rawLinkInterface = input.rawLinkInterface
-    self.sourceMAC = input.sourceMAC
-    self.destinationMAC = input.destinationMAC
     self.mediaPacketCount = input.mediaPacketCount
     self.durationBoundedRuntime = input.durationBoundedRuntime
     self.fullDuplex = input.fullDuplex
@@ -233,6 +228,16 @@ public extension ExternalConnectorSessionConfiguration {
     /// The LoLa control side this session uses: the explicit choice, else the role default.
     var effectiveLoLaControlSide: LoLaControlSide {
         lolaControlSide ?? .defaultSide(for: role)
+    }
+
+    /// How long the LoLa initiator waits for its peer.
+    var loLaInitiatorHandshakeSeconds: Int {
+        handshakeTimeoutSeconds ?? 30
+    }
+
+    /// How long the LoLa responder waits for its peer: the session duration unless a limit is given.
+    var loLaResponderHandshakeSeconds: Int {
+        handshakeTimeoutSeconds ?? max(1, durationSeconds)
     }
 }
 
@@ -293,7 +298,6 @@ public struct ExternalConnectorLaunchPlan: Codable, Equatable, Sendable {
         configuration: ExternalConnectorSessionConfiguration
     ) throws -> ExternalConnectorLaunchPlan {
         try validateExternalConnectorRuntimeInputs(configuration)
-        try validateRawLinkSupport(configuration)
         switch configuration.connector {
         case .lola:
             return try buildLoLaPlan(configuration)
@@ -302,15 +306,6 @@ public struct ExternalConnectorLaunchPlan: Codable, Equatable, Sendable {
         case .jackTrip:
             return try buildJackTripPlan(configuration)
         }
-    }
-
-    private static func validateRawLinkSupport(_ configuration: ExternalConnectorSessionConfiguration) throws {
-        guard configuration.connector != .lola, configuration.rawLinkInterface != nil
-                || configuration.sourceMAC != nil
-                || configuration.destinationMAC != nil else {
-            return
-        }
-        throw ExternalConnectorSessionError.connectorDoesNotSupportRawLink(configuration.connector)
     }
 }
 
@@ -351,6 +346,8 @@ public struct ExternalConnectorProcessResult: Codable, Equatable, Sendable {
   public var waitStatusKnown: Bool?
   public var cleanupStatus: String?
   public var error: String?
+  /// The signal that ended the child; nil for one that exited by itself and in older reports.
+  public var terminationSignal: Int32?
 }
 
 /// Defines the validated fields for LoLa control exchange.
@@ -363,6 +360,8 @@ public struct LoLaControlExchange: Codable, Equatable, Sendable {
     public var parsedMessageName: String?
     public var fields: [String: String]
     public var bytesTransferred: Int
+    /// Handshake datagrams from hosts other than the peer, dropped unread; absent when there were none.
+    public var foreignDatagramCount: Int?
 
     public init(
         sentMessage: String? = nil,
@@ -393,6 +392,7 @@ public struct LoLaControlExchange: Codable, Equatable, Sendable {
         case parsedMessageName
         case fields
         case bytesTransferred
+        case foreignDatagramCount
     }
 
     public init(from decoder: Decoder) throws {
@@ -408,5 +408,6 @@ public struct LoLaControlExchange: Codable, Equatable, Sendable {
         parsedMessageName = try container.decodeIfPresent(String.self, forKey: .parsedMessageName)
         fields = try container.decodeIfPresent([String: String].self, forKey: .fields) ?? [:]
         bytesTransferred = try container.decode(Int.self, forKey: .bytesTransferred)
+        foreignDatagramCount = try container.decodeIfPresent(Int.self, forKey: .foreignDatagramCount)
     }
 }

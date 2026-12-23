@@ -20,6 +20,9 @@ extension VideoTransportReport {
         try validatePassAudioImpact()
         try validatePassAudioPriorityProtection()
         try validatePassAVSync()
+        guard frameAge != nil else {
+            throw VideoTransportValidationError.passWithoutMeasuredFrameAge
+        }
     }
 
     func validatePassTransportAndDegradation() throws {
@@ -93,6 +96,15 @@ extension VideoTransportReport {
     func validatePassReassembly() throws {
         guard let reassembly else {
             throw VideoTransportValidationError.passWithoutReassemblyMetrics
+        }
+        if receiver.receivedFrames != transmitted.framesSent {
+            throw VideoTransportValidationError.packetAccountingMismatch(
+                expectedReceived: transmitted.framesSent,
+                actualReceived: receiver.receivedFrames
+            )
+        }
+        if let rejected = receiver.rejectedDatagrams, rejected > 0 {
+            throw VideoTransportValidationError.passWithRejectedDatagrams(rejected)
         }
         if reassembly.framesReassembled != receiver.receivedFrames {
             throw VideoTransportValidationError.passWithReassembledFrameMismatch(

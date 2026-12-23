@@ -54,8 +54,9 @@ public enum AtemReadOnlyControlProbe {
                 errorMessage: observation.errorMessage
             ),
             verdict: .partial,
-            notes: "Read-only ATEM reachability probe; .connected means TCP handshake completed, "
-                + "not ATEM protocol verified. No switching commands are implemented or armed, "
+            notes: "TCP connect only: connected, refused (host reachable, TCP port closed) or no answer. It says "
+                + "nothing about the switcher, because ATEM control runs over UDP and this probe does not speak it. "
+                + "No switching commands are implemented or armed, "
                 + "and model/firmware require a real read-only ATEM adapter or captured hardware evidence."
         )
     }
@@ -137,6 +138,9 @@ public enum AtemReadOnlyControlProbe {
             )
         }
 
+        guard errno == EINPROGRESS else {
+            return failedAtemConnectionObservation(code: errno, start: start)
+        }
         return pendingAtemConnectionObservation(
             socketDescriptor: socketDescriptor,
             timeoutMilliseconds: timeoutMilliseconds,
@@ -149,14 +153,6 @@ public enum AtemReadOnlyControlProbe {
         timeoutMilliseconds: Int,
         start: Date
     ) -> AtemReadOnlyNetworkObservation {
-        guard errno == EINPROGRESS else {
-            return AtemReadOnlyNetworkObservation(
-                health: .unavailable,
-                durationMilliseconds: elapsedMilliseconds(since: start),
-                errorMessage: "connect failed: \(errno)"
-            )
-        }
-
         guard var writeSet = atemWritableSocketSet(for: socketDescriptor) else {
             return AtemReadOnlyNetworkObservation(
                 health: .error,
@@ -171,7 +167,7 @@ public enum AtemReadOnlyControlProbe {
             return AtemReadOnlyNetworkObservation(
                 health: .timeout,
                 durationMilliseconds: elapsedMilliseconds(since: start),
-                errorMessage: "connect timed out"
+                errorMessage: "no answer from the TCP port within \(timeoutMilliseconds) ms"
             )
         }
         guard ready > 0 else {
@@ -206,17 +202,37 @@ public enum AtemReadOnlyControlProbe {
             )
         }
         guard socketError == 0 else {
-            return AtemReadOnlyNetworkObservation(
-                health: .unavailable,
-                durationMilliseconds: elapsedMilliseconds(since: start),
-                errorMessage: "connect failed: \(socketError)"
-            )
+            return failedAtemConnectionObservation(code: socketError, start: start)
         }
 
         return AtemReadOnlyNetworkObservation(
             health: .connected,
             durationMilliseconds: elapsedMilliseconds(since: start),
             errorMessage: nil
+        )
+    }
+
+    private static func failedAtemConnectionObservation(
+        code: Int32,
+        start: Date
+    ) -> AtemReadOnlyNetworkObservation {
+        let health: AtemReadOnlyHealth
+        let message: String
+        switch code {
+        case ECONNREFUSED:
+            health = .refused
+            message = "connection refused: the host answered, the TCP port is closed"
+        case ETIMEDOUT:
+            health = .timeout
+            message = "no answer from the TCP port"
+        default:
+            health = .unavailable
+            message = "connect failed: \(String(cString: strerror(code))) (\(code))"
+        }
+        return AtemReadOnlyNetworkObservation(
+            health: health,
+            durationMilliseconds: elapsedMilliseconds(since: start),
+            errorMessage: message
         )
     }
 

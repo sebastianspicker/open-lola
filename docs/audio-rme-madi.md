@@ -20,12 +20,27 @@ design notes.
 The media platform reads device identity, stream and channel counts, nominal
 sample rates, buffer-frame ranges, latency, safety offsets, and clock domain.
 Realtime and loopback code gives each callback its own storage and uses
-preallocated handoff buffers. Reports keep requested settings, accepted device
+preallocated buffers. Reports keep requested settings, accepted device
 settings, callback observations, route metadata, and missing evidence apart.
 
 Select devices by their stable Core Audio UID, not their display name. Input and
 output are separate choices. A same-device or built-in loopback is a diagnostic
 only; never report it as a network or RME/MADI result.
+
+`audio-loopback-run` copies the input channels of `--input-channels` to the
+output channels of `--output-channels`; other outputs are silent. It needs a
+float32 device (the default `--sample-format`), refuses a buffer size the device
+does not keep, records the device's mode in `deviceMode`, and restores the old
+rate and buffer size. Underruns count callbacks that could not copy, overruns and
+missed deadlines count gaps between callbacks.
+For 16 and 8 frames it prints the latency-profile warning, and it names a rate,
+buffer size or device the profile is not met with. These lines refuse no run.
+
+`madi-full-duplex-run` hosts may start in either order: each waits
+`--peer-timeout` seconds (1 to 600, default 30) for the other. The second host
+needs mirrored stream ids (`--local-stream-id 2 --remote-stream-id 1`), otherwise
+each side drops the other's audio. The wait tells the peer apart by its UDP port,
+so `--remote-port` must be the port the peer sends from.
 
 ## Runtime rules
 

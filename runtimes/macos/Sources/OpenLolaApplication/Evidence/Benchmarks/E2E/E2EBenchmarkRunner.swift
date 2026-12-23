@@ -67,6 +67,9 @@ public enum E2EBenchmarkRunConfigurationError: Error, Equatable, Sendable {
     case duplicateArgument(String)
     case invalidNumber(argument: String, value: String)
     case nonPositiveArgument(String)
+    /// `--duration-seconds` claims more time than the shortest input report covers.
+    case durationExceedsInputReports(requestedSeconds: Double, shortestInputSeconds: Double, inputReportId: String)
+    case latencyReportWithoutAudioMode(reportId: String)
 }
 
 /// Runs the end-to-end benchmark evaluation from supplied artifacts while retaining their measurement provenance in the resulting report.
@@ -79,6 +82,21 @@ public enum E2EBenchmarkRunner {
         performanceAudit: PerformanceAuditReport,
         sessions: E2EBenchmarkSessionInputs = E2EBenchmarkSessionInputs()
     ) throws -> E2EBenchmarkReport {
+        guard let audioMode = audioBenchmark.mediaMode.audio else {
+            throw E2EBenchmarkRunConfigurationError.latencyReportWithoutAudioMode(reportId: audioBenchmark.id)
+        }
+        let duration = shortestInputDuration(
+            integratedAv: integratedAv,
+            videoTransport: videoTransport,
+            sessions: sessions
+        )
+        guard configuration.durationSeconds <= duration.seconds else {
+            throw E2EBenchmarkRunConfigurationError.durationExceedsInputReports(
+                requestedSeconds: configuration.durationSeconds,
+                shortestInputSeconds: duration.seconds,
+                inputReportId: duration.reportId
+            )
+        }
         let physical = physicalInputs(
             audioBenchmark: audioBenchmark,
             integratedAv: integratedAv,
@@ -87,7 +105,7 @@ public enum E2EBenchmarkRunner {
         )
         let verdict = e2eVerdict(
             physicalInputs: physical,
-            durationSeconds: configuration.durationSeconds,
+            durationSeconds: duration.seconds,
             componentVerdicts: componentVerdicts(
                 audioBenchmark,
                 integratedAv,
@@ -99,7 +117,7 @@ public enum E2EBenchmarkRunner {
             id: "m13-e2e-integrated-benchmark-run",
             title: "M13 E2E integrated benchmark aggregate run",
             capturedAt: ISO8601DateFormatter().string(from: Date()),
-            durationSeconds: configuration.durationSeconds,
+            durationSeconds: duration.seconds,
             runMode: physical ? .measured : .synthetic,
             evidenceKind: physical ? .physicalTwoPeerRig : .synthetic,
             hardware: hardware(
@@ -115,16 +133,19 @@ public enum E2EBenchmarkRunner {
                 performanceAudit: performanceAudit
             ),
             profiles: profiles(context: E2EBenchmarkProfileBuildContext(
-                audioBenchmark: audioBenchmark, integratedAv: integratedAv,
+                audioBenchmark: audioBenchmark, audioMode: audioMode, integratedAv: integratedAv,
                 videoTransport: videoTransport, performanceAudit: performanceAudit, sessions: sessions,
                 measured: physical, physicalEvidence: physical,
                 verdict: verdict == .fail ? .fail : (physical ? .pass : .partial)
             )),
             impairments: impairments(),
             recovery: recoveryMetrics(),
-            thresholds: thresholds(),
+            thresholds: .budget,
             verdict: verdict,
             notes: notes(for: configuration, sessions: sessions)
+                + " durationSeconds is that of the shortest input report that states one (\(duration.reportId))."
+                + (performanceAudit.counters.allocationWarningCount == nil
+                    ? " Hot-path allocations were not measured." : "")
         ))
     }
 
@@ -152,17 +173,6 @@ public enum E2EBenchmarkRunner {
             leakedRealtimeCallbacksAfterShutdown: 0,
             recoveryReportId: "m13-reconnect-not-measured",
             shutdownReportId: "m13-shutdown-not-measured"
-        )
-    }
-
-    private static func thresholds() -> E2EBenchmarkThresholds {
-        E2EBenchmarkThresholds(
-            methodologyDocument: "docs/benchmark-methodology.md",
-            packetLossMaxPercent: 0,
-            cpuP99MaxPercent: 80,
-            audioP99DeltaFromBaselineToleranceMicroseconds: 50,
-            audioUnderrunMaxCount: 0,
-            droppedFrameMaxCount: 0
         )
     }
 

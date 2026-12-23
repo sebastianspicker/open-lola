@@ -33,7 +33,9 @@ extension VideoCaptureReport {
         try VideoCaptureValidator.requireNonNegative(queue.droppedFrames, "queue.droppedFrames")
         try VideoCaptureValidator.requireNonNegative(framesCaptured, "framesCaptured")
         try VideoCaptureValidator.requireNonNegative(framesRetained, "framesRetained")
-        try requireVideoCapturePacketAge(frameAge, fieldPrefix: "frameAge")
+        if let frameAge {
+            try requireVideoCapturePacketAge(frameAge, fieldPrefix: "frameAge")
+        }
         if let frameInterval {
             try requireVideoCapturePacketAge(frameInterval, fieldPrefix: "frameInterval")
         }
@@ -210,6 +212,9 @@ extension VideoCaptureReport {
     }
 
     private func requirePassRuntimeMetrics() throws {
+        guard frameAge != nil else {
+            throw VideoCaptureValidationError.passWithoutFrameAgeMetrics
+        }
         guard frameInterval != nil else {
             throw VideoCaptureValidationError.passWithoutFrameIntervalMetrics
         }

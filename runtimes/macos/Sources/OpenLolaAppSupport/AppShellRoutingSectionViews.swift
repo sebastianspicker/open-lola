@@ -132,10 +132,6 @@ private struct AppWindowsLoLaRoutingSummary: View {
                     monospaced: true
                 )
                 LabeledContent("Role", value: operatorSurface.windowsLoLaPeerFields.role.rawValue)
-                LabeledContent(
-                    "Control transport",
-                    value: operatorSurface.windowsLoLaPeerFields.resolvedControlTransport.rawValue
-                )
                 LabeledContent("Media", value: operatorSurface.windowsLoLaPeerFields.mediaMode.cliValue)
                 LabeledContent(
                     "Audio source",
@@ -148,64 +144,6 @@ private struct AppWindowsLoLaRoutingSummary: View {
                     monospaced: true
                 )
             }
-        }
-    }
-}
-
-struct AppShellSettingsSummaryView: View {
-    @Environment(\.openSettings) private var openSettings
-
-    let operatorSurface: NativeAppShellOperatorPrototypeState
-    let executionSettings: NativeAppShellExecutionSettings
-    let executionController: AppExecutionController
-    let appSettings: AppSettings
-
-    var body: some View {
-        DesignPanel(title: "Settings", systemImage: "gearshape") {
-            VStack(alignment: .leading, spacing: AppSpacing.s) {
-                MetricsGrid {
-                    LabeledContent("Workflow", value: operatorSurface.sessionMode.displayName)
-                    LabeledContent("Controls", value: operatorSurface.controlMode.displayName)
-                    LabeledContent("Running", value: yesNo(executionController.isRunning))
-                    AppReadableMetric(label: "Executable", value: executablePath, monospaced: true)
-                    AppReadableMetric(label: "Plan", value: executionSettings.planPath, monospaced: true)
-                    AppReadableMetric(label: "Report", value: reportPath, monospaced: true)
-                }
-
-                Button {
-                    openSettings()
-                } label: {
-                    Label("Open Settings", systemImage: "gearshape")
-                }
-                .buttonStyle(.borderedProminent)
-                .help("Open the macOS Settings window")
-            }
-        }
-    }
-
-    private var executablePath: String {
-        switch operatorSurface.sessionMode {
-        case .directMacPeer:
-            return operatorSurface.directPeerCommandFields.executablePath
-        case .windowsLoLa:
-            return operatorSurface.windowsLoLaPeerFields.executablePath
-        case .jackTrip, .ultraGrid:
-            return operatorSurface.sessionMode == .jackTrip
-                ? operatorSurface.jackTripPeerFields.executablePath
-                : operatorSurface.ultraGridPeerFields.executablePath
-        }
-    }
-
-    private var reportPath: String {
-        switch operatorSurface.sessionMode {
-        case .windowsLoLa:
-            return operatorSurface.windowsLoLaPeerFields.outputPath
-        case .jackTrip:
-            return operatorSurface.jackTripPeerFields.outputPath
-        case .ultraGrid:
-            return operatorSurface.ultraGridPeerFields.outputPath
-        case .directMacPeer:
-            return executionSettings.supervisorReportPath
         }
     }
 }

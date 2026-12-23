@@ -73,21 +73,11 @@ enum AppLocalOperatorInventoryRefreshMergePolicy {
     ) -> NativeAppShellOperatorPrototypeState {
         var merged = current
         var inventory = refreshResult.inventory
+        // A selection stays while its device is away; only a slot nobody has filled takes the default.
         inventory.selection = NativeAppShellLocalMediaSelection(
-            audioInputUID: appPreservedAudioUID(
-                current.inventory.selection.audioInputUID,
-                in: inventory.audioDevices,
-                supports: \.supportsInput
-            ) ?? inventory.selection.audioInputUID,
-            audioOutputUID: appPreservedAudioUID(
-                current.inventory.selection.audioOutputUID,
-                in: inventory.audioDevices,
-                supports: \.supportsOutput
-            ) ?? inventory.selection.audioOutputUID,
-            videoDeviceID: appPreservedVideoID(
-                current.inventory.selection.videoDeviceID,
-                in: inventory.videoDevices
-            ) ?? inventory.selection.videoDeviceID
+            audioInputUID: current.inventory.selection.audioInputUID ?? inventory.selection.audioInputUID,
+            audioOutputUID: current.inventory.selection.audioOutputUID ?? inventory.selection.audioOutputUID,
+            videoDeviceID: current.inventory.selection.videoDeviceID ?? inventory.selection.videoDeviceID
         )
         merged.inventory = inventory
         return merged
@@ -125,7 +115,6 @@ enum AppLocalOperatorInventory {
                 selection: selectedLocalMediaSelection(
                     request: request,
                     audioDevices: audioInventory.audioDevices,
-                    videoDevices: videoDevices,
                     selectedVideo: selectedVideo
                 ),
                 inventoryErrors: audioInventory.inventoryErrors,
@@ -155,46 +144,17 @@ enum AppLocalOperatorInventory {
     private static func selectedLocalMediaSelection(
         request: AppLocalOperatorInventoryCaptureRequest,
         audioDevices: [NativeAppShellAudioDeviceOption],
-        videoDevices: [NativeAppShellVideoDeviceOption],
         selectedVideo: NativeAppShellVideoDeviceOption?
     ) -> NativeAppShellLocalMediaSelection {
         NativeAppShellLocalMediaSelection(
-            audioInputUID: appPreservedAudioUID(
-                request.localSelection.audioInputUID,
-                in: audioDevices,
-                supports: \.supportsInput
-            ) ?? audioDevices.first(where: \.supportsInput)?.uid,
-            audioOutputUID: appPreservedAudioUID(
-                request.localSelection.audioOutputUID,
-                in: audioDevices,
-                supports: \.supportsOutput
-            ) ?? audioDevices.first(where: \.supportsOutput)?.uid,
-            videoDeviceID: appPreservedVideoID(request.localSelection.videoDeviceID, in: videoDevices)
-                ?? selectedVideo?.uniqueId
+            audioInputUID: request.localSelection.audioInputUID
+                ?? audioDevices.first(where: \.supportsInput)?.uid,
+            audioOutputUID: request.localSelection.audioOutputUID
+                ?? audioDevices.first(where: \.supportsOutput)?.uid,
+            videoDeviceID: request.localSelection.videoDeviceID ?? selectedVideo?.uniqueId
         )
     }
 
-}
-
-private func appPreservedAudioUID(
-    _ uid: String?,
-    in devices: [NativeAppShellAudioDeviceOption],
-    supports keyPath: KeyPath<NativeAppShellAudioDeviceOption, Bool>
-) -> String? {
-    guard let uid, devices.contains(where: { $0.uid == uid && $0[keyPath: keyPath] }) else {
-        return nil
-    }
-    return uid
-}
-
-private func appPreservedVideoID(
-    _ id: String?,
-    in devices: [NativeAppShellVideoDeviceOption]
-) -> String? {
-    guard let id, devices.contains(where: { $0.uniqueId == id }) else {
-        return nil
-    }
-    return id
 }
 
 private struct AppLocalOperatorCapturedAudioInventory {

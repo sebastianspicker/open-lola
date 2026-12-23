@@ -34,6 +34,21 @@ checker verifies the resulting tree independently. See
    the release claims require.
 4. Finalize `THIRD_PARTY_NOTICES.md`, the JPEG XS decision, fixture and corpus
    provenance, and independent clean-room and legal review for that revision.
+   Each reviewer then adds a sign-off line to
+   [release-manifest.md](release-manifest.md), starting in the first column and
+   outside code blocks and comments:
+
+   ```text
+   Sign-off maintainer: <name>, <YYYY-MM-DD>
+   Sign-off legal: <name>, <YYYY-MM-DD>
+   Sign-off clean-room: <name>, <YYYY-MM-DD>
+   Sign-off release: <name>, <YYYY-MM-DD>
+   Sign-off provenance: <name>, <YYYY-MM-DD>
+   ```
+
+   The source preflight `open-lola open-source-release-readiness-run` blocks
+   until all five are there and the manifest's only verdict line reads
+   `VERDICT: PASS`. It checks the lines, not who wrote them.
 5. Export outside the checkout:
 
    ```bash

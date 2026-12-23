@@ -52,6 +52,10 @@ public struct LoLaPacketFixtureRunConfiguration: Equatable, Sendable {
             packetCount: optionalLoLaPacketFixturePositiveInteger("--packets", values) ?? 1
         )
     }
+
+    public static func ignoredOptionNotices(_ arguments: [String]) -> [String] {
+        loLaIgnoredOptionNotices(arguments, ignored: ["--sample-rate", "--frames"], command: "lola-packet-fixture-run")
+    }
 }
 
 private func loLaPacketFixtureEndpoint(_ values: [String: String]) throws -> LoLaUdpMediaEndpoint {

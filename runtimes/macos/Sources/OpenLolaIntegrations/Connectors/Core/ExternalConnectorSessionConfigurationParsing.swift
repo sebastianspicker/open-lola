@@ -38,6 +38,7 @@ extension ExternalConnectorSessionConfiguration {
         "--control-transport",
         "--lola-control-side",
         "--duration-seconds",
+        "--handshake-timeout",
         "--control-port",
         "--audio-port",
         "--peer-audio-port",
@@ -57,9 +58,6 @@ extension ExternalConnectorSessionConfiguration {
         "--video-capture",
         "--video-display",
         "--session-id",
-        "--raw-link-interface",
-        "--source-mac",
-        "--destination-mac",
         "--media-packets",
         "--full-duplex",
         "--ultragrid-topology",
@@ -85,14 +83,9 @@ extension ExternalConnectorSessionConfiguration {
         "--ultragrid-control-command"
     ])
 
-    private static let loLaRawLinkOnlyArguments = Set([
-        "--raw-link-interface",
-        "--source-mac",
-        "--destination-mac"
-    ])
-
     private static let loLaControlOnlyArguments = Set([
         "--lola-control-side",
+        "--handshake-timeout",
         "--video-compression",
         "--video-bayer"
     ])
@@ -114,11 +107,13 @@ extension ExternalConnectorSessionConfiguration {
             values: values,
             repeatedValues: parsed.repeatedValues
         )
-        return try makeConfiguration(
+        let configuration = try makeConfiguration(
             connector: connector,
             values: values,
             ultraGridControlCommands: parsed.repeatedValues(for: "--ultragrid-control-command")
         )
+        try validateExternalConnectorRunLimits(configuration)
+        return configuration
     }
 
     private static func makeConfiguration(
@@ -177,6 +172,7 @@ private struct ExternalConnectorSessionParsedOptions {
     var dryRun: Bool
     var durationSeconds: Int
     var lolaControlSide: LoLaControlSide?
+    var handshakeTimeoutSeconds: Int?
     var controlPort: UInt16?
     var audioPort: UInt16?
     var peerAudioPort: UInt16?
@@ -190,8 +186,6 @@ private struct ExternalConnectorSessionParsedOptions {
     var videoBitsPerPixel: Int
     var videoCompression: Int
     var videoBayer: Int
-    var sourceMAC: LoLaEthernetAddress?
-    var destinationMAC: LoLaEthernetAddress?
     var mediaPacketCount: Int
     var durationBoundedRuntime: Bool?
     var fullDuplex: Bool
@@ -216,6 +210,7 @@ config.mediaMode = input.mediaMode
 config.controlTransport = input.controlTransport
 config.lolaControlSide = options.lolaControlSide
 config.durationSeconds = options.durationSeconds
+config.handshakeTimeoutSeconds = options.handshakeTimeoutSeconds
 config.controlPort = options.controlPort
 config.audioPort = options.audioPort
 config.peerAudioPort = options.peerAudioPort
@@ -235,9 +230,6 @@ config.audioPlayback = values["--audio-playback"]
 config.videoCapture = values["--video-capture"]
 config.videoDisplay = values["--video-display"]
 config.sessionID = values["--session-id"] ?? "1"
-config.rawLinkInterface = values["--raw-link-interface"]
-config.sourceMAC = options.sourceMAC
-config.destinationMAC = options.destinationMAC
 config.mediaPacketCount = options.mediaPacketCount
 config.durationBoundedRuntime = options.durationBoundedRuntime
 config.fullDuplex = options.fullDuplex
@@ -268,6 +260,7 @@ outputPath: try requiredExternalConnectorValue("--output", values),
 dryRun: try optionalExternalConnectorBoolean("--dry-run", values) ?? true,
 durationSeconds: media.durationSeconds,
 lolaControlSide: try values["--lola-control-side"].map(parseLoLaControlSide),
+handshakeTimeoutSeconds: try optionalExternalConnectorPositiveInteger("--handshake-timeout", values),
 controlPort: try optionalExternalConnectorPort("--control-port", values),
 audioPort: try optionalExternalConnectorPort("--audio-port", values),
 peerAudioPort: try optionalExternalConnectorPort("--peer-audio-port", values),
@@ -284,8 +277,6 @@ videoCompression: try optionalExternalConnectorNonNegativeInteger(
 values
 ) ?? 0,
 videoBayer: try optionalExternalConnectorNonNegativeInteger("--video-bayer", values) ?? 0,
-sourceMAC: try values["--source-mac"].map(parseLoLaEthernetAddress),
-destinationMAC: try values["--destination-mac"].map(parseLoLaEthernetAddress),
 mediaPacketCount: try optionalExternalConnectorPositiveInteger("--media-packets", values) ?? 1,
 durationBoundedRuntime: try optionalExternalConnectorBoolean("--duration-bounded-runtime", values),
 fullDuplex: try optionalExternalConnectorBoolean("--full-duplex", values) ?? true
@@ -330,10 +321,10 @@ private struct UltraGridConnectorOptions {
  _ values: [String: String]
  ) throws -> JackTripRunConfiguration {
  var configuration = JackTripRunConfiguration()
- configuration.queueDepth = try optionalExternalConnectorPositiveInteger(
- "--jacktrip-queue-depth",
- values
- ) ?? configuration.queueDepth
+ if let depth = try optionalExternalConnectorPositiveInteger("--jacktrip-queue-depth", values) {
+ configuration.queueDepth = depth
+ configuration.queueDepthRequested = true
+ }
  configuration.redundancy = try optionalExternalConnectorPositiveInteger("--jacktrip-redundancy", values) ?? 1
  configuration.bitResolutionBits = try optionalExternalConnectorPositiveInteger(
  "--jacktrip-bit-resolution",
@@ -367,11 +358,9 @@ private struct UltraGridConnectorOptions {
                 .union(durationBoundedRuntimeOnlyArguments)
         case .mvtpUltraGrid:
             disallowedArguments = jackTripOnlyArguments
-                .union(loLaRawLinkOnlyArguments)
                 .union(loLaControlOnlyArguments)
         case .jackTrip:
             disallowedArguments = ultraGridOnlyArguments
-                .union(loLaRawLinkOnlyArguments)
                 .union(loLaControlOnlyArguments)
                 .union(ignoredByJackTripVideoArguments)
         }

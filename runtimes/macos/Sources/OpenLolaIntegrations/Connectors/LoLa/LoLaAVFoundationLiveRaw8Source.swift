@@ -18,6 +18,7 @@ import UniformTypeIdentifiers
 #endif
 
 protocol LoLaLiveRaw8VideoSource: AnyObject, Sendable {
+    func start() throws
     func stop()
     func nextPayload() throws -> Data?
     func nextPayload(until deadline: Date) throws -> Data?
@@ -50,11 +51,24 @@ final class LoLaAVFoundationLiveRaw8Source: NSObject, LoLaLiveRaw8VideoSource, @
 
     func start() throws {
         #if canImport(AVFoundation) && canImport(CoreGraphics) && canImport(CoreImage) && canImport(CoreMedia) && canImport(CoreVideo) && canImport(ImageIO) && canImport(UniformTypeIdentifiers)
-        let input = try makeCaptureInput()
-        let session = try makeCaptureSession(input: input)
-        session.startRunning()
-        guard session.isRunning else {
-            session.stopRunning()
+        let device = try loLaAVFoundationCaptureDevice(configuration: configuration)
+        let frameRate = Double(max(1, configuration.videoFrameRate))
+        let format = try selectLoLaAVFoundationFormat(
+            device,
+            width: configuration.videoWidth,
+            height: configuration.videoHeight,
+            requestedFrameRate: frameRate
+        )
+        let session = try makeLoLaAVFoundationCaptureSession(
+            input: try AVCaptureDeviceInput(device: device),
+            collector: self,
+            queue: queue,
+            pixelFormat: loLaAVFoundationPixelFormat(configuration)
+        )
+        guard try startAVCaptureSession(
+            session, device: device, format: format,
+            frameDuration: loLaAVFoundationFrameDuration(requestedFrameRate: frameRate)
+        ) else {
             throw LoLaVideoPayloadError.captureUnavailable
         }
         installRunningSession(session)
@@ -64,20 +78,6 @@ final class LoLaAVFoundationLiveRaw8Source: NSObject, LoLaLiveRaw8VideoSource, @
     }
 
     #if canImport(AVFoundation) && canImport(CoreGraphics) && canImport(CoreImage) && canImport(CoreMedia) && canImport(CoreVideo) && canImport(ImageIO) && canImport(UniformTypeIdentifiers)
-    private func makeCaptureInput() throws -> AVCaptureDeviceInput {
-        let device = try loLaAVFoundationCaptureDevice(configuration: configuration)
-        try configureLoLaLiveRaw8Device(device)
-        return try AVCaptureDeviceInput(device: device)
-    }
-
-    private func makeCaptureSession(input: AVCaptureDeviceInput) throws -> AVCaptureSession {
-        try makeLoLaAVFoundationCaptureSession(
-            input: input,
-            collector: self,
-            queue: queue
-        )
-    }
-
     private func installRunningSession(_ session: AVCaptureSession) {
         stateCondition.lock()
         self.session = session
@@ -109,22 +109,25 @@ final class LoLaAVFoundationLiveRaw8Source: NSObject, LoLaLiveRaw8VideoSource, @
     func nextPayload() throws -> Data? {
         stateCondition.lock()
         defer { stateCondition.unlock() }
-        if let latestError {
-            throw latestError
-        }
+        try throwLatestError()
         return takeLatestPayload()
     }
 
     func nextPayload(until deadline: Date) throws -> Data? {
         stateCondition.lock()
         defer { stateCondition.unlock() }
-        while latestSequence == deliveredSequence, running, Date() < deadline {
+        while latestSequence == deliveredSequence, latestError == nil, running, Date() < deadline {
             stateCondition.wait(until: deadline)
         }
-        if let latestError {
-            throw latestError
-        }
+        try throwLatestError()
         return takeLatestPayload()
+    }
+
+    /// A failed frame is reported once; the next one is tried again.
+    private func throwLatestError() throws {
+        guard let error = latestError else { return }
+        latestError = nil
+        throw error
     }
 
     private func takeLatestPayload() -> Data? {
@@ -134,35 +137,6 @@ final class LoLaAVFoundationLiveRaw8Source: NSObject, LoLaLiveRaw8VideoSource, @
         deliveredSequence = latestSequence
         return latestPayload
     }
-
-    #if canImport(AVFoundation) && canImport(CoreGraphics) && canImport(CoreImage) && canImport(CoreMedia) && canImport(CoreVideo) && canImport(ImageIO) && canImport(UniformTypeIdentifiers)
-    private func configureLoLaLiveRaw8Device(_ device: AVCaptureDevice) throws {
-        let matchingFormat = device.formats.first { format in
-            let description = avFoundationFormatDescription(format)
-            return description.width == configuration.videoWidth
-                && description.height == configuration.videoHeight
-                && format.videoSupportedFrameRateRanges.contains { range in
-                    range.minFrameRate <= Double(configuration.videoFrameRate)
-                        && Double(configuration.videoFrameRate) <= range.maxFrameRate
-                }
-        }
-        guard let matchingFormat else {
-            let activeDescription = avFoundationFormatDescription(device.activeFormat)
-            throw LoLaVideoPayloadError.frameDimensionMismatch(
-                expectedWidth: configuration.videoWidth,
-                expectedHeight: configuration.videoHeight,
-                actualWidth: activeDescription.width,
-                actualHeight: activeDescription.height
-            )
-        }
-        try device.lockForConfiguration()
-        defer { device.unlockForConfiguration() }
-        device.activeFormat = matchingFormat
-        let duration = CMTime(value: 1, timescale: CMTimeScale(max(1, configuration.videoFrameRate)))
-        device.activeVideoMinFrameDuration = duration
-        device.activeVideoMaxFrameDuration = duration
-    }
-    #endif
 }
 
 #if canImport(AVFoundation) && canImport(CoreGraphics) && canImport(CoreImage) && canImport(CoreMedia) && canImport(CoreVideo) && canImport(ImageIO) && canImport(UniformTypeIdentifiers)
@@ -201,6 +175,7 @@ extension LoLaAVFoundationLiveRaw8Source: AVCaptureVideoDataOutputSampleBufferDe
         stateCondition.lock()
         latestSequence &+= 1
         latestPayload = payload
+        latestError = nil
         stateCondition.signal()
         stateCondition.unlock()
     }
@@ -212,27 +187,16 @@ extension LoLaAVFoundationLiveRaw8Source: AVCaptureVideoDataOutputSampleBufferDe
                 throw LoLaVideoPayloadError.raw8ExtractionFailed
             }
             return payload
-        case .avFoundationMjpeg, .avFoundationJpegXS:
+        case .avFoundationMjpeg:
             let ciImage = CIImage(cvPixelBuffer: imageBuffer)
             guard let image = ciContext.createCGImage(
                 ciImage,
                 from: CGRect(x: 0, y: 0, width: width, height: height)
             ) else {
-                throw configuration.lolaVideoPayload == .avFoundationMjpeg
-                    ? LoLaVideoPayloadError.jpegEncodingFailed
-                    : LoLaVideoPayloadError.jpegXSEncodingFailed
+                throw LoLaVideoPayloadError.jpegEncodingFailed
             }
-            if configuration.lolaVideoPayload == .avFoundationMjpeg {
-                return try LoLaMjpegJPEGEncoder.jpegData(from: image)
-            }
-            return try encodeLoLaJpegXSPayload(
-                from: image,
-                width: width,
-                height: height,
-                sequenceNumber: DispatchTime.now().uptimeNanoseconds,
-                frameRate: configuration.videoFrameRate
-            )
-        case .generated:
+            return try LoLaMjpegJPEGEncoder.jpegData(from: image)
+        case .generated, .avFoundationJpegXS:
             throw LoLaVideoPayloadError.captureUnavailable
         }
     }

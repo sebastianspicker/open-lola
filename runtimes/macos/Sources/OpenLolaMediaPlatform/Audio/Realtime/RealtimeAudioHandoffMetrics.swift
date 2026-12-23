@@ -49,13 +49,13 @@ public struct RealtimeAudioHandoffMetrics: Codable, Equatable, Sendable {
     }
 
     public struct Observability: Equatable, Sendable {
-        public var allocationWarnings: Int
+        public var allocationWarnings: Int?
         public var maximumCaptureRingOccupancyBlocks: Int
         public var maximumPlayoutQueueDepthBlocks: Int
         public var packetizationDuration: PerformanceCounterSummary
         public var depacketizationDuration: PerformanceCounterSummary
 
-        public init(allocationWarnings: Int, maximumCaptureRingOccupancyBlocks: Int, maximumPlayoutQueueDepthBlocks: Int, packetizationDuration: PerformanceCounterSummary, depacketizationDuration: PerformanceCounterSummary) {
+        public init(allocationWarnings: Int?, maximumCaptureRingOccupancyBlocks: Int, maximumPlayoutQueueDepthBlocks: Int, packetizationDuration: PerformanceCounterSummary, depacketizationDuration: PerformanceCounterSummary) {
             self.allocationWarnings = allocationWarnings
             self.maximumCaptureRingOccupancyBlocks = maximumCaptureRingOccupancyBlocks
             self.maximumPlayoutQueueDepthBlocks = maximumPlayoutQueueDepthBlocks
@@ -92,7 +92,8 @@ public struct RealtimeAudioHandoffMetrics: Codable, Equatable, Sendable {
     public var directInputBlocks: Int
     public var remappedInputBlocks: Int
     public var packetFragmentCount: Int
-    public var allocationWarnings: Int
+    /// Nil where nothing counts allocations; absent is not a measured zero.
+    public var allocationWarnings: Int?
     public var maximumCaptureRingOccupancyBlocks: Int
     public var maximumPlayoutQueueDepthBlocks: Int
     public var packetizationDuration: PerformanceCounterSummary

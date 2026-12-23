@@ -69,6 +69,30 @@ extension DirectPeerRealtimeAudioGraph {
         #endif
     }
 
+    func doublePropertyForGraph(
+        _ objectID: AudioObjectID,
+        _ selector: AudioObjectPropertySelector,
+        _ scope: AudioObjectPropertyScope
+    ) -> Double? {
+        #if DEBUG
+        doublePropertyForTesting(objectID, selector, scope)
+        #else
+        doubleProperty(objectID, selector, scope)
+        #endif
+    }
+
+    func uint32PropertyForGraph(
+        _ objectID: AudioObjectID,
+        _ selector: AudioObjectPropertySelector,
+        _ scope: AudioObjectPropertyScope
+    ) -> UInt32? {
+        #if DEBUG
+        uint32PropertyForTesting(objectID, selector, scope)
+        #else
+        uint32Property(objectID, selector, scope)
+        #endif
+    }
+
     func recordCleanupStatus(
         _ status: OSStatus,
         operation: String,
@@ -110,10 +134,7 @@ extension DirectPeerRealtimeAudioGraph {
         open_lola_atomic_u64_store(&callbackState.ioProcRunning, 0)
         let ioProcsToDestroy = stopActiveIOProcs(result: &result)
         destroyStoppedIOProcs(ioProcsToDestroy, result: &result)
-        // Restore device properties only after all registrations are gone.
-        if inputIOProcID == nil, outputIOProcID == nil {
-            restoreDeviceSettings(result: &result)
-        }
+        restoreDeviceSettings(result: &result)
         latestCleanupResult = result
         guard result.succeeded else {
             return result
@@ -211,12 +232,20 @@ extension DirectPeerRealtimeAudioGraph {
         }
     }
 
+    /// Restores each device once no registration on it is left, whatever happens to the other device.
+    /// Restored originals are forgotten; the others wait for the next try.
     func restoreDeviceSettings(result: inout DirectPeerRealtimeAudioGraphCleanupResult) {
-        restoreInputDeviceSettings(result: &result)
-        restoreOutputDeviceSettings(result: &result)
+        let shared = inputDeviceID == outputDeviceID
+        if inputIOProcID == nil, !shared || outputIOProcID == nil {
+            restoreInputDeviceSettings(result: &result)
+        }
+        if !shared, outputIOProcID == nil {
+            restoreOutputDeviceSettings(result: &result)
+        }
     }
 
     func restoreInputDeviceSettings(result: inout DirectPeerRealtimeAudioGraphCleanupResult) {
+        let shared = inputDeviceID == outputDeviceID
         if let inputDeviceID, let originalInputSampleRate {
             recordCleanupRestore(
                 operation: "restore input sample rate",
@@ -228,6 +257,8 @@ extension DirectPeerRealtimeAudioGraph {
                     kAudioObjectPropertyScopeGlobal,
                     originalInputSampleRate
                 )
+                self.originalInputSampleRate = nil
+                if shared { originalOutputSampleRate = nil }
             }
         }
         if let inputDeviceID, let originalInputBufferFrameSize {
@@ -241,12 +272,14 @@ extension DirectPeerRealtimeAudioGraph {
                     kAudioObjectPropertyScopeGlobal,
                     originalInputBufferFrameSize
                 )
+                self.originalInputBufferFrameSize = nil
+                if shared { originalOutputBufferFrameSize = nil }
             }
         }
     }
 
     func restoreOutputDeviceSettings(result: inout DirectPeerRealtimeAudioGraphCleanupResult) {
-        if inputDeviceID != outputDeviceID, let outputDeviceID, let originalOutputSampleRate {
+        if let outputDeviceID, let originalOutputSampleRate {
             recordCleanupRestore(
                 operation: "restore output sample rate",
                 result: &result
@@ -257,9 +290,10 @@ extension DirectPeerRealtimeAudioGraph {
                     kAudioObjectPropertyScopeGlobal,
                     originalOutputSampleRate
                 )
+                self.originalOutputSampleRate = nil
             }
         }
-        if inputDeviceID != outputDeviceID, let outputDeviceID, let originalOutputBufferFrameSize {
+        if let outputDeviceID, let originalOutputBufferFrameSize {
             recordCleanupRestore(
                 operation: "restore output buffer frame size",
                 result: &result
@@ -270,6 +304,7 @@ extension DirectPeerRealtimeAudioGraph {
                     kAudioObjectPropertyScopeGlobal,
                     originalOutputBufferFrameSize
                 )
+                self.originalOutputBufferFrameSize = nil
             }
         }
     }

@@ -24,7 +24,7 @@ public struct VideoTransportReport: ReportValidatingArtifact, Codable, Equatable
     public var avSync: AVSyncTimingMetrics?
     public var transmitted: VideoTransmittedMetrics
     public var receiver: VideoReceiverMetrics
-    public var frameAge: UdpPcmPacketAgeMetrics
+    public var frameAge: UdpPcmPacketAgeMetrics?
     public var performanceCounters: VideoTransportPerformanceCounters?
     public var degradation: VideoDegradationPolicy
     public var audioImpact: VideoAudioImpactMetrics

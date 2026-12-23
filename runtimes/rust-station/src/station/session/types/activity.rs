@@ -32,6 +32,7 @@ impl RuntimeActivity {
             video_deadline_drops: result.video_deadline_drops,
             video_malformed_drops: result.video_malformed_drops,
             audio_malformed_drops: result.audio_malformed_drops,
+            recording: result.recording.as_ref().map(|status| status.counters),
         }
     }
 
@@ -68,8 +69,30 @@ impl RuntimeActivity {
             ("video_malformed_drops", Some(self.video_malformed_drops)),
             ("audio_malformed_drops", Some(self.audio_malformed_drops)),
         ];
+        let recording = self.recording.map(|recording| {
+            [
+                ("recording_audio_failed", u64::from(recording.audio_failed)),
+                ("recording_video_failed", u64::from(recording.video_failed)),
+                ("recording_audio_drops", recording.audio_drops),
+                ("recording_video_drops", recording.video_drops),
+                (
+                    "recording_local_padded_blocks",
+                    recording.local_padded_blocks,
+                ),
+                (
+                    "recording_remote_padded_blocks",
+                    recording.remote_padded_blocks,
+                ),
+            ]
+        });
         observed
             .into_iter()
+            .chain(
+                recording
+                    .into_iter()
+                    .flatten()
+                    .map(|(key, value)| (key, Some(value))),
+            )
             .filter_map(|(key, value)| value.map(|value| (key.into(), value)))
             .collect()
     }

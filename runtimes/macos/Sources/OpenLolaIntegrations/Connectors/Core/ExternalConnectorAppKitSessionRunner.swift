@@ -10,18 +10,23 @@ import Foundation
 /// Runs live connector video receive work off the main thread while pumping the AppKit preview run loop.
 public enum ExternalConnectorAppKitSessionRunner {
     public static func run(
-        configuration: ExternalConnectorSessionConfiguration
+        configuration: ExternalConnectorSessionConfiguration,
+        cancellation: LoLaSessionCancellation = LoLaSessionCancellation()
     ) throws -> ExternalConnectorSessionReport {
         guard requiresAppKitSessionRunLoop(configuration), Thread.isMainThread else {
-            return try ExternalConnectorSessionRunner.run(configuration: configuration)
+            return try ExternalConnectorSessionRunner.run(configuration: configuration, cancellation: cancellation)
         }
-        MainActor.assumeIsolated {
-            NSApplication.shared.setActivationPolicy(.accessory)
-            NSApplication.shared.activate(ignoringOtherApps: true)
-        }
+        MainActor.assumeIsolated { prepareApplication() }
         return try runWhilePumpingMainRunLoop {
-            try ExternalConnectorSessionRunner.run(configuration: configuration)
+            try ExternalConnectorSessionRunner.run(configuration: configuration, cancellation: cancellation)
         }
+    }
+
+    /// Lets a command-line process show its preview window.
+    @MainActor
+    static func prepareApplication() {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        NSApplication.shared.activate(ignoringOtherApps: true)
     }
 }
 
@@ -35,13 +40,13 @@ func runWhilePumpingMainRunLoop<Result: Sendable>(
         state.store(Swift.Result(catching: operation))
         group.leave()
     }
-    while group.wait(timeout: .now()) != .success {
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    MainActor.assumeIsolated {
+        AppKitEventPump.run(pollInterval: 0.01) { group.wait(timeout: .now()) == .success }
     }
     return try state.take().get()
 }
 
-private func requiresAppKitSessionRunLoop(
+func requiresAppKitSessionRunLoop(
     _ configuration: ExternalConnectorSessionConfiguration
 ) -> Bool {
     !configuration.dryRun

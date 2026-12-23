@@ -20,6 +20,13 @@ func validateNmpEndpointPreflight(
     guard preflight.planPath == configuration.planPath else {
         throw ExternalConnectorSessionError.emptyField("preflight.planPath")
     }
+    guard preflight.verdict != .fail else {
+        let failed = preflight.results.flatMap { $0.report?.probes.filter { $0.verdict == .fail } ?? [] }
+        let names = failed.map { "\($0.label) (\($0.executable)): \($0.notes)" }
+        throw ExternalConnectorSessionError.preflightFailed(
+            "preflight failed, nothing was started. " + names.joined(separator: " ")
+        )
+    }
 }
 
 func nmpEndpointRunNotes(
@@ -53,45 +60,89 @@ func selectedNmpEndpoints(
     return endpoints.filter { $0.side == side }
 }
 
+typealias NmpEndpointSessionRun =
+    @Sendable (ExternalConnectorSessionConfiguration) throws -> ExternalConnectorSessionReport
+
 func runEndpoint(
     _ endpoint: ExternalConnectorConnectionEndpoint,
     dryRunOverride: Bool?,
-    executableOverrides: ExternalConnectorNmpExecutableOverrides?
-) throws -> ExternalConnectorNmpEndpointRunResult {
+    executableOverrides: ExternalConnectorNmpExecutableOverrides?,
+    cancellation: LoLaSessionCancellation? = nil,
+    runSession: NmpEndpointSessionRun
+) -> ExternalConnectorNmpEndpointRunResult {
     let command = nmpEndpointCommand(
         endpoint.command,
         dryRunOverride: dryRunOverride,
         connector: endpoint.plan.connector,
         executableOverrides: executableOverrides
     )
-    let session = try ExternalConnectorSessionConfiguration.parse(Array(command.dropFirst()))
-    let report = try ExternalConnectorSessionRunner.run(configuration: session)
-    return ExternalConnectorNmpEndpointRunResult(
+    var result = ExternalConnectorNmpEndpointRunResult(
         connector: endpoint.plan.connector,
         endpointID: endpoint.id,
         side: endpoint.side,
         direction: endpoint.direction,
         role: endpoint.role,
-        command: command,
-        report: report
+        command: command
     )
+    guard cancellation?.isCancelled != true else {
+        result.notStarted = true
+        return result
+    }
+    // One endpoint that fails must not lose the results of the others.
+    do {
+        result.report = try runSession(ExternalConnectorSessionConfiguration.parse(Array(command.dropFirst())))
+    } catch {
+        result.error = String(describing: error)
+    }
+    return result
 }
 
 func runEndpointsConcurrently(
     _ endpoints: [ExternalConnectorConnectionEndpoint],
     dryRunOverride: Bool?,
-    preflight: ExternalConnectorNmpPreflightReport?
+    preflight: ExternalConnectorNmpPreflightReport?,
+    prepareAppKit: @MainActor () -> Void = ExternalConnectorAppKitSessionRunner.prepareApplication,
+    cancellation: LoLaSessionCancellation = LoLaSessionCancellation(),
+    runSession: NmpEndpointSessionRun? = nil
 ) throws -> [ExternalConnectorNmpEndpointRunResult] {
-    var results: [ExternalConnectorNmpEndpointRunResult] = []
-    for connector in orderedNmpEndpointConnectors(endpoints) {
-        let connectorEndpoints = endpoints.enumerated().filter { $0.element.plan.connector == connector }
-        results += try runConnectorEndpointsConcurrently(
-            connectorEndpoints,
-            dryRunOverride: dryRunOverride,
-            preflight: preflight
-        )
+    let runSession: NmpEndpointSessionRun = runSession ?? {
+        try ExternalConnectorSessionRunner.run(configuration: $0, cancellation: cancellation)
     }
-    return results
+    let batch: @Sendable () throws -> [ExternalConnectorNmpEndpointRunResult] = {
+        try orderedNmpEndpointConnectors(endpoints).flatMap { connector in
+            try runConnectorEndpointsConcurrently(
+                endpoints.enumerated().filter { $0.element.plan.connector == connector },
+                dryRunOverride: dryRunOverride,
+                preflight: preflight,
+                cancellation: cancellation,
+                runSession: runSession
+            )
+        }
+    }
+    // Preview windows are served by the main queue, which has to keep running while any endpoint works.
+    guard Thread.isMainThread,
+          endpoints.contains(where: { nmpEndpointShowsAppKitPreview($0, dryRunOverride: dryRunOverride) }) else {
+        return try batch()
+    }
+    MainActor.assumeIsolated { prepareAppKit() }
+    return try runWhilePumpingMainRunLoop(batch)
+}
+
+private func nmpEndpointShowsAppKitPreview(
+    _ endpoint: ExternalConnectorConnectionEndpoint,
+    dryRunOverride: Bool?
+) -> Bool {
+    let command = nmpEndpointCommand(
+        endpoint.command,
+        dryRunOverride: dryRunOverride,
+        connector: endpoint.plan.connector,
+        executableOverrides: nil
+    )
+    // A command that does not parse is reported by the run of its endpoint.
+    guard let session = try? ExternalConnectorSessionConfiguration.parse(Array(command.dropFirst())) else {
+        return false
+    }
+    return requiresAppKitSessionRunLoop(session)
 }
 
 func orderedNmpEndpointConnectors(
@@ -111,14 +162,21 @@ func orderedNmpEndpointConnectors(
 func runConnectorEndpointsConcurrently(
     _ endpoints: [(offset: Int, element: ExternalConnectorConnectionEndpoint)],
     dryRunOverride: Bool?,
-    preflight: ExternalConnectorNmpPreflightReport?
+    preflight: ExternalConnectorNmpPreflightReport?,
+    cancellation: LoLaSessionCancellation? = nil,
+    runSession: @escaping NmpEndpointSessionRun
 ) throws -> [ExternalConnectorNmpEndpointRunResult] {
     if endpoints.count <= 1 || dryRunOverride == true {
-        return try endpoints.map { endpoint in
-            try runConnectorEndpoint(
-                endpoint,
+        return endpoints.map { endpoint in
+            runEndpoint(
+                endpoint.element,
                 dryRunOverride: dryRunOverride,
-                preflight: preflight
+                executableOverrides: nmpExecutableOverrides(
+                    for: endpoint.element.plan.connector,
+                    preflight: preflight
+                ),
+                cancellation: cancellation,
+                runSession: runSession
             )
         }
     }
@@ -133,63 +191,43 @@ func runConnectorEndpointsConcurrently(
         let executableOverrides = nmpExecutableOverrides(for: connectionEndpoint.plan.connector, preflight: preflight)
         queue.async {
             defer { group.leave() }
-            do {
-                store.record(.success(try runEndpoint(
-                    connectionEndpoint,
-                    dryRunOverride: dryRunOverride,
-                    executableOverrides: executableOverrides
-                )), at: originalIndex)
-            } catch {
-                store.record(.failure(error), at: originalIndex)
-            }
+            store.record(runEndpoint(
+                connectionEndpoint,
+                dryRunOverride: dryRunOverride,
+                executableOverrides: executableOverrides,
+                cancellation: cancellation,
+                runSession: runSession
+            ), at: originalIndex)
         }
     }
     group.wait()
     return try store.orderedResults(indexes: endpoints.map(\.offset))
 }
 
-func runConnectorEndpoint(
-    _ endpoint: (offset: Int, element: ExternalConnectorConnectionEndpoint),
-    dryRunOverride: Bool?,
-    preflight: ExternalConnectorNmpPreflightReport?
-) throws -> ExternalConnectorNmpEndpointRunResult {
-    try runEndpoint(
-        endpoint.element,
-        dryRunOverride: dryRunOverride,
-        executableOverrides: nmpExecutableOverrides(for: endpoint.element.plan.connector, preflight: preflight)
-    )
-}
-
 private final class NmpEndpointRunResultStore: @unchecked Sendable {
     private let lock = NSLock()
-    private var results: [Int: Result<ExternalConnectorNmpEndpointRunResult, Error>] = [:]
+    private var results: [Int: ExternalConnectorNmpEndpointRunResult] = [:]
 
-    func record(_ result: Result<ExternalConnectorNmpEndpointRunResult, Error>, at index: Int) {
+    func record(_ result: ExternalConnectorNmpEndpointRunResult, at index: Int) {
         lock.lock()
         defer { lock.unlock() }
         results[index] = result
     }
 
     func orderedResults(indexes: [Int]) throws -> [ExternalConnectorNmpEndpointRunResult] {
-        try indexes.map { index in
-            lock.lock()
-            defer { lock.unlock() }
-            let result = results[index]
-            switch result {
-            case let .success(value):
-                return value
-            case let .failure(error):
-                throw error
-            case nil:
+        lock.lock()
+        defer { lock.unlock() }
+        return try indexes.map { index in
+            guard let result = results[index] else {
                 throw ExternalConnectorSessionError.emptyField("results")
             }
+            return result
         }
     }
 }
 
 struct ExternalConnectorNmpExecutableOverrides: Sendable {
     var ultraGridExecutable: String?
-    var jackTripExecutable: String?
 }
 
 func nmpEndpointCommand(
@@ -220,18 +258,10 @@ func setNmpEndpointExecutableOverrides(
     command: inout [String]
 ) {
     switch connector {
-    case .mvtpUltraGrid:
-        setNmpEndpointUltraGridExecutable(executableOverrides?.ultraGridExecutable, in: &command)
     case .jackTrip:
         setNmpEndpointJackTripExecutableOverrides(executableOverrides, in: &command)
-    case .lola:
+    case .lola, .mvtpUltraGrid:
         break
-    }
-}
-
-func setNmpEndpointUltraGridExecutable(_ executable: String?, in command: inout [String]) {
-    if let executable {
-        setNmpEndpointOption("--executable", value: executable, in: &command)
     }
 }
 
@@ -239,9 +269,6 @@ func setNmpEndpointJackTripExecutableOverrides(
     _ executableOverrides: ExternalConnectorNmpExecutableOverrides?,
     in command: inout [String]
 ) {
-    if let jackTripExecutable = executableOverrides?.jackTripExecutable {
-        setNmpEndpointOption("--executable", value: jackTripExecutable, in: &command)
-    }
     if let ultraGridExecutable = executableOverrides?.ultraGridExecutable {
         setNmpEndpointOption("--video-executable", value: ultraGridExecutable, in: &command)
     }
@@ -263,15 +290,10 @@ func nmpExecutableOverrides(
           let report = result.report else {
         return nil
     }
-    let ultraGridExecutable = nmpExecutableOverride(.ultraGrid, in: report)
-    let jackTripExecutable = nmpExecutableOverride(.jackTrip, in: report)
-    guard ultraGridExecutable != nil || jackTripExecutable != nil else {
+    guard let ultraGridExecutable = nmpExecutableOverride(.ultraGrid, in: report) else {
         return nil
     }
-    return ExternalConnectorNmpExecutableOverrides(
-        ultraGridExecutable: ultraGridExecutable,
-        jackTripExecutable: jackTripExecutable
-    )
+    return ExternalConnectorNmpExecutableOverrides(ultraGridExecutable: ultraGridExecutable)
 }
 
 func nmpExecutableOverride(
@@ -286,7 +308,7 @@ func nmpExecutableOverride(
 func aggregateNmpEndpointRunVerdict(
     _ results: [ExternalConnectorNmpEndpointRunResult]
 ) -> MeasurementVerdict {
-    if results.contains(where: { $0.report.verdict == .fail }) {
+    if results.contains(where: \.failed) {
         return .fail
     }
     return .partial

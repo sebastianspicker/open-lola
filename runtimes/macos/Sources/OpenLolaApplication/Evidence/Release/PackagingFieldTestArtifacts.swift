@@ -23,8 +23,8 @@ func packagedPermissionEntitlementSurface() -> MacPackagedPermissionEntitlementS
     MacPackagedPermissionEntitlementSurface(
         infoPlistRelativePath: "OpenLoLa.app/Contents/Info.plist",
         entitlementsRelativePath: "OpenLoLa.app/Contents/Resources/open-lola-app.entitlements",
-        microphoneUsageDescription: "Open LoLa captures selected audio inputs for explicit low-latency Mac-to-Mac audio tests.",
-        cameraUsageDescription: "Open LoLa captures selected camera frames for explicit Mac-to-Mac video transport tests.",
+        microphoneUsageDescription: "Open LoLa captures selected audio inputs for local preview and low-latency peer audio tests.",
+        cameraUsageDescription: "Open LoLa captures selected camera frames for local preview and peer video transport tests.",
         localNetworkUsageDescription: "Open LoLa sends and receives local UDP media between explicitly configured Mac peers.",
         networkClientEntitlementKey: "com.apple.security.network.client",
         appSandboxDecision: "No separately recorded app-sandbox decision was supplied with this local package inspection."

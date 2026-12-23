@@ -202,6 +202,7 @@ public enum LoLaCompatibilityCaptureDecodeError: Error, Equatable, Sendable {
     case payloadTooLarge(Int)
     case truncatedClassicPcapHeader
     case unsupportedClassicPcapLinkType(UInt32)
+    case unsupportedPcapngLinkType(UInt32, name: String)
     case malformedClassicPcapRecord(Int)
     case malformedPcapngSection
     case malformedPcapngBlock(Int)

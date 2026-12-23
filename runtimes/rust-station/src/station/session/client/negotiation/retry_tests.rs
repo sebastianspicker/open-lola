@@ -137,9 +137,15 @@ fn nothing_is_sent_once_the_deadline_has_passed() {
 
 #[test]
 fn reject_reason_is_unescaped() {
-    let reply = crate::protocol::Mesg {
-        name: "/MESG_REJECT".into(),
-        fields: [("TXT".to_string(), "bad%3A media%3B 5%25".to_string())].into(),
-    };
+    let datagram = crate::protocol::build_control_datagram(
+        crate::protocol::MESG_REJECT,
+        "127.0.0.1",
+        "127.0.0.1",
+        1,
+        None,
+        "bad: media; 5%",
+    )
+    .unwrap();
+    let reply = decode_mesg(datagram).unwrap();
     assert_eq!(reject_reason(&reply), "bad: media; 5%");
 }

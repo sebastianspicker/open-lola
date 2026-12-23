@@ -97,10 +97,11 @@ public struct DriftCorrectionEvent: Codable, Equatable, Sendable {
 public struct DriftPlcMetrics: Codable, Equatable, Sendable {
     public static let minimumPassDurationSeconds = 3_600
 
-    public var durationSeconds: Int
+    // Duration and callback times are nil when the route report behind the run did not measure them.
+    public var durationSeconds: Int?
     public var playoutTargetFrames: Int
-    public var callbackP99Microseconds: Double
-    public var callbackMaxMicroseconds: Double
+    public var callbackP99Microseconds: Double?
+    public var callbackMaxMicroseconds: Double?
     public var underruns: Int
     public var correctionEvents: Int
     public var plcEvents: Int
@@ -110,16 +111,16 @@ public struct DriftPlcMetrics: Codable, Equatable, Sendable {
     public var rxBuffer: RxBufferRuntimeSnapshot?
 
     public struct CallbackTiming: Equatable, Sendable {
-        public var durationSeconds: Int
+        public var durationSeconds: Int?
         public var playoutTargetFrames: Int
-        public var callbackP99Microseconds: Double
-        public var callbackMaxMicroseconds: Double
+        public var callbackP99Microseconds: Double?
+        public var callbackMaxMicroseconds: Double?
 
         public init(
-            durationSeconds: Int,
+            durationSeconds: Int?,
             playoutTargetFrames: Int,
-            callbackP99Microseconds: Double,
-            callbackMaxMicroseconds: Double
+            callbackP99Microseconds: Double?,
+            callbackMaxMicroseconds: Double?
         ) {
             self.durationSeconds = durationSeconds
             self.playoutTargetFrames = playoutTargetFrames
@@ -197,6 +198,8 @@ public enum DriftPlcValidationError: Error, Equatable, Sendable,
     case correctionGrewTarget(playoutFrameIndex: Int, targetGrowthFrames: Int)
     case hiddenPlayoutGrowthDetected
     case passRunTooShort(seconds: Int, minimumSeconds: Int)
+    case passRequiresMeasuredField(String)
+    case passWithModelledValues
     case passWithUnderruns(Int)
     case passWithoutArtifactAssessment
     case passCorrectionNotOutsideCallback(playoutFrameIndex: Int)
@@ -218,6 +221,18 @@ public struct DriftPlcReport: ReportValidatingArtifact, Codable, Equatable, Send
     public var artifactNotes: String
     public var verdict: MeasurementVerdict
     public var notes: String
+    /// `synthetic` marks values modelled from a route report; nil in older and hand-written reports.
+    public var runMode: ReportRunMode?
+
+    /// Identifier and notes that `drift-plc-run` writes and wrote; they mark its older reports as modelled.
+    static let runnerReportId = "m06-drift-plc-fixed-target"
+    static let legacyRunnerNotes =
+        "Fixed playout target stayed constant; drift correction is scheduled outside the realtime callback."
+
+    /// True for a report whose telemetry and counters come from a model. No command measures them yet.
+    public var valuesAreModelled: Bool {
+        runMode == .synthetic || id == Self.runnerReportId || notes == Self.legacyRunnerNotes
+    }
 
     public struct Identity: Equatable, Sendable {
         public var id: String
@@ -282,7 +297,8 @@ public struct DriftPlcReport: ReportValidatingArtifact, Codable, Equatable, Send
     public init(
         identity: Identity,
         measurements: Measurements,
-        assessment: Assessment
+        assessment: Assessment,
+        runMode: ReportRunMode? = nil
     ) {
         self.id = identity.id
         self.title = identity.title
@@ -297,6 +313,7 @@ public struct DriftPlcReport: ReportValidatingArtifact, Codable, Equatable, Send
         self.artifactNotes = assessment.artifactNotes
         self.verdict = assessment.verdict
         self.notes = assessment.notes
+        self.runMode = runMode
     }
 
     public static func decode(from data: Data) throws -> DriftPlcReport {
@@ -330,10 +347,18 @@ public struct DriftPlcReport: ReportValidatingArtifact, Codable, Equatable, Send
     }
 
     private func validateMetrics() throws {
-        try DriftPlcValidator.requirePositive(metrics.durationSeconds, "metrics.durationSeconds")
+        if let durationSeconds = metrics.durationSeconds {
+            try DriftPlcValidator.requirePositive(durationSeconds, "metrics.durationSeconds")
+        }
         try DriftPlcValidator.requireNonNegative(metrics.playoutTargetFrames, "metrics.playoutTargetFrames")
-        try DriftPlcValidator.requireNonNegative(metrics.callbackP99Microseconds, "metrics.callbackP99Microseconds")
-        try DriftPlcValidator.requireNonNegative(metrics.callbackMaxMicroseconds, "metrics.callbackMaxMicroseconds")
+        try DriftPlcValidator.requireNonNegative(
+            metrics.callbackP99Microseconds ?? 0,
+            "metrics.callbackP99Microseconds"
+        )
+        try DriftPlcValidator.requireNonNegative(
+            metrics.callbackMaxMicroseconds ?? 0,
+            "metrics.callbackMaxMicroseconds"
+        )
         try DriftPlcValidator.requireNonNegative(metrics.underruns, "metrics.underruns")
         try DriftPlcValidator.requireNonNegative(metrics.correctionEvents, "metrics.correctionEvents")
         try DriftPlcValidator.requireNonNegative(metrics.plcEvents, "metrics.plcEvents")
@@ -341,7 +366,7 @@ public struct DriftPlcReport: ReportValidatingArtifact, Codable, Equatable, Send
         try DriftPlcValidator.requireFinite(metrics.driftSlopeFramesPerMinute, "metrics.driftSlopeFramesPerMinute")
         try metrics.rxBuffer?.validate()
 
-        guard metrics.callbackP99Microseconds <= metrics.callbackMaxMicroseconds else {
+        if let p99 = metrics.callbackP99Microseconds, let max = metrics.callbackMaxMicroseconds, p99 > max {
             throw DriftPlcValidationError.unorderedCallbackMetrics
         }
         guard metrics.playoutTargetFrames == packetMode.framesPerPacket else {
@@ -473,9 +498,21 @@ event.playoutTargetFramesAfter,
         guard verdict == .pass else {
             return
         }
-        if metrics.durationSeconds < DriftPlcMetrics.minimumPassDurationSeconds {
+        if valuesAreModelled {
+            throw DriftPlcValidationError.passWithModelledValues
+        }
+        guard let durationSeconds = metrics.durationSeconds else {
+            throw DriftPlcValidationError.passRequiresMeasuredField("metrics.durationSeconds")
+        }
+        if metrics.callbackP99Microseconds == nil {
+            throw DriftPlcValidationError.passRequiresMeasuredField("metrics.callbackP99Microseconds")
+        }
+        if metrics.callbackMaxMicroseconds == nil {
+            throw DriftPlcValidationError.passRequiresMeasuredField("metrics.callbackMaxMicroseconds")
+        }
+        if durationSeconds < DriftPlcMetrics.minimumPassDurationSeconds {
             throw DriftPlcValidationError.passRunTooShort(
-                seconds: metrics.durationSeconds,
+                seconds: durationSeconds,
                 minimumSeconds: DriftPlcMetrics.minimumPassDurationSeconds
             )
         }

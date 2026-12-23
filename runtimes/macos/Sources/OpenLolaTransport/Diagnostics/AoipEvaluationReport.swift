@@ -186,6 +186,7 @@ public enum AoipEvaluationValidationError: Error, Equatable, Sendable {
     case passWithoutLockedPtp
     case passWithoutSamePathBaseline
     case passWithoutMeasuredStress
+    case passWithStressLoss(Int)
     case passWithoutEvaluatedModeMetric
     case passWithoutMeasuredSuperiority(
         evaluatedP99Microseconds: Double,

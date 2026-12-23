@@ -75,15 +75,29 @@ public enum UltraGridOpenSSLEncryption {
         // swiftlint:disable:next identifier_name
         iv: Data? = nil
     ) throws -> Data {
-        guard configuration.mode == .aes128GCM else {
-            throw UltraGridCompatibilityError.unsupportedMode("encryption-\(configuration.mode.rawValue)")
+        try UltraGridMediaCipher(configuration).seal(plaintext, aad, iv)
+    }
+
+    static func key(passphrase: String) -> SymmetricKey {
+        SymmetricKey(data: md5Digest(Data(passphrase.utf8)))
+    }
+
+    static func seal(
+        _ plaintext: Data,
+        aad: Data,
+        mode: UltraGridEncryptionMode,
+        key: SymmetricKey,
+        // swiftlint:disable:next identifier_name
+        iv: Data?
+    ) throws -> Data {
+        guard mode == .aes128GCM else {
+            throw UltraGridCompatibilityError.unsupportedMode("encryption-\(mode.rawValue)")
         }
         // swiftlint:disable:next identifier_name
         let iv = try iv ?? secureRandomBytes(count: ivByteCount)
         guard iv.count == ivByteCount else {
             throw UltraGridCompatibilityError.invalidPayloadLength(expected: ivByteCount, actual: iv.count)
         }
-        let key = SymmetricKey(data: md5Digest(Data(configuration.passphrase.utf8)))
         let sealed = try AES.GCM.seal(
             plaintext,
             using: key,
@@ -106,9 +120,18 @@ public enum UltraGridOpenSSLEncryption {
         aad: Data,
         configuration: UltraGridEncryptionConfiguration
     ) throws -> Data {
+        try UltraGridMediaCipher(configuration).open(ciphertext, aad)
+    }
+
+    static func open(
+        _ ciphertext: Data,
+        aad: Data,
+        mode: UltraGridEncryptionMode,
+        key: SymmetricKey
+    ) throws -> Data {
         let ciphertext = Data(ciphertext)
-        guard configuration.mode == .aes128GCM else {
-            throw UltraGridCompatibilityError.unsupportedMode("encryption-\(configuration.mode.rawValue)")
+        guard mode == .aes128GCM else {
+            throw UltraGridCompatibilityError.unsupportedMode("encryption-\(mode.rawValue)")
         }
         let minimum = lengthByteCount + ivByteCount + gcmTagByteCount
         guard ciphertext.count >= minimum else {
@@ -124,7 +147,6 @@ public enum UltraGridOpenSSLEncryption {
         guard tagStart >= cipherStart else {
             throw UltraGridCompatibilityError.truncatedPayload(byteCount: ciphertext.count)
         }
-        let key = SymmetricKey(data: md5Digest(Data(configuration.passphrase.utf8)))
         let sealedBox = try AES.GCM.SealedBox(
             nonce: try AES.GCM.Nonce(data: ciphertext[ivStart..<cipherStart]),
             ciphertext: ciphertext[cipherStart..<tagStart],

@@ -8,6 +8,7 @@ import Dispatch
 import Foundation
 
 /// Requires conformers to audioPCM, videoFrame operations for UltraGrid media providing.
+/// A paced session calls `audioPCM` and `videoFrame` from two threads at once.
 public protocol UltraGridMediaProviding {
     var providerReport: ExternalConnectorMediaProviderReport { get }
 
@@ -130,14 +131,7 @@ public struct UltraGridSyntheticMediaProvider: UltraGridMediaProviding {
             height: height,
             bitsPerPixel: bitsPerPixel
         )
-        var payload = Data(count: byteCount)
-        payload.withUnsafeMutableBytes { rawBuffer in
-            guard let bytes = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return }
-            for index in 0..<byteCount {
-                bytes[index] = UInt8(truncatingIfNeeded: index)
-            }
-        }
-        return payload
+        return LoLaVideoPayloadProvider.rampPayload(byteCount: byteCount, start: 0)
     }
 
     public func videoFrame(
@@ -163,8 +157,9 @@ protocol UltraGridMediaProviderLifecycle: ExternalConnectorLifecycle {
 
 final class UltraGridSessionMediaProvider:
     UltraGridMediaProviding,
+    ExternalConnectorDevicePacedAudio,
     UltraGridMediaProviderLifecycle {
-    private enum AudioSource {
+    enum AudioSource {
         case synthetic
         case fixture(Data)
         case coreAudio
@@ -188,7 +183,7 @@ final class UltraGridSessionMediaProvider:
         }
     }
 
-    private enum VideoSource {
+    enum VideoSource {
         case synthetic
         case fixture(Data)
         case avFoundationRaw8
@@ -217,7 +212,16 @@ final class UltraGridSessionMediaProvider:
     private let videoSource: VideoSource
     private let report: ExternalConnectorMediaProviderReport
     private var audioBridge: LoLaCoreAudioLiveBridge?
-    private var liveVideoSource: (any LoLaLiveRaw8VideoSource)?
+    /// Behind a lock: a video sender that did not return may still ask while the session stops.
+    private let liveVideoLock = NSLock()
+    private var storedLiveVideoSource: (any LoLaLiveRaw8VideoSource)?
+    private var liveVideoSource: (any LoLaLiveRaw8VideoSource)? {
+        get { liveVideoLock.withLock { storedLiveVideoSource } }
+        set { liveVideoLock.withLock { storedLiveVideoSource = newValue } }
+    }
+
+    /// Ends a wait for captured audio or video early.
+    var cancellation: LoLaSessionCancellation?
 
     init(configuration: ExternalConnectorSessionConfiguration) throws {
         self.configuration = configuration
@@ -293,11 +297,15 @@ final class UltraGridSessionMediaProvider:
             guard let audioBridge else {
                 throw ExternalConnectorSessionError.socketFailed("Core Audio UltraGrid provider was not started")
             }
-            if let payload = try audioBridge.nextLoLaAudioPayload(
-                until: deadlineNanoseconds.map(DispatchTime.init(uptimeNanoseconds:))
-                    ?? .now() + .seconds(1)
-            ) {
-                return payload
+            let captureDeadline = externalConnectorCaptureDeadline(sessionDeadlineNanoseconds: deadlineNanoseconds)
+            while let slice = externalConnectorWaitSlice(until: captureDeadline, cancellation: cancellation) {
+                if let payload = try audioBridge.nextLoLaAudioPayload(until: slice) {
+                    return payload
+                }
+                if slice == captureDeadline { break }
+            }
+            if cancellation?.isCancelled == true {
+                throw ExternalConnectorSessionStopped()
             }
             throw ExternalConnectorSessionError.socketFailed(
                 "Core Audio capture produced no UltraGrid audio payload before timeout"
@@ -332,13 +340,29 @@ final class UltraGridSessionMediaProvider:
         case let .fixture(data):
             return data
         case .avFoundationRaw8:
-            guard let payload = try liveVideoSource?.nextPayload(
-                until: try ultraGridProviderDeadlineDate(deadlineNanoseconds)
-            ) else {
-                throw LoLaVideoPayloadError.captureUnavailable
-            }
-            return payload
+            return try nextLivePayload(until: try ultraGridProviderDeadlineDate(deadlineNanoseconds))
         }
+    }
+
+    var devicePacesAudio: Bool {
+        if case .coreAudio = audioSource { return true }
+        return false
+    }
+
+    func takeLostAudioBlocks() -> Int { audioBridge?.takeSkippedPacketCount() ?? 0 }
+
+    func discardCapturedAudio() { audioBridge?.discardCapturedAudio() }
+
+    private func nextLivePayload(until deadline: Date) throws -> Data {
+        while cancellation?.isCancelled != true {
+            let slice = min(deadline, Date().addingTimeInterval(lolaSessionCancellationPollSeconds))
+            if let payload = try liveVideoSource?.nextPayload(until: slice) {
+                return payload
+            }
+            guard liveVideoSource != nil else { throw LoLaVideoPayloadError.captureUnavailable }
+            guard slice < deadline else { throw UltraGridNoVideoFrame() }
+        }
+        throw ExternalConnectorSessionStopped()
     }
 
     private func liveVideoConfiguration() -> ExternalConnectorSessionConfiguration {
@@ -353,7 +377,7 @@ final class UltraGridSessionMediaProvider:
         return liveConfiguration
     }
 
-    private static func audioSource(_ configuration: ExternalConnectorSessionConfiguration) throws -> AudioSource {
+    static func audioSource(_ configuration: ExternalConnectorSessionConfiguration) throws -> AudioSource {
         switch try parseExternalConnectorAudioCaptureSource(configuration) {
         case .synthetic:
             return .synthetic
@@ -364,7 +388,7 @@ final class UltraGridSessionMediaProvider:
         }
     }
 
-    private static func videoSource(_ configuration: ExternalConnectorSessionConfiguration) throws -> VideoSource {
+    static func videoSource(_ configuration: ExternalConnectorSessionConfiguration) throws -> VideoSource {
         if let value = configuration.videoCapture {
             if value.hasPrefix("fixture:") {
                 return .fixture(try parseFixtureBytes(value, field: "videoCapture"))

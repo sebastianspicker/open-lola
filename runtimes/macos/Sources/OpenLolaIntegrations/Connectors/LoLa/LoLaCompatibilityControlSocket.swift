@@ -22,17 +22,7 @@ func bindLoLaTransmitControlPort(
     socket: Int32,
     configuration: ExternalConnectorSessionConfiguration
 ) throws {
-    let bindErrno = try externalConnectorUdpBindErrno(
-        socket: socket,
-        host: configuration.localHost,
-        port: configuration.controlPort
-    )
-    if bindErrno == 0 {
-        return
-    }
-    throw ExternalConnectorSessionError.socketFailed(
-        "bind \(configuration.localHost):\(configuration.controlPort) errno \(bindErrno)"
-    )
+    try bindExternalConnectorUdp(socket: socket, host: configuration.localHost, port: configuration.controlPort)
 }
 
 func externalConnectorUdpBindErrno(

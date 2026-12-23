@@ -312,6 +312,8 @@ public struct DirectPeerSessionAVRuntimeMetrics: Codable, Equatable, Sendable {
     public var audioPayloadsDroppedByPlayoutQueue = 0
     public var audioPlayoutReanchors = 0
     public var audioUnexpectedPayloadTypes = 0
+    /// Adopted RTP sequence, timestamp or SSRC line changes; nil when the run did not measure them.
+    public var rtpDiscontinuities: Int?
     public var audioRXBuffer: RxBufferRuntimeSnapshot?
     public var audioPlayoutUnderruns = 0
     public var audioCallbackMaxMicroseconds = 0
@@ -359,6 +361,7 @@ public struct DirectPeerSessionAVRuntimeMetrics: Codable, Equatable, Sendable {
         case audioPayloadsDroppedByPlayoutQueue
         case audioPlayoutReanchors
         case audioUnexpectedPayloadTypes
+        case rtpDiscontinuities
         case audioRXBuffer
         case audioPlayoutUnderruns
         case audioCallbackMaxMicroseconds
@@ -428,6 +431,7 @@ forKey: .audioPayloadsDroppedBeforePlayout
         ) ?? 0
         audioPlayoutReanchors = try container.decodeIfPresent(Int.self, forKey: .audioPlayoutReanchors) ?? 0
         audioUnexpectedPayloadTypes = try container.decodeIfPresent(Int.self, forKey: .audioUnexpectedPayloadTypes) ?? 0
+        rtpDiscontinuities = try container.decodeIfPresent(Int.self, forKey: .rtpDiscontinuities)
         audioRXBuffer = try container.decodeIfPresent(RxBufferRuntimeSnapshot.self, forKey: .audioRXBuffer)
         audioPlayoutUnderruns = try container.decodeIfPresent(Int.self, forKey: .audioPlayoutUnderruns) ?? 0
         audioCallbackMaxMicroseconds = try container.decodeIfPresent(

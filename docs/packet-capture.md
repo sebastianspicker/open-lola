@@ -34,10 +34,16 @@ cooked-v2 link headers. It reports endpoints and frame occurrences, preludes,
 fragment counts, unique and duplicate bytes, flags, conflicts, malformed drops,
 and completeness.
 
+Audio packets are whole frames. They are counted per pair of endpoints under
+`audio`, with the first and newest sequence number, how many numbers were skipped,
+and how many packets came late or twice. Control messages are counted in
+`control_packets`. `malformed_drops` counts UDP payloads that are neither control
+messages nor valid media.
+
 Each new prelude starts a new occurrence, so fragments from different frames
 that reuse a wire ID are never merged into one complete frame. Input is capped
-at 256 MiB, one million packets, 4096 frame occurrences, and 256 PCAPNG
-interfaces.
+at 256 MiB, one million packets, 4096 frame occurrences besides audio, and 256
+PCAPNG interfaces.
 
 - A corrupt capture file fails the command.
 - Malformed media inside a readable capture is counted, and later valid traffic

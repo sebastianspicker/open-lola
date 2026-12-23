@@ -19,12 +19,13 @@ The driver must accept the exact width, height, pixel FourCC, and frame
 interval. If the driver substitutes anything, open fails with a negotiation
 mismatch instead of changing the session.
 
-The backend requests four MMAP buffers and accepts two to four, with at most
-1 GiB mapped in total. Waiting for a frame times out after a period derived
-from the frame rate. Polling runs in 25 ms slices, so a cancel from another
-thread ends a pending grab quickly. Every dequeued buffer with a valid index is
-queued again, even when the driver flags it as erroneous or validation or
-conversion fails.
+The backend requests four MMAP buffers and accepts two to 32, since a driver
+may need more than requested, with at most 128 MiB mapped in total. Waiting for
+a frame times out after a period derived from the frame rate. Polling runs in
+25 ms slices, so a cancel from another thread ends a pending grab quickly. A
+session whose camera delivers no frame for 3 s ends with a video backend
+error. Every dequeued buffer with a valid index is queued again, even when the
+driver flags it as erroneous or validation or conversion fails.
 
 Supported input formats:
 

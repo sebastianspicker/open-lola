@@ -100,20 +100,19 @@ public enum DirectPeerSessionSocketRunner {
         _ role: DirectPeerSessionManualRole,
         context: inout DirectPeerManualSocketRunContext
     ) throws {
+        var setup = DirectPeerSetupExchange(control: context.control, remote: context.remoteControl, role: role)
         switch role {
         case .initiator:
             try runManualInitiator(
                 runner: &context.runner,
-                control: context.control,
-                remoteControl: context.remoteControl,
+                setup: &setup,
                 packetCount: context.packetCount,
                 stopRequest: context.stopRequest
             )
         case .responder:
             try runManualResponder(
                 runner: &context.runner,
-                control: context.control,
-                remoteControl: context.remoteControl,
+                setup: &setup,
                 packetCount: context.packetCount,
                 stopRequest: context.stopRequest
             )
@@ -178,47 +177,16 @@ public enum DirectPeerSessionSocketRunner {
         )
     }
 
-    static func completeResponderControlHandshake(
-        runner: inout PeerSessionRunner,
-        control: DirectPeerSessionControlSocket,
-        remoteControl: SessionNetworkEndpoint
-    ) throws {
-        try send(try runner.beginHandshake(), from: control, to: remoteControl)
-        let proposal = try control.receiveMessage(
-            label: "session proposal",
-            expectedSource: remoteControl
-        )
-        guard let proposerCapabilities = runner.remoteCapabilities else {
-            throw DirectPeerSessionSocketRunnerError.missingRemoteCapabilities
-        }
-        try control.send(
-            try runner.acceptProposal(proposal, proposerCapabilities: proposerCapabilities),
-            to: remoteControl
-        )
-    }
-
     private static func runManualInitiator(
         runner: inout PeerSessionRunner,
-        control: DirectPeerSessionControlSocket,
-        remoteControl: SessionNetworkEndpoint,
+        setup: inout DirectPeerSetupExchange,
         packetCount: Int,
         stopRequest: DirectPeerSessionStopRequest?
     ) throws {
-        try send(try runner.beginHandshake(), from: control, to: remoteControl)
-        try runner.receiveControlMessages(try control.receiveMessages(
-            count: 2,
-            label: "responder handshake",
-            expectedSource: remoteControl
-        ))
-        try control.send(try runner.makeSessionProposal(), to: remoteControl)
-        try runner.receiveControlMessages([try control.receiveMessage(
-            label: "session accept",
-            expectedSource: remoteControl
-        )])
+        try completeInitiatorControlHandshake(runner: &runner, setup: &setup) { try $0.makeSessionProposal() }
         try finishManualSocketSession(
             runner: &runner,
-            control: control,
-            remoteControl: remoteControl,
+            setup: &setup,
             packetCount: packetCount,
             stopRequest: stopRequest
         )
@@ -226,25 +194,14 @@ public enum DirectPeerSessionSocketRunner {
 
     private static func runManualResponder(
         runner: inout PeerSessionRunner,
-        control: DirectPeerSessionControlSocket,
-        remoteControl: SessionNetworkEndpoint,
+        setup: inout DirectPeerSetupExchange,
         packetCount: Int,
         stopRequest: DirectPeerSessionStopRequest?
     ) throws {
-        try runner.receiveControlMessages(try control.receiveMessages(
-            count: 2,
-            label: "initiator handshake",
-            expectedSource: remoteControl
-        ))
-        try completeResponderControlHandshake(
-            runner: &runner,
-            control: control,
-            remoteControl: remoteControl
-        )
+        try completeResponderControlHandshake(runner: &runner, setup: &setup)
         try finishManualSocketSession(
             runner: &runner,
-            control: control,
-            remoteControl: remoteControl,
+            setup: &setup,
             packetCount: packetCount,
             stopRequest: stopRequest
         )
@@ -252,21 +209,12 @@ public enum DirectPeerSessionSocketRunner {
 
     private static func finishManualSocketSession(
         runner: inout PeerSessionRunner,
-        control: DirectPeerSessionControlSocket,
-        remoteControl: SessionNetworkEndpoint,
+        setup: inout DirectPeerSetupExchange,
         packetCount: Int,
         stopRequest: DirectPeerSessionStopRequest?
     ) throws {
-        try publishAndExchangeAudioMetadata(
-            runner: &runner,
-            control: control,
-            remoteControl: remoteControl
-        )
-        try startAndExchangeMediaStart(
-            runner: &runner,
-            control: control,
-            remoteControl: remoteControl
-        )
+        try publishAndExchangeAudioMetadata(runner: &runner, setup: &setup)
+        try startAndExchangeMediaStart(runner: &runner, setup: &setup)
         try exchangeTimingProbe(runner: &runner)
         try exchangeAudioPackets(runner: &runner, packetCount: packetCount, stopRequest: stopRequest)
     }

@@ -42,9 +42,12 @@ func integratedProfileReportApplyingRuntimeEvidence(
     applyProfileOptions(to: &report, configuration: configuration, evidence: evidence)
     applySubordinateEvidence(to: &report, evidence: evidence)
     applyBenchmarkRows(to: &report, configuration: configuration, evidence: evidence)
-    report.notes = "Measured partial M12 aggregate from supplied runtime reports. " +
-"Physical PASS still requires accepted audio, video, lighting/control, " +
-"and benchmark evidence."
+    // A failed input makes the whole aggregate fail, so the failure is written down instead of refused.
+    report.verdict = report.aggregateSubordinateVerdict == .fail ? .fail : .partial
+    report.notes = (integratedProfileRuntimeEvidenceIsMeasured(evidence)
+        ? "Measured partial M12 aggregate from supplied runtime reports. "
+        : "Synthetic M12 aggregate: none of the supplied reports was measured. ")
+        + "Physical PASS still requires accepted audio, video, lighting/control, and benchmark evidence."
     return report
 }
 
@@ -111,12 +114,14 @@ private func applyLightingControlProfileOption(
     to report: inout IntegratedProfileReport,
     lightingControl: LightingFixtureGateReport
 ) {
+    // Without a measured audio callback the report says nothing about what lighting costs.
+    guard let audioImpact = lightingControl.audioImpact else { return }
     mutateOption(
         IntegratedProfileOptionMutation(
             label: .audioLighting,
             sourceReportId: lightingControl.id,
             costReportId: lightingControl.id,
-            latencyCostMicroseconds: lightingControlProfileLatencyCost(lightingControl),
+            latencyCostMicroseconds: lightingControlProfileLatencyCost(audioImpact),
             verdict: lightingControl.verdict,
             notes: "Audio-lighting profile derived from supplied lighting fixture gate report."
         ),
@@ -130,6 +135,7 @@ private func applyFullMatrixProfileOption(
     integratedAv: IntegratedAvReport,
     lightingControl: LightingFixtureGateReport
 ) {
+    guard let audioImpact = lightingControl.audioImpact else { return }
     let matrixReportId = configuration.matrixReportIds[.audioVideoControl]
         ?? "m12-full-matrix-required"
     mutateOption(
@@ -137,8 +143,9 @@ private func applyFullMatrixProfileOption(
             label: .audioVideoLighting,
             sourceReportId: matrixReportId,
             costReportId: matrixReportId,
-            latencyCostMicroseconds: integratedAvProfileLatencyCost(integratedAv)
-                + lightingControlProfileLatencyCost(lightingControl),
+            latencyCostMicroseconds: integratedAvProfileLatencyCost(integratedAv).map {
+                $0 + lightingControlProfileLatencyCost(audioImpact)
+            },
             verdict: aggregateIntegratedProfileRuntimeVerdicts([
                 integratedAv.verdict,
                 lightingControl.verdict
@@ -149,19 +156,24 @@ private func applyFullMatrixProfileOption(
     )
 }
 
-private func integratedAvProfileLatencyCost(_ report: IntegratedAvReport) -> Double {
-    max(0, report.audio.integratedCallbackP99Microseconds - report.audio.baselineCallbackP99Microseconds)
+// Nil when the integrated A/V report sampled no audio callback: its cost is unknown, not zero.
+private func integratedAvProfileLatencyCost(_ report: IntegratedAvReport) -> Double? {
+    guard let integrated = report.audio.integratedCallbackP99Microseconds,
+          let baseline = report.audio.baselineCallbackP99Microseconds else {
+        return nil
+    }
+    return max(0, integrated - baseline)
 }
 
-private func lightingControlProfileLatencyCost(_ report: LightingFixtureGateReport) -> Double {
-    max(0, report.audioImpact.lightingCallbackP99Microseconds - report.audioImpact.baselineCallbackP99Microseconds)
+private func lightingControlProfileLatencyCost(_ audioImpact: LightingAudioImpactMetrics) -> Double {
+    max(0, audioImpact.lightingCallbackP99Microseconds - audioImpact.baselineCallbackP99Microseconds)
 }
 
 private struct IntegratedProfileOptionMutation {
     let label: IntegratedProfileLabel
     let sourceReportId: String
     let costReportId: String
-    let latencyCostMicroseconds: Double
+    let latencyCostMicroseconds: Double?
     let verdict: MeasurementVerdict
     let notes: String
 }

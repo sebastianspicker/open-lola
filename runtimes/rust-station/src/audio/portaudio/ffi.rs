@@ -1,3 +1,4 @@
+use super::policy::PaLifecycle;
 use super::*;
 use std::ffi::c_ulong;
 
@@ -40,6 +41,8 @@ pub(super) type PaOpenStream = unsafe extern "C" fn(
 pub(super) type PaCloseStream = unsafe extern "C" fn(*mut std::ffi::c_void) -> i32;
 pub(super) type PaStartStream = unsafe extern "C" fn(*mut std::ffi::c_void) -> i32;
 pub(super) type PaStopStream = unsafe extern "C" fn(*mut std::ffi::c_void) -> i32;
+pub(super) type PaGetStreamInfo =
+    unsafe extern "C" fn(*mut std::ffi::c_void) -> *const PaStreamInfo;
 pub(super) type PaStreamCallback = unsafe extern "C" fn(
     *const std::ffi::c_void,
     *mut std::ffi::c_void,
@@ -84,6 +87,15 @@ pub(super) struct PaHostApiInfo {
     pub(super) default_output_device: i32,
 }
 
+/// C layout copied from `portaudio.h`; `PaTime` is a double.
+#[repr(C)]
+pub(super) struct PaStreamInfo {
+    pub(super) struct_version: i32,
+    pub(super) input_latency: f64,
+    pub(super) output_latency: f64,
+    pub(super) sample_rate: f64,
+}
+
 #[repr(C)]
 pub(super) struct PaStreamParameters {
     pub(super) device: i32,
@@ -106,7 +118,6 @@ const _: () = {
 pub(super) struct PaFns {
     pub(super) path: PathBuf,
     pub(super) initialize: PaInitialize,
-    #[allow(dead_code)]
     pub(super) terminate: PaTerminate,
     pub(super) get_device_count: PaGetDeviceCount,
     pub(super) get_device_info: Option<PaGetDeviceInfo>,
@@ -116,7 +127,8 @@ pub(super) struct PaFns {
     pub(super) close_stream: PaCloseStream,
     pub(super) start_stream: PaStartStream,
     pub(super) stop_stream: PaStopStream,
-    pub(super) initialized: bool,
+    pub(super) get_stream_info: Option<PaGetStreamInfo>,
+    pub(super) lifecycle: PaLifecycle,
 }
 
 pub(super) struct PaBindings {
@@ -130,6 +142,7 @@ pub(super) struct PaBindings {
     close_stream: PaCloseStream,
     start_stream: PaStartStream,
     stop_stream: PaStopStream,
+    get_stream_info: Option<PaGetStreamInfo>,
 }
 
 impl PaFns {
@@ -146,12 +159,14 @@ impl PaFns {
             close_stream: bindings.close_stream,
             start_stream: bindings.start_stream,
             stop_stream: bindings.stop_stream,
-            initialized: false,
+            get_stream_info: bindings.get_stream_info,
+            lifecycle: PaLifecycle::default(),
         }
     }
 }
 
-/// Process-wide PA state: either failed permanently, or ready with leaked DLL.
+/// Process-wide PA state: the load failed (until the next retry), or ready with
+/// the leaked DLL.
 pub(super) enum PaGlobal {
     Failed(String),
     Ready(Box<PaFns>),
@@ -213,6 +228,7 @@ pub(super) fn bind_pa_symbols(lib: &Library) -> Result<PaBindings, String> {
         get_device_info: optional_symbol!(PaGetDeviceInfo, b"Pa_GetDeviceInfo\0"),
         get_host_api_info: optional_symbol!(PaGetHostApiInfo, b"Pa_GetHostApiInfo\0"),
         get_error_text: optional_symbol!(PaGetErrorText, b"Pa_GetErrorText\0"),
+        get_stream_info: optional_symbol!(PaGetStreamInfo, b"Pa_GetStreamInfo\0"),
     })
 }
 
@@ -266,25 +282,74 @@ pub(super) fn ensure_pa_ready_locked() -> Result<(), String> {
     match slot.as_mut() {
         Some(PaGlobal::Failed(e)) => Err(e.clone()),
         Some(PaGlobal::Ready(fns)) => {
-            if !fns.initialized {
-                // SAFETY: the surrounding PortAudio ownership and pointer checks establish the operation preconditions.
-                let code = unsafe { (fns.initialize)() };
-                if code < PA_NO_ERROR {
-                    let msg = error_text_fns(fns, code);
-                    let full = format!("Pa_Initialize: {msg}");
-                    *slot = Some(PaGlobal::Failed(full.clone()));
-                    return Err(full);
-                }
-                fns.initialized = true;
-            }
-            Ok(())
+            let (initialize, error_text) = (fns.initialize, fns.get_error_text);
+            fns.lifecycle
+                .ensure(|| initialize_locked(initialize, error_text))
         }
         None => Err("PortAudio global not initialized".into()),
     }
 }
 
+/// Clears a cached load or initialisation failure. Caller must hold `pa_lock`.
+pub(super) fn retry_pa_locked() {
+    let mut slot = pa_global().lock().unwrap_or_else(|e| e.into_inner());
+    match slot.as_mut() {
+        Some(PaGlobal::Ready(fns)) => fns.lifecycle.retry(),
+        Some(PaGlobal::Failed(_)) => *slot = None,
+        None => {}
+    }
+}
+
+/// Lets PortAudio list the devices present now, unless a stream is open.
+/// Caller must hold `pa_lock`.
+pub(super) fn refresh_pa_locked() -> Result<(), String> {
+    retry_pa_locked();
+    ensure_pa_loaded_locked()?;
+    let mut slot = pa_global().lock().unwrap_or_else(|e| e.into_inner());
+    match slot.as_mut() {
+        Some(PaGlobal::Failed(e)) => Err(e.clone()),
+        Some(PaGlobal::Ready(fns)) => {
+            let (initialize, terminate, error_text) =
+                (fns.initialize, fns.terminate, fns.get_error_text);
+            fns.lifecycle.refresh(
+                || {
+                    // SAFETY: the lifecycle calls this only after a successful
+                    // Pa_Initialize with no stream open; `pa_lock` is held, so
+                    // no other thread is inside PortAudio. Its only error is
+                    // "not initialised", which leaves nothing to undo.
+                    let _ = unsafe { terminate() };
+                },
+                || initialize_locked(initialize, error_text),
+            )
+        }
+        None => Err("PortAudio global not initialized".into()),
+    }
+}
+
+fn initialize_locked(
+    initialize: PaInitialize,
+    error_text: Option<PaGetErrorText>,
+) -> Result<(), String> {
+    // SAFETY: the symbol comes from the never-unloaded library, the caller
+    // holds `pa_lock`, and the lifecycle allows no second Pa_Initialize
+    // without a Pa_Terminate.
+    let code = unsafe { initialize() };
+    if code < PA_NO_ERROR {
+        Err(format!(
+            "Pa_Initialize: {}",
+            error_text_of(error_text, code)
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 pub(super) fn error_text_fns(fns: &PaFns, code: i32) -> String {
-    if let Some(f) = fns.get_error_text {
+    error_text_of(fns.get_error_text, code)
+}
+
+fn error_text_of(get_error_text: Option<PaGetErrorText>, code: i32) -> String {
+    if let Some(f) = get_error_text {
         // SAFETY: the surrounding PortAudio ownership and pointer checks establish the operation preconditions.
         let p = unsafe { f(code) };
         if !p.is_null() {

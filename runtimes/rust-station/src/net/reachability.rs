@@ -165,6 +165,26 @@ fn ping_executable() -> Option<&'static str> {
         .find(|path| std::path::Path::new(path).is_file())
 }
 
+/// The system ping's arguments for `os` (as in `std::env::consts::OS`). The
+/// per-reply wait is in milliseconds on Windows and macOS and in seconds elsewhere.
+#[doc(hidden)]
+pub fn ping_arguments(os: &str, timeout_ms: u32, count: u32, ip: &str) -> Vec<String> {
+    let (count_flag, wait_flag, wait) = match os {
+        "windows" => ("-n", "-w", timeout_ms),
+        "macos" => ("-c", "-W", timeout_ms),
+        _ => ("-c", "-W", timeout_ms.div_ceil(1000).max(1)),
+    };
+    [
+        count_flag,
+        &count.to_string(),
+        wait_flag,
+        &wait.to_string(),
+        ip,
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
 fn try_ping(
     host: &str,
     ip: &str,
@@ -172,75 +192,42 @@ fn try_ping(
     count: u32,
     resolved: &str,
 ) -> Option<ReachabilityResult> {
-    #[cfg(windows)]
-    let output = {
-        let timeout_s = ((timeout_ms as f64) / 1000.0).ceil().max(1.0) as u32;
-        Command::new(ping_executable()?)
-            .args(["-n", &count.to_string(), "-w", &timeout_ms.to_string(), ip])
-            .output()
-            .ok()
-            .or_else(|| {
-                let _ = timeout_s;
-                None
-            })
-    };
-    #[cfg(not(windows))]
-    let output = {
-        let timeout_s = ((timeout_ms as f64) / 1000.0).ceil().max(1.0) as u32;
-        Command::new(ping_executable()?)
-            .args(["-c", &count.to_string(), "-W", &timeout_s.to_string(), ip])
-            .output()
-            .ok()
-    };
-
-    let output = output?;
+    let output = Command::new(ping_executable()?)
+        .args(ping_arguments(std::env::consts::OS, timeout_ms, count, ip))
+        .output()
+        .ok()?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     Some(ping_result(
         host,
         resolved,
         count,
-        output.status.success(),
         &format!("{stdout}\n{stderr}"),
     ))
 }
 
-fn ping_result(
-    host: &str,
-    resolved: &str,
-    count: u32,
-    command_succeeded: bool,
-    text: &str,
-) -> ReachabilityResult {
+/// Only an echo reply in the output counts. The exit status does not: Windows
+/// reports success when a gateway answers "Destination host unreachable".
+#[doc(hidden)]
+pub fn ping_result(host: &str, resolved: &str, count: u32, text: &str) -> ReachabilityResult {
     let rtts: Vec<f64> = text.lines().filter_map(reply_rtt_ms).collect();
-
-    let received = if !rtts.is_empty() {
-        rtts.len() as u32
-    } else if command_succeeded {
-        count
-    } else {
-        0
-    };
-    let ok = received > 0 || command_succeeded;
+    // A reply whose time cannot be read still carries `TTL=`.
+    let received = text
+        .lines()
+        .filter(|line| line.contains("TTL=") || reply_rtt_ms(line).is_some())
+        .count() as u32;
+    let ok = received > 0;
     let rtt_ms = rtts.iter().cloned().fold(None, |acc: Option<f64>, v| {
         Some(acc.map(|a| a.min(v)).unwrap_or(v))
     });
-    let rtt_avg_ms = if rtts.is_empty() {
-        if ok {
-            Some(0.0)
-        } else {
-            None
-        }
-    } else {
-        Some(rtts.iter().sum::<f64>() / rtts.len() as f64)
-    };
+    let rtt_avg_ms = (!rtts.is_empty()).then(|| rtts.iter().sum::<f64>() / rtts.len() as f64);
     ReachabilityResult {
         ok,
         host: host.to_string(),
         rtt_ms,
         rtt_avg_ms,
         sent: count,
-        received: if ok { received.max(1) } else { 0 },
+        received,
         reason: if ok {
             String::new()
         } else {
@@ -316,7 +303,7 @@ mod tests {
 2 packets transmitted, 2 received, 0% packet loss, time 1001ms\n\
 rtt min/avg/max/mdev = 0.380/0.396/0.412/0.016 ms\n";
         assert_eq!(rtts(linux), vec![0.412, 0.380]);
-        let result = ping_result("h", "192.0.2.1", 2, true, linux);
+        let result = ping_result("h", "192.0.2.1", 2, linux);
         assert_eq!(result.received, 2);
         let macos = "64 bytes from 192.0.2.1: icmp_seq=0 ttl=64 time=1.5 ms\n";
         assert_eq!(rtts(macos), vec![1.5]);
@@ -336,7 +323,7 @@ Antwort von 192.0.2.1: Bytes=32 Zeit<1ms TTL=57\n\
 R\u{e9}ponse de 192.0.2.1 : octets=32 temps<1 ms TTL=57\n\
     Minimum = 1 ms, Maximum = 15 ms, Moyenne = 8 ms\n";
         assert_eq!(rtts(french), vec![15.0, 1.0]);
-        let result = ping_result("h", "192.0.2.1", 2, true, german);
+        let result = ping_result("h", "192.0.2.1", 2, german);
         assert_eq!(result.received, 2);
         assert_eq!(result.rtt_ms, Some(1.0));
         assert_eq!(result.rtt_avg_ms, Some(7.5));

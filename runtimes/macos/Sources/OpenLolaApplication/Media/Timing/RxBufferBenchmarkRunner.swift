@@ -53,9 +53,9 @@ public enum RxBufferBenchmarkRunner {
     private static func localReportIdentity() -> RxBufferBenchmarkReport.Identity {
         RxBufferBenchmarkReport.Identity(
             id: "m07-rx-buffer-local-benchmark-\(Int(Date().timeIntervalSince1970))",
-            title: "M07 RX buffer local benchmark",
+            title: "M07 RX buffer modelled benchmark",
             capturedAt: ISO8601DateFormatter().string(from: Date()),
-            evidenceKind: .localRuntime
+            evidenceKind: .modelled
         )
     }
 
@@ -92,9 +92,9 @@ public enum RxBufferBenchmarkRunner {
         RxBufferBenchmarkReport.Outcome(
             rows: rows,
             verdict: .partial,
-            notes: "Local runtime benchmark covers Direct, Small, Adaptive, and Stable/WAN RX " +
-                "buffer behavior under deterministic impairment. Physical PASS still requires " +
-                "same-route two-Mac RME measurements."
+            notes: "Modelled from a seeded impairment generator for Direct, Small, Adaptive, and Stable/WAN " +
+                "RX buffers: no packet was sent or received, and underruns were not simulated. Physical " +
+                "PASS still requires same-route two-Mac RME measurements."
         )
     }
 
@@ -135,11 +135,9 @@ public enum RxBufferBenchmarkRunner {
         let result = try RxImpairmentSimulator.run(
             profile: impairmentProfile(policy: policy, packetCount: packetCount, seed: seed)
         )
-        let impact = try impact(policy: policy, result: result)
-        let latePackets = latePacketCount(policy: policy, result: result)
+        let (impact, latePackets) = try impact(policy: policy, result: result)
         let lostPackets = result.summary.wholePacketLosses + result.summary.fragmentLosses
-        let underruns = max(0, latePackets + lostPackets - policy.targetPackets)
-        let oneWay = policy.latencyCostMicroseconds + result.summary.packetAge.p99Microseconds
+        let oneWay = impact.addedLatencyMicroseconds + result.summary.packetAge.p99Microseconds
         let timing = LatencyBenchmarkTimingMetrics(
             oneWayEstimateMicroseconds: oneWay,
             roundTripMicroseconds: oneWay * 2,
@@ -151,7 +149,7 @@ public enum RxBufferBenchmarkRunner {
             lossPercent: Double(lostPackets) / Double(result.summary.sentPackets) * 100
         )
         let faults = LatencyBenchmarkFaultMetrics(
-            underruns: underruns,
+            underruns: nil,
             overruns: 0,
             missedDeadlines: latePackets,
             droppedFrames: 0
@@ -165,7 +163,7 @@ public enum RxBufferBenchmarkRunner {
         let evidence = RxBufferBenchmarkRow.Evidence(
             physicalEvidence: false,
             fastestPassEligible: policy.fastestAudioPassEligible,
-            notes: "\(policy.profile.rawValue) RX buffer row from deterministic local runtime impairment."
+            notes: "\(policy.profile.rawValue) RX buffer row modelled from a deterministic impairment generator."
         )
         return RxBufferBenchmarkRow(
             profile: policy.profile,
@@ -203,14 +201,15 @@ public enum RxBufferBenchmarkRunner {
     private static func impact(
         policy: RxBufferPolicy,
         result: RxImpairmentSimulationResult
-    ) throws -> RxBufferBenchmarkImpact {
+    ) throws -> (impact: RxBufferBenchmarkImpact, latePackets: Int) {
         guard policy.profile == .adaptive else {
-            return RxBufferBenchmarkImpact(
+            let impact = RxBufferBenchmarkImpact(
                 profile: policy,
                 targetFramesOverTime: [policy.targetFrames],
                 targetChangeEvents: [],
                 impairmentSummary: result.summary
             )
+            return (impact, latePacketCount(policy: policy, result: result))
         }
         var controller = try RxBufferAdaptiveController(
             policy: policy,
@@ -220,8 +219,11 @@ public enum RxBufferBenchmarkRunner {
             lowJitterMicroseconds: 180
         )
         var targets = [policy.targetFrames]
+        var latePackets = 0
         for event in result.events where !event.duplicate {
+            // Late against the target in force when the packet arrived, not against the starting target.
             let late = event.packetAgeMicroseconds > controller.snapshot.latencyCostMicroseconds
+            latePackets += late ? 1 : 0
             let decision = controller.observe(.sample(
                 event.sequenceNumber,
                 jitterP99Microseconds: result.summary.jitter.p99Microseconds,
@@ -232,13 +234,14 @@ public enum RxBufferBenchmarkRunner {
                 targets.append(decision.targetFrames)
             }
         }
-        return RxBufferBenchmarkImpact(
+        let impact = RxBufferBenchmarkImpact(
             profile: policy,
             targetFramesOverTime: targets,
             targetChangeEvents: controller.targetChangeEvents,
             targetChangesInsideAudioCallback: controller.snapshot.targetChangesInsideAudioCallback,
             impairmentSummary: result.summary
         )
+        return (impact, latePackets)
     }
 
     private static func latePacketCount(

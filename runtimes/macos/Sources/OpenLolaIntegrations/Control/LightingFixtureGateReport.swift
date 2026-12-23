@@ -23,8 +23,9 @@ public struct LightingFixtureGateReportEvidence: Equatable, Sendable {
     public var policy: LightingSafetyPolicy
     public var probe: LightingProbeReport
     public var fixtureMetadata: LightingFixtureMetadataPolicy
-    public var audioImpact: LightingAudioImpactMetrics
-    public init(standards: [LightingProtocolStandardEvidence], workflow: LightingCueWorkflowEvidence? = nil, policy: LightingSafetyPolicy, probe: LightingProbeReport, fixtureMetadata: LightingFixtureMetadataPolicy, audioImpact: LightingAudioImpactMetrics) { self.standards = standards; self.workflow = workflow; self.policy = policy; self.probe = probe; self.fixtureMetadata = fixtureMetadata; self.audioImpact = audioImpact }
+    /// Absent when no audio callback was measured.
+    public var audioImpact: LightingAudioImpactMetrics?
+    public init(standards: [LightingProtocolStandardEvidence], workflow: LightingCueWorkflowEvidence? = nil, policy: LightingSafetyPolicy, probe: LightingProbeReport, fixtureMetadata: LightingFixtureMetadataPolicy, audioImpact: LightingAudioImpactMetrics? = nil) { self.standards = standards; self.workflow = workflow; self.policy = policy; self.probe = probe; self.fixtureMetadata = fixtureMetadata; self.audioImpact = audioImpact }
 }
 
 /// Serializes the complete lighting fixture gate evidence and its final verdict.
@@ -38,7 +39,8 @@ public struct LightingFixtureGateReport: ReportValidatingArtifact, PrettyJSONCod
     public var policy: LightingSafetyPolicy
     public var probe: LightingProbeReport
     public var fixtureMetadata: LightingFixtureMetadataPolicy
-    public var audioImpact: LightingAudioImpactMetrics
+    /// Absent when no audio callback was measured.
+    public var audioImpact: LightingAudioImpactMetrics?
     public var verdict: MeasurementVerdict
     public var notes: String
 
@@ -87,7 +89,7 @@ public struct LightingFixtureGateReport: ReportValidatingArtifact, PrettyJSONCod
         self.policy = try container.decode(LightingSafetyPolicy.self, forKey: .policy)
         self.probe = try container.decode(LightingProbeReport.self, forKey: .probe)
         self.fixtureMetadata = try container.decode(LightingFixtureMetadataPolicy.self, forKey: .fixtureMetadata)
-        self.audioImpact = try container.decode(LightingAudioImpactMetrics.self, forKey: .audioImpact)
+        self.audioImpact = try container.decodeIfPresent(LightingAudioImpactMetrics.self, forKey: .audioImpact)
         self.verdict = try container.decode(MeasurementVerdict.self, forKey: .verdict)
         self.notes = try container.decode(String.self, forKey: .notes)
     }

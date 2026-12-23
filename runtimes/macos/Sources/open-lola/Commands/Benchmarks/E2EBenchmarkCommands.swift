@@ -51,19 +51,37 @@ private func runE2EBenchmarkCommand(_ arguments: [String]) throws {
     try videoTransport.validate()
     try performanceAudit.validate()
 
-    let report = try E2EBenchmarkRunner.run(
-        configuration: configuration,
-        audioBenchmark: audioBenchmark,
-        integratedAv: integratedAv,
-        videoTransport: videoTransport,
-        performanceAudit: performanceAudit
-    )
+    let report: E2EBenchmarkReport
+    do {
+        report = try E2EBenchmarkRunner.run(
+            configuration: configuration,
+            audioBenchmark: audioBenchmark,
+            integratedAv: integratedAv,
+            videoTransport: videoTransport,
+            performanceAudit: performanceAudit
+        )
+    } catch let error as E2EBenchmarkRunConfigurationError {
+        throw CommandError.invalidArgument(e2eBenchmarkRefusal(error))
+    }
     try report.validate()
     try writeJSONData(try report.prettyJSONData(), to: configuration.outputPath)
     print("E2E benchmark report written: \(configuration.outputPath)")
     print("profiles: \(report.profiles.count)")
     print("impairments: \(report.impairments.count)")
     printVerdict(report.verdict)
+}
+
+private func e2eBenchmarkRefusal(_ error: E2EBenchmarkRunConfigurationError) -> String {
+    switch error {
+    case let .durationExceedsInputReports(requested, shortest, reportId):
+        return "--duration-seconds \(requested) is longer than the \(shortest) seconds that \(reportId) measured; "
+            + "pass at most \(shortest), or repeat that run for longer."
+    case let .latencyReportWithoutAudioMode(reportId):
+        return "latency report \(reportId) states no audio mode, so the audio format was not measured; "
+            + "use a latency report with mediaMode.audio."
+    default:
+        return "\(error)"
+    }
 }
 
 private func e2eBenchmarkInputData(path: String, label: String) throws -> Data {

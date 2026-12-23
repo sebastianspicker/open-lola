@@ -209,7 +209,7 @@ extension RealtimeAudioPacketHandoff {
     private mutating func recordInvalidReceiveDrop(start: UInt64) -> RealtimeAudioPacketReceiveResult {
         metricsState.droppedNetworkBlocks += 1
         updateRxBuffer { snapshot in
-            snapshot.lostPackets += 1
+            snapshot.addLostPackets(1)
         }
         depacketizationWindow.record(clock.elapsedMicroseconds(since: start))
         return .droppedInvalid
@@ -219,8 +219,8 @@ extension RealtimeAudioPacketHandoff {
         metricsState.latePackets += 1
         metricsState.droppedNetworkBlocks += 1
         updateRxBuffer { snapshot in
-            snapshot.latePackets += 1
-            snapshot.lostPackets += 1
+            snapshot.latePackets? += 1
+            snapshot.addLostPackets(1)
         }
         depacketizationWindow.record(clock.elapsedMicroseconds(since: start))
         return .droppedLate
@@ -239,8 +239,8 @@ extension RealtimeAudioPacketHandoff {
             metricsState.latePackets += 1
             metricsState.droppedNetworkBlocks += 1
             updateRxBuffer { snapshot in
-                snapshot.latePackets += 1
-                snapshot.lostPackets += 1
+                snapshot.latePackets? += 1
+                snapshot.addLostPackets(1)
             }
             updateMaximumBufferedBlocks()
             depacketizationWindow.record(clock.elapsedMicroseconds(since: start))
@@ -248,7 +248,7 @@ extension RealtimeAudioPacketHandoff {
         case .droppedFull, .droppedAhead:
             metricsState.droppedNetworkBlocks += 1
             updateRxBuffer { snapshot in
-                snapshot.overruns += 1
+                snapshot.overruns? += 1
             }
             updateMaximumBufferedBlocks()
             depacketizationWindow.record(clock.elapsedMicroseconds(since: start))
@@ -267,7 +267,7 @@ extension RealtimeAudioPacketHandoff {
         if case .silence = result {
             metricsState.outputUnderrunBlocks += 1
             updateRxBuffer { snapshot in
-                snapshot.underruns += 1
+                snapshot.underruns? += 1
             }
         }
         updateMaximumBufferedBlocks()
@@ -283,7 +283,7 @@ extension RealtimeAudioPacketHandoff {
     ) -> RealtimeAudioRingPushResult {
         metricsState.inputBlocks += 1
         switch captureResult.copyKind {
-        case .silent:
+        case .silent, .none:
             break
         case .direct:
             metricsState.directInputBlocks += 1
@@ -291,7 +291,6 @@ extension RealtimeAudioPacketHandoff {
             metricsState.remappedInputBlocks += 1
         case .invalid:
             metricsState.invalidInputBlocks += 1
-            metricsState.allocationWarnings += 1
         }
         if captureResult.result == .droppedInvalid {
             metricsState.droppedInputBlocks += 1
@@ -323,7 +322,7 @@ extension RealtimeAudioPacketHandoff {
         if packet.header.sequenceNumber > expected {
             let missing = packet.header.sequenceNumber - expected
             updateRxBuffer { snapshot in
-                snapshot.lostPackets += Int(min(missing, UInt64(Int.max)))
+                snapshot.addLostPackets(Int(min(missing, UInt64(Int.max))))
             }
             nextReceiveSequenceNumber = nextSequence(after: packet.header.sequenceNumber)
             return
@@ -332,9 +331,9 @@ extension RealtimeAudioPacketHandoff {
         lastBackwardReceiveSequenceNumber = packet.header.sequenceNumber
         updateRxBuffer { snapshot in
             if isDuplicateBackwardSequence {
-                snapshot.duplicatePackets += 1
+                snapshot.duplicatePackets? += 1
             } else {
-                snapshot.reorderedPackets += 1
+                snapshot.reorderedPackets? += 1
             }
         }
     }
@@ -405,5 +404,12 @@ extension RealtimeAudioPacketHandoff {
         }
         update(&rxBuffer)
         metricsState.rxBuffer = rxBuffer
+    }
+}
+
+private extension RxBufferRuntimeSnapshot {
+    /// Sequence numbers come from the network, so the loss count saturates instead of trapping.
+    mutating func addLostPackets(_ count: Int) {
+        lostPackets = lostPackets.map { saturatingOpenLolaCounterSum($0, count) }
     }
 }

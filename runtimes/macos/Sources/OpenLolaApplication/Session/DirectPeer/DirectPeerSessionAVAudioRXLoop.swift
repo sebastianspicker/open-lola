@@ -22,6 +22,8 @@ struct DirectPeerAudioRXLoopState {
     var aes67ClockMapper: DirectPeerAES67RTPHostTimeMapper
     var rawAudioReassembly: DirectPeerOpenLolaRawAudioReassemblyState
     var playoutFrameAnchor = DirectPeerRemotePlayoutFrameAnchor()
+    /// Device underruns up to the time the first remote payload is due; nil until one is queued.
+    var underrunBaselineBlocks: Int?
     /// Fixed session buffer for L24-to-float conversion.
     var aes67DecodeScratch = Data()
 }
@@ -37,6 +39,8 @@ struct DirectPeerRemotePlayoutFrameAnchor {
     private(set) var localBaseFrame: UInt64?
     private(set) var excessLatencyStreak = 0
     private var pendingReanchors = 0
+    private var playoutRingWasFull = false
+    private var countedCurrentPayload = false
 
     mutating func localFrame(
         remoteFrame: UInt64,
@@ -47,6 +51,7 @@ struct DirectPeerRemotePlayoutFrameAnchor {
         guard let mappedFrame = mappedLocalFrame(remoteFrame: remoteFrame) else {
             return reanchor(remoteFrame: remoteFrame, nextLocalOutputFrame: nextLocalOutputFrame)
         }
+        countedCurrentPayload = false
         switch directPeerPlayoutFramePlacement(
             mappedFrame: mappedFrame,
             nextLocalOutputFrame: nextLocalOutputFrame,
@@ -57,13 +62,29 @@ struct DirectPeerRemotePlayoutFrameAnchor {
             return reanchor(remoteFrame: remoteFrame, nextLocalOutputFrame: nextLocalOutputFrame)
         case .excessLatency:
             excessLatencyStreak += 1
+            countedCurrentPayload = true
             guard excessLatencyStreak < Self.excessLatencyPayloadLimit else {
                 return reanchor(remoteFrame: remoteFrame, nextLocalOutputFrame: nextLocalOutputFrame)
             }
             return mappedFrame
         case .onTime:
-            excessLatencyStreak = 0
+            // A ring that refused the block before this one is too far ahead as well.
+            guard playoutRingWasFull else {
+                excessLatencyStreak = 0
+                return mappedFrame
+            }
+            guard excessLatencyStreak < Self.excessLatencyPayloadLimit else {
+                return reanchor(remoteFrame: remoteFrame, nextLocalOutputFrame: nextLocalOutputFrame)
+            }
             return mappedFrame
+        }
+    }
+
+    /// Reports what the playout ring did with the block just mapped.
+    mutating func notePlayoutQueueResult(_ result: SPSCAtomicRingResult) {
+        playoutRingWasFull = result == .full
+        if playoutRingWasFull, !countedCurrentPayload {
+            excessLatencyStreak += 1
         }
     }
 
@@ -96,7 +117,24 @@ struct DirectPeerRemotePlayoutFrameAnchor {
         remoteBaseFrame = remoteFrame
         localBaseFrame = nextLocalOutputFrame
         excessLatencyStreak = 0
+        playoutRingWasFull = false
         return nextLocalOutputFrame
+    }
+}
+
+extension RxBufferProfile {
+    /// Blocks of the playout ring. A block is queued one target after its mapped frame, and the anchor lets
+    /// the mapped frame lead by target plus `excessLatencySlackBuffers` before it corrects, so the ring needs
+    /// at least 2 x highest target + slack + 2 blocks or it refuses blocks while the anchor still waits.
+    var directP2PAVPlayoutRingCapacityBlocks: Int {
+        switch self {
+        case .direct:
+            8
+        case .small:
+            12
+        case .adaptive, .stableWan:
+            directP2PAVRingCapacityBlocks
+        }
     }
 }
 
@@ -225,6 +263,9 @@ func runAudioRXLoop(
             state: &context.state,
             result: &context.result
         )
+    }
+    if context.result.rtpPacketsLost > 0 {
+        runner.audioTransport?.recordLostPackets(context.result.rtpPacketsLost)
     }
     state = context.state
     return context.result
@@ -411,7 +452,10 @@ private func decodeDirectPeerAES67Payload(
 ) throws -> Data? {
     do {
         let lostBefore = context.state.rtpValidator.lostPackets
+        let breaksBefore = context.state.rtpValidator.discontinuities + context.state.rtpValidator.ssrcChanges
         try context.state.rtpValidator.validate(packet)
+        context.result.rtpDiscontinuities += context.state.rtpValidator.discontinuities
+            + context.state.rtpValidator.ssrcChanges - breaksBefore
         let lostDelta = max(0, context.state.rtpValidator.lostPackets - lostBefore)
         context.result.rtpPacketsLost += lostDelta
         context.result.droppedBeforePlayout += lostDelta
@@ -437,16 +481,18 @@ private func decodeDirectPeerAES67Payload(
     }
 }
 
-private func queueDirectPeerAudioPayload(
+func queueDirectPeerAudioPayload(
     _ payload: DirectPeerAudioPlayoutPayload,
     audioGraph: DirectPeerRealtimeAudioGraph,
     state: inout DirectPeerAudioRXLoopState,
     result: inout DirectPeerAudioRXDrainResult
 ) {
+        let nextOutputFrame = audioGraph.nextOutputFrameSnapshot()
+        let targetFrames = audioGraph.playoutTargetFramesSnapshot()
         let localStartFrame = state.playoutFrameAnchor.localFrame(
             remoteFrame: payload.senderFrameIndex,
-            nextLocalOutputFrame: audioGraph.nextOutputFrameSnapshot(),
-            targetFrames: audioGraph.playoutTargetFramesSnapshot(),
+            nextLocalOutputFrame: nextOutputFrame,
+            targetFrames: targetFrames,
             framesPerBuffer: audioGraph.configuration.framesPerBuffer
         )
         result.playoutReanchors += state.playoutFrameAnchor.consumeReanchorCount()
@@ -455,12 +501,32 @@ private func queueDirectPeerAudioPayload(
             startFrame: localStartFrame,
             hostTimeNanoseconds: payload.senderHostTimeNanoseconds
         )
+        state.playoutFrameAnchor.notePlayoutQueueResult(queueResult)
         if queueResult == .stored {
             result.queuedForPlayout += 1
             result.latestHostTimeNanoseconds = payload.senderHostTimeNanoseconds
+            if state.underrunBaselineBlocks == nil {
+                state.underrunBaselineBlocks = directPeerUnderrunBaselineBlocks(
+                    audioGraph,
+                    framesUntilDue: localStartFrame &+ UInt64(targetFrames) &- nextOutputFrame,
+                    targetFrames: targetFrames
+                )
+            }
         } else {
             result.droppedByPlayoutQueue += 1
         }
+}
+
+/// The output blocks rendered before the first payload is due have nothing to play by design. The start frame
+/// follows a frame number from the network, so no more than the playout target is excused.
+private func directPeerUnderrunBaselineBlocks(
+    _ audioGraph: DirectPeerRealtimeAudioGraph,
+    framesUntilDue: UInt64,
+    targetFrames: Int
+) -> Int {
+    let excusedFrames = min(framesUntilDue, UInt64(max(0, targetFrames)))
+    let blocksUntilDue = excusedFrames / UInt64(max(1, audioGraph.configuration.framesPerBuffer))
+    return audioGraph.runtimeCounters().outputUnderrunBlocks + Int(blocksUntilDue)
 }
 
 private func isRecoverableOpenLolaRawAudioReceiveError(_ error: Error) -> Bool {

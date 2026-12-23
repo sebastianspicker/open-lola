@@ -326,6 +326,12 @@ extension NativeAppShellSurfaceValidationError: LocalizedError {
         case .unsafeVideoPacketBudget(let estimated, let maximum):
             "The video size is too large for raw UDP video: one frame needs about \(estimated) packets, "
                 + "but the selected profile allows \(maximum). Lower the video width or height, or use another profile."
+        case .selectedAudioInputUnavailable(let uid):
+            "The selected audio input \(uid) is not connected."
+        case .selectedAudioOutputUnavailable(let uid):
+            "The selected audio output \(uid) is not connected."
+        case .selectedVideoDeviceUnavailable(let id):
+            "The selected video device \(id) is not connected."
         default:
             String(describing: self)
         }

@@ -38,20 +38,51 @@ public struct DecodedAudioPlayoutSinkSnapshot: Equatable, Sendable {
     public var queuedBlocks: Int
     public var droppedBlocks: Int
     public var underrunBlocks: Int
+    /// Blocks left out to shorten a queue that stayed too long; neither lost nor faulty.
+    public var latencyCorrectionBlocks: Int
+    /// All zero unless blocks were queued with their sequence number.
+    package var sequence = DecodedAudioSequenceCounts()
 }
 
+/// Queues decoded blocks back to back. Like the direct-peer anchor, a sustained lead above the playout
+/// target plus slack is cut again, here by leaving one block out.
 struct DecodedAudioPlayoutFrameAnchor {
-    private(set) var nextFrame: UInt64?
+    static let excessLatencyPayloadLimit = 64
+    static let excessLatencySlackBuffers: UInt64 = 2
 
-    mutating func takeNextFrame(localOutputFrame: UInt64, frameCount: Int) -> UInt64 {
+    private(set) var nextFrame: UInt64?
+    var excessLatencyStreak = 0
+
+    /// Returns nil for the block that has to be left out.
+    mutating func takeNextFrame(localOutputFrame: UInt64, frameCount: Int, targetFrames: Int) -> UInt64? {
         let blockFrames = UInt64(max(1, frameCount))
         let earliestStart = saturatedDecodedAudioFrameSum(localOutputFrame, blockFrames)
         let startFrame = max(nextFrame ?? earliestStart, earliestStart)
+        let tolerance = saturatedDecodedAudioFrameSum(
+            UInt64(max(0, targetFrames)), blockFrames * Self.excessLatencySlackBuffers
+        )
+        if startFrame > saturatedDecodedAudioFrameSum(localOutputFrame, tolerance) {
+            excessLatencyStreak += 1
+            if excessLatencyStreak >= Self.excessLatencyPayloadLimit {
+                excessLatencyStreak = 0
+                return nil
+            }
+        } else {
+            excessLatencyStreak = 0
+        }
         nextFrame = saturatedDecodedAudioFrameSum(startFrame, blockFrames)
         return startFrame
     }
 
-    mutating func reset() { nextFrame = nil }
+    /// Leaves `frames` of the queue silent; a queue that has run dry is silent already.
+    mutating func skip(frames: Int) {
+        nextFrame = nextFrame.map { saturatedDecodedAudioFrameSum($0, UInt64(max(0, frames))) }
+    }
+
+    mutating func reset() {
+        nextFrame = nil
+        excessLatencyStreak = 0
+    }
 }
 
 private func saturatedDecodedAudioFrameSum(_ lhs: UInt64, _ rhs: UInt64) -> UInt64 {
@@ -61,6 +92,7 @@ private func saturatedDecodedAudioFrameSum(_ lhs: UInt64, _ rhs: UInt64) -> UInt
 package protocol DecodedAudioPlayoutTarget: AnyObject {
     var nextOutputFrameForPlayout: UInt64 { get }
     var outputUnderrunBlocksForPlayout: Int { get }
+    var playoutTargetFramesForPlayout: Int { get }
     func queuePlayoutForDecodedAudio(_ payload: Data, startFrame: UInt64, hostTimeNanoseconds: UInt64) -> SPSCAtomicRingResult
 }
 
@@ -82,6 +114,7 @@ public struct DecodedAudioPlayoutEnqueueOutcome: Equatable, Sendable {
 extension DirectPeerRealtimeAudioGraph: DecodedAudioPlayoutTarget {
     package var nextOutputFrameForPlayout: UInt64 { nextOutputFrameSnapshot() }
     package var outputUnderrunBlocksForPlayout: Int { runtimeCounters().outputUnderrunBlocks }
+    package var playoutTargetFramesForPlayout: Int { playoutTargetFramesSnapshot() }
     package func queuePlayoutForDecodedAudio(_ payload: Data, startFrame: UInt64, hostTimeNanoseconds: UInt64) -> SPSCAtomicRingResult {
         queuePlayoutPayload(payload, startFrame: startFrame, hostTimeNanoseconds: hostTimeNanoseconds)
     }
@@ -101,6 +134,10 @@ package final class DecodedAudioPlayoutSink: @unchecked Sendable {
     private var receivedBlocks = 0
     private var queuedBlocks = 0
     private var droppedBlocks = 0
+    private var latencyCorrectionBlocks = 0
+    private var sequenceGate = DecodedAudioSequenceGate()
+    /// Silence still owed that is shorter than one output block.
+    private var owedSilenceFrames = 0
 
     package init(target: DecodedAudioPlayoutTarget, outputRate: Int, channels: Int, framesPerBlock: Int) {
         self.target = target
@@ -122,12 +159,15 @@ package final class DecodedAudioPlayoutSink: @unchecked Sendable {
         accumulatorHead = 0
         resamplers.removeAll(keepingCapacity: true)
         frameAnchor.reset()
+        owedSilenceFrames = 0
         lock.unlock()
     }
 
+    /// A block with a `sequence` number is played in order; see `DecodedAudioSequenceGate`.
     @discardableResult
     package func enqueue(
         _ block: DecodedInterleavedPCM,
+        sequence: UInt32? = nil,
         hostTimeNanoseconds: UInt64
     ) throws -> DecodedAudioPlayoutEnqueueOutcome {
         let samples = try validatedFloats(block)
@@ -135,6 +175,10 @@ package final class DecodedAudioPlayoutSink: @unchecked Sendable {
         defer { lock.unlock() }
         guard started else { return .init() }
         receivedBlocks += 1
+        if let sequence {
+            guard let silentBlocks = sequenceGate.admit(sequence) else { return .init() }
+            leaveSilence(blocks: silentBlocks, framesPerSenderBlock: samples.count / channels, senderRate: block.sampleRateHertz)
+        }
         let resampler = resamplers[block.sampleRateHertz] ?? LoLaLinearPCMResampler(
             inputRate: block.sampleRateHertz, outputRate: outputRate, channels: channels
         )
@@ -146,10 +190,15 @@ package final class DecodedAudioPlayoutSink: @unchecked Sendable {
             let output = Array(accumulator[accumulatorHead..<(accumulatorHead + required)])
             accumulatorHead += required
             var candidateAnchor = frameAnchor
-            let start = candidateAnchor.takeNextFrame(
+            guard let start = candidateAnchor.takeNextFrame(
                 localOutputFrame: target.nextOutputFrameForPlayout,
-                frameCount: framesPerBlock
-            )
+                frameCount: framesPerBlock,
+                targetFrames: target.playoutTargetFramesForPlayout
+            ) else {
+                frameAnchor = candidateAnchor
+                latencyCorrectionBlocks += 1
+                continue
+            }
             if target.queuePlayoutForDecodedAudio(floatData(output), startFrame: start, hostTimeNanoseconds: hostTimeNanoseconds) == .stored {
                 // Dropped blocks must not reserve future output time: advancing
                 // the anchor on backpressure would turn each drop into silence.
@@ -157,6 +206,7 @@ package final class DecodedAudioPlayoutSink: @unchecked Sendable {
                 queuedBlocks += 1
                 outcome.queuedBlocks += 1
             } else {
+                frameAnchor.excessLatencyStreak = candidateAnchor.excessLatencyStreak
                 droppedBlocks += 1
                 outcome.droppedBlocks += 1
             }
@@ -171,10 +221,19 @@ package final class DecodedAudioPlayoutSink: @unchecked Sendable {
         return outcome
     }
 
+    /// Only moves the place of the next block: the output plays silence where nothing is queued.
+    private func leaveSilence(blocks: Int, framesPerSenderBlock: Int, senderRate: Int) {
+        guard blocks > 0 else { return }
+        owedSilenceFrames += (blocks * framesPerSenderBlock * outputRate + senderRate / 2) / senderRate
+        let frames = owedSilenceFrames / max(1, framesPerBlock) * framesPerBlock
+        owedSilenceFrames -= frames
+        frameAnchor.skip(frames: frames)
+    }
+
     package var snapshot: DecodedAudioPlayoutSinkSnapshot {
         lock.lock()
         defer { lock.unlock() }
-        return .init(receivedBlocks: receivedBlocks, queuedBlocks: queuedBlocks, droppedBlocks: droppedBlocks, underrunBlocks: target.outputUnderrunBlocksForPlayout)
+        return .init(receivedBlocks: receivedBlocks, queuedBlocks: queuedBlocks, droppedBlocks: droppedBlocks, underrunBlocks: target.outputUnderrunBlocksForPlayout, latencyCorrectionBlocks: latencyCorrectionBlocks, sequence: sequenceGate.counts)
     }
 
     private func validatedFloats(_ block: DecodedInterleavedPCM) throws -> [Float] {

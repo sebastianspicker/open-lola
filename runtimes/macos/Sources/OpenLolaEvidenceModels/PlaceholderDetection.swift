@@ -64,6 +64,19 @@ public enum PlaceholderDetection {
         )
     }
 
+    /// The lowercased words of a name, so that a match never sits inside a longer word.
+    public static func words(in value: String) -> Set<String> {
+        Set(value
+            .lowercased()
+            .split { !$0.isLetter && !$0.isNumber }
+            .map(String.init))
+    }
+
+    public static func namesRmeMadi(_ value: String) -> Bool {
+        let words = words(in: value)
+        return words.contains("rme") && (words.contains("madi") || words.contains("madiface"))
+    }
+
     static func normalize(_ value: String, trimWhitespace: Bool = true) -> String {
         let trimmed = trimWhitespace
             ? value.trimmingCharacters(in: .whitespacesAndNewlines)

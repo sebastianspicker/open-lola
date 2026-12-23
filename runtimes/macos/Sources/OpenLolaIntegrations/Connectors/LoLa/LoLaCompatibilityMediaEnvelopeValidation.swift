@@ -24,10 +24,13 @@ enum LoLaCompatibilityMediaEnvelopeValidation {
     /// prelude, or a frame cut off at the evidence boundary are ordinary
     /// observations, so they are counted and reported instead of failing the
     /// whole session.
+    ///
+    /// With `countingMalformed`, which live sessions use, a grammar fault is counted instead of thrown.
     @discardableResult
     static func validateReceivedFrames(
         _ encodedFrames: [Data],
-        configuration: ExternalConnectorSessionConfiguration
+        configuration: ExternalConnectorSessionConfiguration,
+        countingMalformed: Bool = false
     ) throws -> LoLaReceivedMediaValidationSummary {
         let expectedAudioPayloadByteCount = try LoLaCompatibilityMediaModel.audioPayloadByteCount(
             channels: configuration.channels
@@ -37,22 +40,28 @@ enum LoLaCompatibilityMediaEnvelopeValidation {
         var summary = LoLaReceivedMediaValidationSummary()
 
         for encodedFrame in encodedFrames {
-            let wireFrame = try LoLaCompatibilityWireFrame.decode(encodedFrame)
-            try validateMediaPorts(wireFrame, configuration: configuration)
-            let mediaPacket = try LoLaCompatibilityMediaCodec.decode(wireFrame.payload)
-            let stream = receivedStream(for: mediaPacket, wireFrame: wireFrame, configuration: configuration)
-            try validateStreamPort(stream, wireFrame: wireFrame, configuration: configuration)
-            switch stream {
-            case .audio:
-                try validateAudioDatagram(wireFrame.payload, expectedPayloadByteCount: expectedAudioPayloadByteCount)
-                summary.audioDatagrams += 1
-            case .video:
-                try validateVideoPacket(
-                    mediaPacket,
-                    videoPreludes: &videoPreludes,
-                    videoFragments: &videoFragments,
-                    summary: &summary
-                )
+            do {
+                let wireFrame = try LoLaCompatibilityWireFrame.decode(encodedFrame)
+                try validateMediaPorts(wireFrame, configuration: configuration)
+                let mediaPacket = try LoLaCompatibilityMediaCodec.decode(wireFrame.payload)
+                let stream = receivedStream(for: mediaPacket, wireFrame: wireFrame, configuration: configuration)
+                try validateStreamPort(stream, wireFrame: wireFrame, configuration: configuration)
+                switch stream {
+                case .audio:
+                    try validateAudioDatagram(wireFrame.payload, expectedPayloadByteCount: expectedAudioPayloadByteCount)
+                    summary.audioDatagrams += 1
+                case .video:
+                    summary.videoDatagrams = (summary.videoDatagrams ?? 0) + 1
+                    try validateVideoPacket(
+                        mediaPacket,
+                        videoPreludes: &videoPreludes,
+                        videoFragments: &videoFragments,
+                        summary: &summary
+                    )
+                }
+            } catch {
+                guard countingMalformed else { throw error }
+                summary.malformedDatagrams += 1
             }
         }
 
@@ -70,8 +79,13 @@ enum LoLaCompatibilityMediaEnvelopeValidation {
                 summary.incompleteVideoFrames += 1
             } catch LoLaCompatibilityMediaCodecError.duplicateFragment {
                 summary.incompleteVideoFrames += 1
+            } catch {
+                guard countingMalformed else { throw error }
+                summary.incompleteVideoFrames += 1
+                summary.malformedDatagrams += 1
             }
         }
+        summary.keptAudioDatagrams = summary.audioDatagrams
         return summary
     }
 
@@ -140,16 +154,24 @@ enum LoLaCompatibilityMediaEnvelopeValidation {
 }
 
 /// Frame-level completeness observed across one set of validated datagrams.
-struct LoLaReceivedMediaValidationSummary: Equatable, Sendable {
-    var audioDatagrams = 0
-    var completeVideoFrames = 0
-    var incompleteVideoFrames = 0
-    var orphanVideoFragments = 0
-    var duplicateVideoPreludes = 0
+public struct LoLaReceivedMediaValidationSummary: Codable, Equatable, Sendable {
+    /// In a live session, every audio datagram that was received, not only the kept ones.
+    public var audioDatagrams = 0
+    /// Like `audioDatagrams`, for video. Absent in older reports.
+    public var videoDatagrams: Int?
+    /// The audio datagrams that were kept and validated. Absent in older reports.
+    public var keptAudioDatagrams: Int?
+    public var completeVideoFrames = 0
+    public var incompleteVideoFrames = 0
+    public var orphanVideoFragments = 0
+    public var duplicateVideoPreludes = 0
+    /// Datagrams that failed a grammar check of a live session.
+    public var malformedDatagrams = 0
 
     var note: String {
-        "Validated \(audioDatagrams) audio datagram(s); video frames complete \(completeVideoFrames), "
+        "Validated \(keptAudioDatagrams ?? audioDatagrams) audio datagram(s); video frames complete \(completeVideoFrames), "
             + "incomplete \(incompleteVideoFrames), fragments without prelude \(orphanVideoFragments), "
             + "duplicate preludes \(duplicateVideoPreludes)."
+            + (malformedDatagrams > 0 ? " Unusable datagrams \(malformedDatagrams)." : "")
     }
 }

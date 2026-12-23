@@ -10,7 +10,7 @@ enum AppMenuActionPolicy {
             return AppRuntimeInputLock.lockedHelp
         }
         if sessionMode != .directMacPeer {
-            return "Switch to Direct Mac Peer mode to write a two-peer plan."
+            return "Switch to Local rehearsal to write a two-peer plan."
         }
         return nil
     }

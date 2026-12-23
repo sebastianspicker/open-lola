@@ -12,7 +12,14 @@ connector="${2:-${OPEN_LOLA_REFERENCE_PARITY_CONNECTOR:-all}}"
 open_lola_bin="${OPEN_LOLA_BIN:-$(open_lola_default_cli_binary)}"
 peer_host="${OPEN_LOLA_REFERENCE_PEER_HOST:-}"
 jacktrip_executable="${OPEN_LOLA_JACKTRIP_EXECUTABLE:-jacktrip}"
+ultragrid_executable="${OPEN_LOLA_ULTRAGRID_NATIVE_EXECUTABLE:-uv}"
 report="$output_dir/reference-peer-parity-gate.json"
+preflight_report="$output_dir/reference-peer-ultragrid-preflight.json"
+
+case "$connector" in
+  all | jacktrip | ultragrid | mvtp-ultragrid) ;;
+  *) fail "unknown connector: $connector (use all, jacktrip, ultragrid or mvtp-ultragrid)" ;;
+esac
 
 mkdir -p "$output_dir"
 
@@ -27,6 +34,18 @@ case "$connector" in
   all | jacktrip)
     if ! command -v "$jacktrip_executable" >/dev/null 2>&1 && [[ ! -x "$jacktrip_executable" ]]; then
       missing+=("JackTrip executable: $jacktrip_executable")
+    fi
+    ;;
+esac
+case "$connector" in
+  all | ultragrid | mvtp-ultragrid)
+    # The preflight tells UltraGrid's uv apart from the Python package manager of the same name.
+    if ! "$open_lola_bin" external-connector-executable-preflight-run \
+      --connector mvtp-ultragrid \
+      --ultragrid-executable "$ultragrid_executable" \
+      --output "$preflight_report" >/dev/null 2>&1 ||
+      ! python3 "$repo_root/tools/lib/extract-preflight-executable.py" "$preflight_report" >/dev/null 2>&1; then
+      missing+=("UltraGrid executable: $ultragrid_executable")
     fi
     ;;
 esac

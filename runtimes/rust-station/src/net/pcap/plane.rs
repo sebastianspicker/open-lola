@@ -65,14 +65,13 @@ impl RawMediaPlane {
         &self,
         peer_ip: Ipv4Addr,
         local_ip: Ipv4Addr,
-        audio_port: u16,
-        video_port: u16,
+        ports: &[u16],
         vlan_tag: Option<u16>,
     ) -> Result<String, String> {
-        if audio_port == 0 || video_port == 0 {
+        if ports.contains(&0) {
             return Err("media ports must be nonzero".into());
         }
-        let filter = capture_filter(peer_ip, local_ip, audio_port, video_port, vlan_tag);
+        let filter = capture_filter(peer_ip, local_ip, ports, vlan_tag);
         self.lib.set_filter(self.handle, &filter)?;
         Ok(filter)
     }
@@ -111,15 +110,23 @@ fn capture_device_order(
     }
 }
 
-fn capture_filter(
+/// The driver filter for the peer's packets on the media ports this side receives.
+#[doc(hidden)]
+pub fn capture_filter(
     peer_ip: Ipv4Addr,
     local_ip: Ipv4Addr,
-    audio_port: u16,
-    video_port: u16,
+    ports: &[u16],
     vlan_tag: Option<u16>,
 ) -> String {
     let vlan = vlan_tag.map_or_else(String::new, |tag| format!("vlan {tag} and "));
-    format!(
-        "{vlan}ip and src host {peer_ip} and dst host {local_ip} and (udp port {audio_port} or udp port {video_port})"
-    )
+    let mut ports = ports
+        .iter()
+        .map(|port| format!("udp port {port}"))
+        .collect::<Vec<_>>()
+        .join(" or ");
+    // No media uses port 0: a side that receives neither stream takes nothing.
+    if ports.is_empty() {
+        ports = "udp port 0".into();
+    }
+    format!("{vlan}ip and src host {peer_ip} and dst host {local_ip} and ({ports})")
 }

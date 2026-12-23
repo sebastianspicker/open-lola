@@ -1,7 +1,7 @@
 //! Station session orchestration (control + media + multi-SID + profiles).
 
 pub mod av_productivity;
-mod bounded;
+pub(crate) mod bounded;
 pub mod dual_recorder;
 pub mod emulate;
 pub mod error;

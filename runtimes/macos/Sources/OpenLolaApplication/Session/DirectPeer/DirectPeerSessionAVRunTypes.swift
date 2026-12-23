@@ -71,6 +71,7 @@ public enum DirectPeerSessionAVRuntimeError: Error, Equatable, Sendable {
     case avFoundationDeviceUnavailable(String)
     case avFoundationCaptureStartFailed(String)
     case avFoundationFrameUnavailable
+    case avFoundationFrameSizeMismatch(requestedWidth: Int, requestedHeight: Int, deliveredWidth: Int, deliveredHeight: Int)
     case invalidVideoFrameRate(Int)
     case unsupportedAudioCompressionShape(String)
     case unsafeRawVideoPacketBudget(estimatedFragmentsPerFrame: Int, maxFragmentsPerFrame: Int)

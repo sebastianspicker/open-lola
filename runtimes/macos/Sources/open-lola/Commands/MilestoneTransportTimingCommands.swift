@@ -91,7 +91,9 @@ private func runDriftPlcCommand(_ args: [String]) throws {
     )
     try writeValidatedReport(report, to: configuration.outputPath)
     print("drift-plc fixed-target report written: \(configuration.outputPath)")
-    print("duration-seconds: \(report.metrics.durationSeconds)")
+    let duration = report.metrics.durationSeconds.map(String.init) ?? "not measured"
+    print("duration-seconds: \(duration) (from the route report)")
+    print("values: modelled from the route report, not measured; no command measures drift yet, so this is never PASS")
     printVerdict(report.verdict)
 }
 

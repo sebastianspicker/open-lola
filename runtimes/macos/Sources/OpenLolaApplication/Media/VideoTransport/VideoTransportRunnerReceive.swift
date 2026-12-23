@@ -115,16 +115,20 @@ private func receiveVideoFragmentIfAvailable(
     context: inout VideoTransportRunContext,
     reassemblySignal: DispatchSemaphore? = nil
 ) throws -> Bool {
-    guard let data = try receiveVideoDatagramIfAvailable(
+    guard let datagram = try receiveVideoDatagramIfAvailable(
         socket: socketContext.socket,
-        configuration: configuration
+        maxPacketBytes: configuration.maxPacketBytes
     ) else {
         return false
     }
     let receivedAtNanoseconds = DispatchTime.now().uptimeNanoseconds
-    let decodedFragment = try VideoTransportFragment.decode(data)
-    let reassembled = try LatencyBenchmark.measure {
-        try context.reassembler.receive(decodedFragment)
+    guard !datagram.isTruncated else {
+        rejectVideoTransportDatagram(truncatedAt: configuration.maxPacketBytes, context: &context)
+        return true
+    }
+    guard let reassembled = reassembleVideoTransportDatagram(datagram.data, context: &context) else {
+        rejectVideoTransportDatagram(context: &context)
+        return true
     }
     context.reassemblyDurations.record(reassembled.durationMicroseconds)
     guard let packet = reassembled.value else {
@@ -152,76 +156,72 @@ private func receiveVideoFragmentIfAvailable(
     ) {
         recordVideoTransportRenderedFrame(streamID: rendered.streamID, states: &context.streamStates)
     }
-    context.frameAges.record(videoFrameAgeMicroseconds(
-        packet,
-        receivedAtNanoseconds: receivedAtNanoseconds,
-        syntheticFallbackNanoseconds: configuration.frameIntervalNanoseconds
-    ))
+    if socketContext.loopbackSelfProbe,
+       packet.timestampBasis == .hostUptimeNanoseconds,
+       receivedAtNanoseconds >= packet.timestampNanoseconds {
+        context.frameAges.record(Double(receivedAtNanoseconds - packet.timestampNanoseconds) / 1_000)
+    }
     return true
+}
+
+/// nil for anything the network may send that is not a fragment of a configured stream.
+private func reassembleVideoTransportDatagram(
+    _ data: Data,
+    context: inout VideoTransportRunContext
+) -> (value: VideoTransportPacket?, durationMicroseconds: Double)? {
+    do {
+        let fragment = try VideoTransportFragment.decode(data)
+        // Per-stream state downstream must not grow with stream numbers this run never sends.
+        guard context.streamStates.contains(where: { $0.streamID == fragment.streamID }) else { return nil }
+        let reassembled = try LatencyBenchmark.measure {
+            try context.reassembler.receive(fragment)
+        }
+        return (reassembled.value, reassembled.durationMicroseconds)
+    } catch {
+        return nil
+    }
+}
+
+private func rejectVideoTransportDatagram(
+    truncatedAt maxPacketBytes: Int? = nil,
+    context: inout VideoTransportRunContext
+) {
+    context.rejectedDatagrams = saturatingOpenLolaCounterSum(context.rejectedDatagrams, 1)
+    guard let maxPacketBytes, !context.loggedTruncation else { return }
+    context.loggedTruncation = true
+    logVideoTransportDatagramTruncationWarning(maxPacketBytes: maxPacketBytes)
 }
 
 private func receiveVideoDatagramIfAvailable(
     socket: Int32,
-    configuration: VideoTransportRunConfiguration
-) throws -> Data? {
-    guard let peekedByteCount = try peekVideoDatagramByteCountIfAvailable(
-        socket: socket,
-        byteCount: configuration.maxPacketBytes
-    ) else {
-        return nil
-    }
-    guard let data = try receiveDatagramIfAvailable(
-        socket: socket,
-        byteCount: configuration.maxPacketBytes
-    ) else {
-        return nil
-    }
-    if peekedByteCount > configuration.maxPacketBytes {
-        logVideoTransportDatagramTruncationWarning(maxPacketBytes: configuration.maxPacketBytes)
-    }
-    return data
-}
-
-private func peekVideoDatagramByteCountIfAvailable(
-    socket: Int32,
-    byteCount: Int
-) throws -> Int? {
-    var buffer = [UInt8](repeating: 0, count: byteCount)
+    maxPacketBytes: Int
+) throws -> (data: Data, isTruncated: Bool)? {
+    var buffer = [UInt8](repeating: 0, count: maxPacketBytes)
+    var flags: Int32 = 0
+    var savedErrno: Int32 = 0
     let received = buffer.withUnsafeMutableBytes { bytes in
-        recv(socket, bytes.baseAddress, byteCount, MSG_PEEK | MSG_TRUNC)
+        var vector = iovec(iov_base: bytes.baseAddress, iov_len: bytes.count)
+        return withUnsafeMutablePointer(to: &vector) { vectorPointer in
+            var message = msghdr()
+            message.msg_iov = vectorPointer
+            message.msg_iovlen = 1
+            let count = recvmsg(socket, &message, MSG_DONTWAIT)
+            savedErrno = errno
+            flags = message.msg_flags
+            return count
+        }
     }
-    let savedErrno = errno
     if received < 0 {
         if savedErrno == EAGAIN || savedErrno == EWOULDBLOCK {
             return nil
         }
         throw UdpPcmRouteProbeError.receiveFailed(savedErrno)
     }
-    return received
+    return (Data(buffer[0..<received]), flags & MSG_TRUNC != 0)
 }
 
 private func logVideoTransportDatagramTruncationWarning(maxPacketBytes: Int) {
-    let message = "warning: video transport UDP datagram reached configured maxPacketBytes "
-        + "(\(maxPacketBytes)); decode failure may indicate recv truncation\n"
+    let message = "warning: video transport UDP datagram is longer than the configured maxPacketBytes "
+        + "(\(maxPacketBytes)); it was rejected\n"
     FileHandle.standardError.write(Data(message.utf8))
-}
-
-private func videoFrameAgeMicroseconds(
-    _ packet: VideoTransportPacket,
-    receivedAtNanoseconds: UInt64,
-    syntheticFallbackNanoseconds: UInt64
-) -> Double {
-    switch packet.timestampBasis {
-    case .syntheticMonotonicNanoseconds:
-        return Double(syntheticFallbackNanoseconds) / 1_000
-    case .hostUptimeNanoseconds:
-        guard receivedAtNanoseconds >= packet.timestampNanoseconds else {
-            return 0
-        }
-        return Double(receivedAtNanoseconds - packet.timestampNanoseconds) / 1_000
-    case .avFoundationPresentationTimeNanoseconds:
-        return Double(syntheticFallbackNanoseconds) / 1_000
-    case .remoteRTP90kNanoseconds:
-        return Double(syntheticFallbackNanoseconds) / 1_000
-    }
 }

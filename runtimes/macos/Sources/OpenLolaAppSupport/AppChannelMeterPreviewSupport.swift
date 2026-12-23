@@ -109,10 +109,10 @@ enum AppChannelMeterEmptyStatePolicy {
 
 enum AppChannelMeterVisibilityPolicy {
     static func showsMeters(
-        phase: AppExecutionPhase,
         audioPreviewEnabled: Bool,
-        audioPreviewPhase: AppPreviewReceiverState.Phase = .idle
+        audioPreviewPhase: AppPreviewReceiverState.Phase,
+        channelCount: Int
     ) -> Bool {
-        audioPreviewEnabled && audioPreviewPhase == .active
+        audioPreviewEnabled && audioPreviewPhase == .active && channelCount > 0
     }
 }

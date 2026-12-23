@@ -8,7 +8,7 @@ const sections = {
 const state = {
   phase: 'Setup', armed: false, checking: false, ready: false, blocked: false, section: 'session',
   config: { peer: '192.0.2.20', input: 'Studio Input 64ch', output: 'Studio Output 64ch', scenario: 'ready' },
-  result: 'Readiness has not been checked.', recording: false, preview: false, messages: [], revision: 0
+  result: 'Readiness has not been checked.', preview: false, revision: 0
 };
 const phases = ['Setup', 'Ready', 'Live', 'Review'];
 const $ = selector => document.querySelector(selector);
@@ -103,7 +103,7 @@ function fillSection() {
     $('#next-action').dataset.go = target;
   }
   if ($('#setup-form')) bindSetup();
-  if ($('#chat-form')) bindMonitor();
+  if ($('#preview-state')) updatePreview();
   if ($('#review-state')) $('#review-state').textContent = state.phase === 'Review' ? 'Simulation stopped. No real media was sent, received, or recorded.' : 'No completed rehearsal to review yet. Stop a running simulation to enter Review.';
 }
 
@@ -193,39 +193,8 @@ function checkReadiness() {
   }, 450);
 }
 
-function renderMessages() {
-  $('#chat-empty').hidden = state.messages.length > 0;
-  $('#chat-messages').replaceChildren();
-  state.messages.forEach(message => {
-    const item = document.createElement('li');
-    item.textContent = `You · local only: ${message}`;
-    $('#chat-messages').append(item);
-  });
-}
-
-function updateRecording() {
-  $('#record').disabled = state.phase !== 'Live';
-  $('#record').setAttribute('aria-pressed', String(state.recording));
-  $('#record').textContent = state.recording ? 'Stop recording simulation' : 'Start recording simulation';
-  $('#record-state').textContent = state.phase !== 'Live' ? 'Start the session simulation to rehearse recording.' : state.recording ? 'Recording simulation active. No file is written.' : 'No recording simulation active.';
+function updatePreview() {
   $('#preview-state').textContent = `Preview ${state.preview ? 'on' : 'off'} · fixture only; no decoded remote media`;
-}
-
-function bindMonitor() {
-  updateRecording();
-  renderMessages();
-  $('#record').addEventListener('click', () => {
-    state.recording = !state.recording;
-    updateRecording();
-  });
-  $('#chat-form').addEventListener('submit', event => {
-    event.preventDefault();
-    const message = $('#chat-message').value.trim();
-    if (!message) return;
-    state.messages.push(message);
-    $('#chat-message').value = '';
-    renderMessages();
-  });
 }
 
 function runAction(action) {
@@ -236,10 +205,9 @@ function runAction(action) {
     state.result = 'Rehearsal stopped. Check readiness again before arming.';
     state.armed = false;
     state.ready = false;
-    state.recording = false;
   } else if (action === 'Toggle preview') {
     state.preview = !state.preview;
-    updateRecording();
+    updatePreview();
     return;
   } else {
     announce(`${action} simulated. No device, media, network, or filesystem action occurred.`);
@@ -255,21 +223,13 @@ document.addEventListener('click', event => {
   const destination = button.dataset.section || button.dataset.go;
   if (destination) {
     renderSection(destination, true, 'push');
-    $('#sidebar').classList.remove('open');
-    $('.mobile-nav').setAttribute('aria-expanded', 'false');
   }
   if (button.dataset.action) runAction(button.dataset.action);
 });
-$('.mobile-nav').addEventListener('click', () => {
-  const open = $('#sidebar').classList.toggle('open');
-  $('.mobile-nav').setAttribute('aria-expanded', String(open));
-});
-document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && $('#sidebar').classList.contains('open')) {
-    $('#sidebar').classList.remove('open');
-    $('.mobile-nav').setAttribute('aria-expanded', 'false');
-    $('.mobile-nav').focus();
-  }
+// The address names the workspace, so the skip link moves the focus without changing it.
+$('.skip-link').addEventListener('click', event => {
+  event.preventDefault();
+  $('#workspace').focus();
 });
 window.addEventListener('popstate', () => renderSection(location.hash.slice(1), true, 'none'));
 renderSection(location.hash.slice(1));

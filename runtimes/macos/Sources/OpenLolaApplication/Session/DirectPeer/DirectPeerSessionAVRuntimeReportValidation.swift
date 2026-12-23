@@ -145,6 +145,10 @@ func validateAVRuntimeAudioPayloadMetrics(_ metrics: DirectPeerSessionAVRuntimeM
         metrics.audioUnexpectedPayloadTypes,
         "avRuntime.runtimeMetrics.audioUnexpectedPayloadTypes"
     )
+    try requireDirectPeerSessionNonNegative(
+        metrics.rtpDiscontinuities ?? 0,
+        "avRuntime.runtimeMetrics.rtpDiscontinuities"
+    )
     try metrics.audioRXBuffer?.validate()
 }
 

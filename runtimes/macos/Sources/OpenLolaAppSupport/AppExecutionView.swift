@@ -225,6 +225,7 @@ struct AppCommandReviewBlock: View {
                 .buttonStyle(.plain)
                 .appCompactToolButtonHitTarget()
                 .help("Copy exact command")
+                .accessibilityLabel("Copy \(title)")
             }
             if let copyFeedback {
                 AppCopyFeedbackText(feedback: copyFeedback)

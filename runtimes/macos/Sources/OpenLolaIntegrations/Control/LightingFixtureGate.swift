@@ -4,6 +4,7 @@ import OpenLolaEvidenceModels
 import OpenLolaTransport
 import OpenLolaMediaPlatform
 // Centralizes lighting protocols, network restrictions, gate states, and block reasons so output authorization remains fail-closed.
+import Darwin
 import Foundation
 
 /// Defines the LightingControlProtocol contract used to negotiate behavior across read-only control integration.
@@ -17,6 +18,15 @@ public enum LightingControlProtocol: String, Codable, Equatable, Sendable {
             5_568
         case .artNet:
             6_454
+        }
+    }
+
+    public var universes: ClosedRange<Int> {
+        switch self {
+        case .sacn:
+            1...63_999
+        case .artNet:
+            0...32_767
         }
     }
 }
@@ -86,6 +96,50 @@ public enum LightingNetworkMode: String, Codable, Equatable, Sendable {
     public var isSharedOrUnbounded: Bool {
         self == .campusNetwork || self == .limitedBroadcast
     }
+
+    /// Whether the destination is an IPv4 address of the kind this mode names.
+    func fits(destinationAddress: String) -> Bool {
+        guard let kind = lightingDestinationKind(destinationAddress) else { return false }
+        switch self {
+        case .loopbackUnicast:
+            return kind == .loopback
+        case .isolatedUnicast, .campusNetwork:
+            return kind == .unicast
+        case .isolatedMulticast:
+            return kind == .multicast
+        case .directedBroadcast:
+            return kind == .directedBroadcast
+        case .limitedBroadcast:
+            return kind == .limitedBroadcast
+        }
+    }
+}
+
+private enum LightingDestinationKind {
+    case loopback
+    case multicast
+    case limitedBroadcast
+    case directedBroadcast
+    case unicast
+}
+
+/// Nil for anything that is not a usable dotted IPv4 address.
+private func lightingDestinationKind(_ address: String) -> LightingDestinationKind? {
+    var parsed = in_addr()
+    guard inet_pton(AF_INET, address, &parsed) == 1 else { return nil }
+    let value = UInt32(bigEndian: parsed.s_addr)
+    if value == .max { return .limitedBroadcast }
+    switch value >> 24 {
+    case 0, 240...255:
+        return nil
+    case 127:
+        return .loopback
+    case 224...239:
+        return .multicast
+    default:
+        // Without a netmask only an address ending in .255 can be taken for a directed broadcast.
+        return value & 0xff == 0xff ? .directedBroadcast : .unicast
+    }
 }
 
 /// Records whether the lighting gate is ready, blocked, or awaiting evidence.
@@ -104,6 +158,7 @@ public enum LightingGateBlockReason: String, Codable, Equatable, Sendable {
     case networkNotIsolated
     case outputNotArmed
     case universeNotAllowed
+    case destinationNotAllowed
     case broadcastNotAllowed
     case multicastNotAllowed
     case requestNotAllowed
@@ -288,6 +343,8 @@ public struct LightingSafetyPolicy: Codable, Equatable, Sendable {
             (outputNotArmed, .outputNotArmed),
             (!failurePolicy.isComplete, .failurePolicyIncomplete),
             (!hasAllowedUniverse(for: request), .universeNotAllowed),
+            (!request.protocolName.universes.contains(request.universe), .universeNotAllowed),
+            (!request.networkMode.fits(destinationAddress: request.destinationAddress), .destinationNotAllowed),
             (broadcastBlocked(for: request), .broadcastNotAllowed),
             (multicastBlocked(for: request), .multicastNotAllowed),
             (!hasAllowedRequest(request), .requestNotAllowed)
@@ -350,6 +407,7 @@ private func lightingGateState(for reason: LightingGateBlockReason) -> LightingG
         .blackout
     case .networkNotIsolated,
          .universeNotAllowed,
+         .destinationNotAllowed,
          .broadcastNotAllowed,
          .multicastNotAllowed,
          .requestNotAllowed:

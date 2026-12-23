@@ -1,23 +1,23 @@
-use super::control::{
-    build_session_control, recv_control_until, send_control_datagram,
-    send_control_datagram_or_drop, validate_incoming_control, QuickconnAckCache,
-};
+#[cfg(test)]
+use super::control::build_session_control;
+use super::control::QuickconnAckCache;
 use super::media::SessionMediaTransport;
 use super::{SessionOptions, SessionResult};
 use crate::config::{MediaTransportKind, StationSettings};
 use crate::net::Udp;
-use crate::protocol::{
-    decode_mesg, MediaSettings as ProtocolMediaSettings, MESG_CHECKLOLASTATUS_ACK,
-    MESG_QUICKCONN_ACK, MESG_REJECT,
-};
-use crate::station::bounded::push_bounded;
+#[cfg(test)]
+use crate::protocol::decode_mesg;
+use crate::protocol::MediaSettings as ProtocolMediaSettings;
 use crate::station::sync::lock_unpoison;
 use crate::station::SessionError;
+#[cfg(test)]
 use serde_json::Value;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod admission;
+mod cleanup;
 mod handshake;
 mod listen;
 #[cfg(test)]
@@ -26,14 +26,19 @@ mod listen_tests;
 #[cfg(test)]
 #[path = "peer/negotiation_tests.rs"]
 mod negotiation_tests;
+mod reject;
 mod relay;
 
+use admission::{listener_negotiation_deadline, negotiate_peer_with, waits_on};
+#[cfg(test)]
+use admission::{listener_timeout_message, negotiate_peer, peer_ack_media};
+use cleanup::ListenerControlCleanup;
 use handshake::pump_peer_control;
 #[cfg(test)]
 use handshake::pump_peer_control_from;
-use handshake::{quickconn_capabilities, record_received, record_sent, video_negotiated};
-
-const INITIAL_NEGOTIATION_KINDS: &[&str] = &["/MESG_CHECKLOLASTATUS", "/MESG_QUICKCONN"];
+#[cfg(test)]
+use reject::peer_rejection_reason;
+use reject::wait_on_after_rejection;
 
 #[derive(Clone, Copy)]
 pub(super) struct PeerPorts {
@@ -137,16 +142,15 @@ fn peer_session_body_with_sockets(
     let media_timeout = if options.persistent { 0.1 } else { to };
     SessionError::from_socket_timeout(audio.set_timeout(media_timeout))?;
     SessionError::from_socket_timeout(video.set_timeout(media_timeout))?;
-    let negotiation = negotiate_peer(
-        &settings,
-        &options,
-        &shared,
-        &ctrl,
-        listener_negotiation_deadline(&options, Duration::from_secs_f64(to)),
-    )?;
-    let Some(negotiation) = negotiation else {
+    let Some((negotiation, npcap)) = admit_peer(&settings, &options, &shared, &ctrl, ports, to)?
+    else {
         return Ok(());
     };
+    let listens = options.peer_mode.eq_ignore_ascii_case("listen");
+    let mut cleanup = ListenerControlCleanup::new(&settings, &ctrl, negotiation.addr, &shared);
+    if !listens {
+        cleanup.disarm();
+    }
     if receive_peer_control_extras(
         &ctrl,
         &settings,
@@ -155,15 +159,18 @@ fn peer_session_body_with_sockets(
         &negotiation.ack,
         negotiation.addr,
     )? {
+        cleanup.disarm();
         return Ok(());
     }
     ctrl.set_timeout(0.001)
         .map_err(|error| SessionError::Transport(error.to_string()))?;
     let packet_size = settings.network.video_packet_size as usize;
     let n_frames = options.stream_frames.max(1);
-    let mut media_transport =
-        open_peer_media_transport(&settings, &options, audio, video, negotiation.addr, ports)?;
-    if options.peer_mode.eq_ignore_ascii_case("listen") {
+    let mut media_transport = match npcap {
+        Some(transport) => transport,
+        None => open_peer_udp_transport(&options, audio, video, negotiation.addr, ports)?,
+    };
+    if listens {
         return run_listen_peer_media(
             &settings,
             &options,
@@ -174,6 +181,7 @@ fn peer_session_body_with_sockets(
             packet_size,
             n_frames,
             &mut media_transport,
+            &mut cleanup,
         );
     }
     relay::run_peer_relay(
@@ -195,222 +203,42 @@ struct PeerNegotiation {
     ack: QuickconnAckCache,
 }
 
-/// A persistent listener waits for its peer until the operator cancels it;
-/// its receive loop polls cancellation every 10 ms. Finite diagnostic runs
-/// keep the caller's timeout.
-fn listener_negotiation_deadline(options: &SessionOptions, timeout: Duration) -> Instant {
-    let now = Instant::now();
-    if options.persistent {
-        return now
-            .checked_add(Duration::from_secs(365 * 86_400))
-            .unwrap_or(now + timeout);
-    }
-    now + timeout
-}
+/// The accepted peer and the raw plane opened for it, if one was asked for.
+type AdmittedPeer = (PeerNegotiation, Option<SessionMediaTransport>);
 
-fn negotiate_peer(
+/// Waits for a peer this station accepts; `None` once a refusal ended the wait.
+fn admit_peer(
     settings: &StationSettings,
     options: &SessionOptions,
     shared: &Arc<Mutex<SessionResult>>,
     control_socket: &Udp,
-    deadline: Instant,
-) -> Result<Option<PeerNegotiation>, SessionError> {
-    negotiate_peer_with(settings, options, shared, control_socket, deadline, || {
-        super::preflight::preflight_devices(settings, options)
-    })
-}
-
-/// `negotiate_peer` with an injectable device preflight. A device that cannot open is
-/// refused with a REJECT carrying the reason instead of an ACK followed by DISCONNECT.
-fn negotiate_peer_with(
-    settings: &StationSettings,
-    options: &SessionOptions,
-    shared: &Arc<Mutex<SessionResult>>,
-    control_socket: &Udp,
-    deadline: Instant,
-    preflight: impl FnOnce() -> Result<(), SessionError>,
-) -> Result<Option<PeerNegotiation>, SessionError> {
-    let (mut message, mut addr) = recv_peer_control_until(
-        control_socket,
-        settings,
-        options,
-        None,
-        deadline,
-        INITIAL_NEGOTIATION_KINDS,
-    )?;
-    let control_peer = addr;
-    record_received(shared, &message.name);
-    // The initiator re-sends an unanswered status check. Every repeat is
-    // acknowledged again so a lost acknowledgement cannot stall the handshake.
-    while message.name == "/MESG_CHECKLOLASTATUS" {
-        acknowledge_status(control_socket, settings, shared, addr)?;
-        (message, addr) = recv_peer_control_until(
-            control_socket,
+    ports: PeerPorts,
+    timeout: f64,
+) -> Result<Option<AdmittedPeer>, SessionError> {
+    let deadline = listener_negotiation_deadline(options, Duration::from_secs_f64(timeout));
+    let mut npcap = None;
+    loop {
+        let preflight = || {
+            super::preflight::preflight_devices(settings, options)?;
+            npcap = open_peer_npcap_transport(settings, options, ports)?;
+            Ok(())
+        };
+        match negotiate_peer_with(
             settings,
             options,
-            Some(control_peer),
-            deadline,
-            INITIAL_NEGOTIATION_KINDS,
-        )?;
-        record_received(shared, &message.name);
-    }
-    if message.name != "/MESG_QUICKCONN" {
-        return Err(SessionError::ControlHandshake(format!(
-            "peer expected QUICKCONN got {}",
-            message.name
-        )));
-    }
-    let capabilities = match quickconn_capabilities(&message, options) {
-        Ok(capabilities) => capabilities,
-        Err(error) => {
-            let reason = format!("invalid media settings: {error}");
-            reject_peer(control_socket, settings, shared, addr, &reason)?;
-            return Ok(None);
-        }
-    };
-    lock_unpoison(shared).capabilities = capabilities.clone();
-    if let Some(reason) = peer_rejection_reason(settings, options, &capabilities) {
-        reject_peer(control_socket, settings, shared, addr, reason)?;
-        return Ok(None);
-    }
-    if let Err(error) = preflight() {
-        // The peer gets a fixed ASCII reason; the device detail (names, links) stays local.
-        reject_peer_with_detail(
-            control_socket,
-            settings,
             shared,
-            addr,
-            "device unavailable",
-            &format!("device unavailable: {error}"),
-        )?;
-        return Ok(None);
-    }
-    let ack_media = peer_ack_media(&capabilities);
-    let ack = build_session_control(
-        settings,
-        MESG_QUICKCONN_ACK,
-        &settings.network.local_ip,
-        &settings.network.remote_ip,
-        "",
-        Some(&ack_media),
-    )
-    .map_err(|error| SessionError::ControlHandshake(error.to_string()))?;
-    send_control_datagram(control_socket, &ack, addr)?;
-    record_sent(shared, "/MESG_QUICKCONN_ACK");
-    Ok(Some(PeerNegotiation {
-        addr,
-        ack_media,
-        ack: QuickconnAckCache::new(ack),
-    }))
-}
-
-fn acknowledge_status(
-    control_socket: &Udp,
-    settings: &StationSettings,
-    shared: &Arc<Mutex<SessionResult>>,
-    peer: SocketAddr,
-) -> Result<(), SessionError> {
-    let ack = build_session_control(
-        settings,
-        MESG_CHECKLOLASTATUS_ACK,
-        &settings.network.local_ip,
-        &settings.network.remote_ip,
-        "",
-        None,
-    )
-    .map_err(|error| SessionError::ControlHandshake(error.to_string()))?;
-    // A dropped acknowledgement is a lost datagram; the initiator repeats its check.
-    if send_control_datagram_or_drop(control_socket, &ack, peer)? {
-        record_sent(shared, "/MESG_CHECKLOLASTATUS_ACK");
-    }
-    Ok(())
-}
-
-fn peer_rejection_reason(
-    settings: &StationSettings,
-    options: &SessionOptions,
-    capabilities: &std::collections::BTreeMap<String, Value>,
-) -> Option<&'static str> {
-    if options.peer_reject {
-        return Some("busy");
-    }
-    let audio_matches = capabilities.get("SR").and_then(Value::as_i64)
-        == Some(i64::from(settings.audio.sample_rate))
-        && capabilities.get("BPS").and_then(Value::as_i64)
-            == Some(i64::from(settings.audio.bits_per_sample))
-        && capabilities.get("CHNLS").and_then(Value::as_i64)
-            == Some(i64::from(settings.audio.channels));
-    if !audio_matches {
-        return Some("audio settings mismatch");
-    }
-    if !video_negotiated(options) {
-        return None;
-    }
-    if capabilities.get("FPS").and_then(Value::as_i64) != Some(i64::from(settings.video.fps)) {
-        return Some("video frame rate mismatch");
-    }
-    let compressed = capabilities.get("COMP").and_then(Value::as_i64) == Some(1);
-    let (output_bpp, output_bayer) =
-        super::video::negotiated_output_format(settings, options, compressed);
-    if capabilities.get("BPP").and_then(Value::as_i64) != Some(i64::from(output_bpp)) {
-        return Some("video pixel format mismatch");
-    }
-    if capabilities.get("BAYER").and_then(Value::as_i64) != Some(i64::from(output_bayer)) {
-        return Some("video Bayer format mismatch");
-    }
-    None
-}
-
-fn reject_peer(
-    control_socket: &Udp,
-    settings: &StationSettings,
-    shared: &Arc<Mutex<SessionResult>>,
-    peer: SocketAddr,
-    reason: &str,
-) -> Result<(), SessionError> {
-    reject_peer_with_detail(control_socket, settings, shared, peer, reason, reason)
-}
-
-/// Send `reason` to the peer and record `detail` only in the local result.
-fn reject_peer_with_detail(
-    control_socket: &Udp,
-    settings: &StationSettings,
-    shared: &Arc<Mutex<SessionResult>>,
-    peer: SocketAddr,
-    reason: &str,
-    detail: &str,
-) -> Result<(), SessionError> {
-    let rejection = build_session_control(
-        settings,
-        MESG_REJECT,
-        &settings.network.local_ip,
-        &settings.network.remote_ip,
-        reason,
-        None,
-    )
-    .map_err(|error| SessionError::ControlHandshake(error.to_string()))?;
-    send_control_datagram(control_socket, &rejection, peer)?;
-    let mut result = lock_unpoison(shared);
-    push_bounded(&mut result.messages_sent, "/MESG_REJECT".into());
-    result.rejected = true;
-    result.reject_text = detail.into();
-    Ok(())
-}
-
-fn peer_ack_media(
-    capabilities: &std::collections::BTreeMap<String, Value>,
-) -> ProtocolMediaSettings {
-    let value = |key| capabilities.get(key).and_then(Value::as_i64).unwrap_or(0) as u32;
-    ProtocolMediaSettings {
-        sample_rate: value("SR"),
-        bits_per_sample: value("BPS"),
-        channels: value("CHNLS"),
-        fps: value("FPS"),
-        bits_per_pixel: value("BPP"),
-        width: value("X"),
-        height: value("Y"),
-        compression: value("COMP"),
-        bayer: value("BAYER"),
+            control_socket,
+            deadline,
+            preflight,
+        )? {
+            Some(negotiation) => {
+                // An earlier refusal says nothing about the session that follows.
+                lock_unpoison(shared).reject_text.clear();
+                return Ok(Some((negotiation, npcap)));
+            }
+            None if waits_on(options) => wait_on_after_rejection(shared),
+            None => return Ok(None),
+        }
     }
 }
 
@@ -443,27 +271,35 @@ fn receive_peer_control_extras(
     Ok(false)
 }
 
-fn open_peer_media_transport(
+/// The raw plane, opened before the ACK so a wrong adapter refuses the peer.
+fn open_peer_npcap_transport(
     settings: &StationSettings,
+    options: &SessionOptions,
+    ports: PeerPorts,
+) -> Result<Option<SessionMediaTransport>, SessionError> {
+    let requested_npcap = options
+        .media_transport
+        .unwrap_or(settings.network.media_transport)
+        == MediaTransportKind::Npcap;
+    if !requested_npcap {
+        return Ok(None);
+    }
+    let remote_ip: IpAddr =
+        settings.network.remote_ip.parse().map_err(|_| {
+            SessionError::Configuration("Npcap requires a numeric peer address".into())
+        })?;
+    let peer = SocketAddr::new(remote_ip, settings.network.control_port);
+    super::npcap::open_npcap_media_transport(settings, options, peer, ports.audio, ports.video)
+        .map(Some)
+}
+
+fn open_peer_udp_transport(
     options: &SessionOptions,
     audio: Udp,
     video: Udp,
     peer: SocketAddr,
     ports: PeerPorts,
 ) -> Result<SessionMediaTransport, SessionError> {
-    let requested_npcap = options
-        .media_transport
-        .unwrap_or(settings.network.media_transport)
-        == MediaTransportKind::Npcap;
-    if requested_npcap {
-        return super::npcap::open_npcap_media_transport(
-            settings,
-            options,
-            peer,
-            ports.audio,
-            ports.video,
-        );
-    }
     if options.is_loopback() {
         return Ok(SessionMediaTransport::diagnostic_udp(audio, video));
     }
@@ -481,6 +317,7 @@ fn run_listen_peer_media(
     packet_size: usize,
     n_frames: u32,
     media_transport: &mut SessionMediaTransport,
+    control_cleanup: &mut ListenerControlCleanup<'_>,
 ) -> Result<(), SessionError> {
     let primary = listen::run_listen_media(
         settings,
@@ -495,6 +332,7 @@ fn run_listen_peer_media(
         &negotiation.ack_media,
         media_transport,
         Some(&negotiation.ack),
+        control_cleanup,
     );
     let cleanup = media_transport.shutdown();
     {
@@ -506,64 +344,5 @@ fn run_listen_peer_media(
             .cleanup_warnings
             .push(format!("media transport: {error}"));
     }
-    primary.and(cleanup)
-}
-
-/// Explain a listener deadline, naming datagrams dropped for coming from an unexpected IP.
-fn listener_timeout_message(
-    discarded: u64,
-    (foreign, last_foreign): (u64, Option<IpAddr>),
-    remote_ip: &str,
-) -> String {
-    let mut message = format!(
-        "listener control negotiation deadline elapsed after discarding {discarded} invalid control datagrams"
-    );
-    if let Some(sender) = last_foreign {
-        message.push_str(&format!(
-            "; ignored {foreign} datagram(s) from {sender}; expected remote_ip {remote_ip} (set --remote-ip)"
-        ));
-    }
-    message
-}
-
-fn recv_peer_control_until(
-    socket: &Udp,
-    settings: &StationSettings,
-    options: &SessionOptions,
-    expected_sender: Option<SocketAddr>,
-    deadline: Instant,
-    accepted_kinds: &[&str],
-) -> Result<(crate::protocol::Mesg, SocketAddr), SessionError> {
-    let mut discarded = 0_u64;
-    let mut foreign = (0_u64, None);
-    recv_control_until(
-        socket,
-        deadline,
-        options.runtime_control.as_ref(),
-        "session cancelled during listener negotiation",
-        |data, sender| {
-            if sender.ip().to_string() != settings.network.remote_ip {
-                foreign = (foreign.0 + 1, Some(sender.ip()));
-                return None;
-            }
-            if expected_sender.is_some_and(|expected| sender != expected)
-                || (!options.is_loopback() && sender.port() != settings.network.control_port)
-            {
-                return None;
-            }
-            let message = decode_mesg(data).ok().filter(|message| {
-                validate_incoming_control(message, sender, settings, expected_sender, true).is_ok()
-                    && accepted_kinds.contains(&message.name.as_str())
-            });
-            discarded += u64::from(message.is_none());
-            message.map(|message| (message, sender))
-        },
-    )?
-    .ok_or_else(|| {
-        SessionError::Timeout(listener_timeout_message(
-            discarded,
-            foreign,
-            &settings.network.remote_ip,
-        ))
-    })
+    primary
 }

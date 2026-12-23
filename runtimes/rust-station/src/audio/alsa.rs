@@ -13,8 +13,11 @@ use thiserror::Error;
 
 #[cfg(any(target_os = "linux", test))]
 mod inventory_budget;
+mod policy;
 #[cfg(any(target_os = "linux", test))]
 mod transfer;
+#[doc(hidden)]
+pub use policy::{backlog_blocks_to_drop, ring_is_usable, ring_target_frames, WriteStall};
 #[cfg(any(target_os = "linux", test))]
 use transfer::drive_transfer;
 
@@ -192,6 +195,11 @@ pub(super) trait PcmBackend {
     fn negotiated(&self, direction: StreamDirection) -> Option<NegotiatedPcm>;
     fn start(&mut self) -> AlsaResult<()>;
     fn stop(&mut self) -> AlsaResult<()>;
+    /// Empties the capture ring and starts capture again.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn restart_capture(&mut self) -> AlsaResult<()>;
+    /// Frames the driver can transfer now without waiting.
+    fn available_frames(&self, direction: StreamDirection) -> Result<usize, i32>;
     fn read_frames(&mut self, destination: &mut [u8], frames: usize) -> Result<usize, i32>;
     fn write_frames(&mut self, source: &[u8], frames: usize) -> Result<usize, i32>;
     fn wait(&mut self, direction: StreamDirection, timeout_ms: i32) -> Result<bool, i32>;
@@ -205,6 +213,11 @@ struct AlsaDriver<B: PcmBackend> {
     backend: B,
     started: bool,
     xruns: u64,
+    /// Capture blocks discarded to keep the ring shallow.
+    capture_backlog_drops: u64,
+    /// Capture reads that expired without a whole block.
+    capture_timeouts: u64,
+    write_stall: WriteStall,
     cancelled: Arc<AtomicBool>,
     /// Per-transfer wall-clock budget; a field so tests can make it generous.
     timeout: Duration,
@@ -232,6 +245,9 @@ impl<B: PcmBackend> AlsaDriver<B> {
             backend,
             started: false,
             xruns: 0,
+            capture_backlog_drops: 0,
+            capture_timeouts: 0,
+            write_stall: WriteStall::default(),
             cancelled: Arc::new(AtomicBool::new(false)),
         })
     }
@@ -255,31 +271,43 @@ impl<B: PcmBackend> AlsaDriver<B> {
         self.backend.stop()
     }
 
+    /// Whole capture blocks waiting in the ring; `None` without capture.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn capture_blocks_ready(&self) -> Option<usize> {
+        (self.started && self.config.capture_enabled).then(|| {
+            // An overrun reads as nothing ready; the next read recovers it.
+            self.backend
+                .available_frames(StreamDirection::Capture)
+                .map_or(0, |frames| {
+                    frames / self.config.frames_per_buffer.max(1) as usize
+                })
+        })
+    }
+
+    /// Starts the capture ring empty, after work that let it fill or overrun.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn discard_capture_backlog(&mut self) -> AlsaResult<()> {
+        if !self.started || !self.config.capture_enabled {
+            return Ok(());
+        }
+        self.backend.restart_capture()
+    }
+
     fn read_pcm_into(&mut self, output: &mut Vec<u8>) -> AlsaResult<()> {
         self.ensure_started()?;
         if !self.config.capture_enabled {
             return Err(AlsaError::DirectionDisabled("capture"));
         }
         let block_bytes = self.config.block_bytes()?;
-        let frame_bytes = self.config.frame_bytes()?;
         output.clear();
         output.resize(block_bytes, 0);
-        let deadline = Instant::now() + self.timeout;
-        let cancelled = Arc::clone(&self.cancelled);
-        let result = drive_transfer(
-            &mut self.backend,
-            &cancelled,
-            &mut self.xruns,
-            StreamDirection::Capture,
-            self.config.frames_per_buffer as usize,
-            deadline,
-            |backend, offset, remaining| {
-                backend.read_frames(&mut output[offset * frame_bytes..], remaining)
-            },
-        );
+        let result = self
+            .drop_capture_backlog(output)
+            .and_then(|()| self.read_block(output));
         match result {
             Ok(()) => Ok(()),
             Err(AlsaError::Timeout { .. }) => {
+                self.capture_timeouts = self.capture_timeouts.saturating_add(1);
                 output.clear();
                 Ok(())
             }
@@ -290,7 +318,38 @@ impl<B: PcmBackend> AlsaDriver<B> {
         }
     }
 
-    fn write_pcm(&mut self, pcm: &[u8]) -> AlsaResult<()> {
+    /// Reads old blocks into `scratch` until one whole block is left.
+    fn drop_capture_backlog(&mut self, scratch: &mut [u8]) -> AlsaResult<()> {
+        let Ok(available) = self.backend.available_frames(StreamDirection::Capture) else {
+            return Ok(());
+        };
+        let period = self.config.frames_per_buffer as usize;
+        for _ in 0..backlog_blocks_to_drop(available, period) {
+            self.read_block(scratch)?;
+            self.capture_backlog_drops = self.capture_backlog_drops.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    fn read_block(&mut self, output: &mut [u8]) -> AlsaResult<()> {
+        let frame_bytes = self.config.frame_bytes()?;
+        drive_transfer(
+            &mut self.backend,
+            &self.cancelled,
+            &mut self.xruns,
+            StreamDirection::Capture,
+            self.config.frames_per_buffer as usize,
+            Instant::now() + self.timeout,
+            |backend, offset, remaining| {
+                backend.read_frames(&mut output[offset * frame_bytes..], remaining)
+            },
+        )
+    }
+
+    /// Writes one block; whether it was dropped because the output stayed full.
+    /// The unwritten rest of a dropped block is discarded, and transfers count
+    /// whole frames, so the next block still starts on the first channel.
+    fn write_pcm(&mut self, pcm: &[u8]) -> AlsaResult<bool> {
         self.ensure_started()?;
         if !self.config.playback_enabled {
             return Err(AlsaError::DirectionDisabled("playback"));
@@ -303,18 +362,30 @@ impl<B: PcmBackend> AlsaDriver<B> {
             });
         }
         let frame_bytes = self.config.frame_bytes()?;
-        let deadline = Instant::now() + self.timeout;
-        drive_transfer(
+        let began = Instant::now();
+        let mut written = 0;
+        let result = drive_transfer(
             &mut self.backend,
             &self.cancelled,
             &mut self.xruns,
             StreamDirection::Playback,
             self.config.frames_per_buffer as usize,
-            deadline,
+            began + self.timeout,
             |backend, offset, remaining| {
-                backend.write_frames(&pcm[offset * frame_bytes..], remaining)
+                let transfer = backend.write_frames(&pcm[offset * frame_bytes..], remaining);
+                written += transfer.unwrap_or(0);
+                transfer
             },
-        )
+        );
+        let timed_out = matches!(result, Err(AlsaError::Timeout { .. }));
+        let stalled = self
+            .write_stall
+            .is_fatal(written, timed_out, began, Instant::now());
+        match result {
+            Ok(()) => Ok(false),
+            Err(AlsaError::Timeout { .. }) if !stalled => Ok(true),
+            Err(error) => Err(error),
+        }
     }
 
     fn ensure_started(&self) -> AlsaResult<()> {
@@ -404,7 +475,9 @@ impl AlsaAudio {
             Err(AlsaError::Unsupported)
         }
     }
-    pub fn write_pcm(&mut self, pcm: &[u8]) -> AlsaResult<()> {
+    /// Writes one block; `true` when it was dropped because the output stayed
+    /// full for one transfer limit.
+    pub fn write_pcm(&mut self, pcm: &[u8]) -> AlsaResult<bool> {
         #[cfg(target_os = "linux")]
         {
             self.driver.write_pcm(pcm)
@@ -417,6 +490,39 @@ impl AlsaAudio {
     }
     pub fn stop(&mut self) -> AlsaResult<()> {
         platform_call!(self, stop)
+    }
+    pub fn discard_capture_backlog(&mut self) -> AlsaResult<()> {
+        platform_call!(self, discard_capture_backlog)
+    }
+    pub fn capture_blocks_ready(&self) -> Option<usize> {
+        #[cfg(target_os = "linux")]
+        {
+            self.driver.capture_blocks_ready()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+    pub fn capture_backlog_drops(&self) -> u64 {
+        #[cfg(target_os = "linux")]
+        {
+            self.driver.capture_backlog_drops
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            0
+        }
+    }
+    pub fn capture_timeouts(&self) -> u64 {
+        #[cfg(target_os = "linux")]
+        {
+            self.driver.capture_timeouts
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            0
+        }
     }
     pub fn config(&self) -> &AlsaConfig {
         #[cfg(target_os = "linux")]

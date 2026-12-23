@@ -139,6 +139,9 @@ func requiredIntegratedAvRunString(
     return value
 }
 
+/// Longest run; far longer ones overflow the nanosecond timestamps of the report.
+private let maxIntegratedAvRunSeconds = 30 * 86_400
+
 @discardableResult
 func requiredIntegratedAvRunPositiveInteger(
     _ argument: String,
@@ -150,6 +153,9 @@ func requiredIntegratedAvRunPositiveInteger(
     }
     guard integer > 0 else {
         throw IntegratedAvRunConfigurationError.nonPositiveArgument(argument)
+    }
+    guard integer <= maxIntegratedAvRunSeconds else {
+        throw IntegratedAvRunConfigurationError.invalidInteger(argument: argument, value: value)
     }
     return integer
 }

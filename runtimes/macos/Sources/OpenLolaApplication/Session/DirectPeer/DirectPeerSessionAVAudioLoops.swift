@@ -148,6 +148,7 @@ struct DirectPeerAudioRXDrainResult {
     var playoutReanchors = 0
     var unexpectedPayloadTypes = 0
     var rtpPacketsLost = 0
+    var rtpDiscontinuities = 0
     var latestHostTimeNanoseconds: UInt64?
 }
 

@@ -35,7 +35,7 @@ extension AppSessionState {
             return .error
         case .stopRequested:
             return input.isConfigured ? .ready : .unconfigured
-        case .runFinished, .validationPassed:
+        case .runFinished, .validationPassed, .validationPartial:
             return completedState(hasValidatedRuntimeEvidence: input.hasValidatedRuntimeEvidence)
         default:
             return nil

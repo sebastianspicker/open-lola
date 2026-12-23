@@ -1,3 +1,4 @@
+use super::frame::{grab_error, image_len, pack_image, XimeaImageInfo};
 use super::types::*;
 use libloading::Library;
 use std::path::{Path, PathBuf};
@@ -195,14 +196,17 @@ impl XiApiLibrary {
     }
 
     /// Try xiGetImage; returns copied pixels so no vendor pointer crosses this boundary.
+    /// The caller holds `xi_lock`, so no other xiAPI call can reuse the buffer meanwhile.
     pub(super) fn get_image(
         &self,
         handle: *mut std::ffi::c_void,
-        timeout_ms: u32,
-    ) -> Result<(Vec<u8>, u32, u32, String), String> {
-        let f = self
-            .get_image
-            .ok_or_else(|| "xiGetImage not bound".to_string())?;
+        config: &XimeaConfig,
+    ) -> XimeaResult<XimeaFrame> {
+        let native = |detail: &str| XimeaError::Native {
+            operation: "xiGetImage",
+            detail: detail.into(),
+        };
+        let f = self.get_image.ok_or_else(|| native("symbol not bound"))?;
         let mut img = XiImg {
             size: std::mem::size_of::<XiImg>() as u32,
             bp: std::ptr::null_mut(),
@@ -220,24 +224,34 @@ impl XiApiLibrary {
             absolute_offset_y: 0,
         };
         // SAFETY: xiAPI writes only the valid `img` structure during this call.
-        let code = unsafe { f(handle, timeout_ms, &mut img) };
+        let code = unsafe { f(handle, config.timeout_ms, &mut img) };
         if code != XI_OK {
-            return Err(format!("xiGetImage failed: {code}"));
+            return Err(grab_error(code));
         }
-        if img.bp.is_null() || img.bp_size == 0 || img.width == 0 || img.height == 0 {
-            return Err("xiGetImage returned empty buffer".into());
+        if img.bp.is_null() {
+            return Err(native("returned no buffer"));
         }
-        let len = img.bp_size as usize;
-        let mut pixels = vec![0; len];
-        // SAFETY: xiAPI returned a non-null buffer and a bounded byte count.
-        unsafe {
-            std::ptr::copy_nonoverlapping(img.bp.cast::<u8>(), pixels.as_mut_ptr(), len);
-        }
-        let fmt = match img.frm {
-            XI_MONO8 => "Mono8".to_string(),
-            XI_RGB24 => "RGB24".to_string(),
-            code => format!("xiAPI({code})"),
-        };
-        Ok((pixels, img.width, img.height, fmt))
+        let len = image_len(
+            config,
+            &XimeaImageInfo {
+                width: img.width,
+                height: img.height,
+                format: img.frm,
+                padding_x: img.padding_x,
+                bp_size: img.bp_size,
+            },
+        )?;
+        // SAFETY: `bp` is non-null and, per xiAPI, holds `height` lines of `width *
+        // bytes_per_pixel` bytes with `padding_x` bytes between them. `image_len` matched that
+        // geometry to the configuration, ended `len` at the last pixel and bounded it to
+        // `isize::MAX` and to `bp_size` where the SDK filled it.
+        // The bytes are only read, and copied before this function returns.
+        let buffer = unsafe { std::slice::from_raw_parts(img.bp.cast::<u8>(), len) };
+        Ok(XimeaFrame {
+            pixels: pack_image(config, buffer, img.padding_x),
+            width: img.width,
+            height: img.height,
+            pixel_format: config.pixel_format.name().into(),
+        })
     }
 }

@@ -76,8 +76,12 @@ private func startLoLaControlRetryResponderLoop(
     terminalSession: LoLaControlTerminalSession?,
     monitor: LoLaControlRetryResponderMonitor
 ) {
+    monitor.loopRunning.enter()
     DispatchQueue.global(qos: .userInitiated).async {
-        defer { close(keepAliveDescriptor) }
+        defer {
+            close(keepAliveDescriptor)
+            monitor.loopRunning.leave()
+        }
         runLoLaControlRetryResponderLoop(
             deadline: MonotonicDeadline(seconds: TimeInterval(max(1, configuration.durationSeconds))),
             isCancelled: { terminalSession?.cancellation.isCancelled ?? false },
@@ -163,12 +167,16 @@ func receiveLoLaControlMessage(
     destinationPort: UInt16,
     deadline: MonotonicDeadline? = nil,
     parsedMessageName: String? = nil,
-    fields: [String: String] = [:]
+    fields: [String: String] = [:],
+    drops: LoLaHandshakeDrops? = nil,
+    cancellation: LoLaSessionCancellation? = nil
 ) -> LoLaReceivedControlMessage {
     do {
         let received: ExternalConnectorUdpReceiveResult
         if let deadline {
-            received = try receiveLoLaControlDatagram(socket: socket, deadline: deadline)
+            received = try receiveLoLaControlDatagram(
+                socket: socket, deadline: deadline, drops: drops, cancellation: cancellation
+            )
         } else {
             received = try receiveExternalConnectorUdp(socket: socket, bufferSize: 4096)
         }
@@ -201,21 +209,34 @@ func receiveLoLaControlMessage(
     }
 }
 
-/// Empty datagrams, EINTR and select wake-ups are discarded; only the deadline ends the wait.
+/// Empty datagrams, EINTR, select wake-ups and other hosts' datagrams are discarded; only the
+/// deadline or an operator stop ends the wait.
 private func receiveLoLaControlDatagram(
     socket: Int32,
-    deadline: MonotonicDeadline
+    deadline: MonotonicDeadline,
+    drops: LoLaHandshakeDrops?,
+    cancellation: LoLaSessionCancellation?
 ) throws -> ExternalConnectorUdpReceiveResult {
     while deadline.hasTimeRemaining {
-        let remainingMicroseconds = UInt64((deadline.remainingSeconds * 1_000_000).rounded(.up))
+        if cancellation?.isCancelled == true { throw ExternalConnectorSessionStopped() }
+        let waitSeconds = cancellation == nil
+            ? deadline.remainingSeconds
+            : min(deadline.remainingSeconds, lolaSessionCancellationPollSeconds)
+        let remainingMicroseconds = UInt64((waitSeconds * 1_000_000).rounded(.up))
         guard remainingMicroseconds > 0,
             try waitForReadableSocket(socket: socket, timeoutMicroseconds: remainingMicroseconds)
         else {
             continue
         }
         do {
-            return try receiveExternalConnectorUdp(socket: socket, bufferSize: 4096)
+            let received = try receiveExternalConnectorUdp(socket: socket, bufferSize: 4096)
+            if let drops, !lolaHandshakeSenderIsPeer(received.senderHost, peer: drops.peer) {
+                drops.dropForeign()
+                continue
+            }
+            return received
         } catch ExternalConnectorSessionError.receiveTimedOut {
+            drops?.drop()
             continue
         }
     }
@@ -235,6 +256,9 @@ private struct LoLaRecordedControlAttemptError: Error, CustomStringConvertible {
 }
 
 func lolaControlAttemptRuntimeError(_ attempt: LoLaControlExchangeAttempt) -> Error {
+    guard !attempt.isStopped else {
+        return ExternalConnectorSessionStopped()
+    }
     guard !attempt.isTimeout else {
         return ExternalConnectorSessionError.receiveTimedOut
     }
@@ -349,13 +373,17 @@ func lolaControlAttemptFailure(
             bytesTransferred: bytesTransferred
         ),
         runtimeError: lolaControlAttemptRuntimeErrorText(runtimeError),
-        isTimeout: isLoLaTimeoutError(runtimeError)
+        isTimeout: isLoLaTimeoutError(runtimeError),
+        isStopped: runtimeError is ExternalConnectorSessionStopped
     )
 }
 
 /// Report text for a control failure. A peer REJECT is the peer's own
 /// decision, so the report carries its reason instead of a Swift enum dump.
 func lolaControlAttemptRuntimeErrorText(_ error: Error) -> String {
+    if case ExternalConnectorSessionError.peerDisconnected = error {
+        return "peer disconnected"
+    }
     if case let ExternalConnectorSessionError.peerRejected(reason) = error {
         return reason.isEmpty
             ? "peer rejected QUICKCONN"

@@ -50,7 +50,9 @@ public extension LightingFixtureGateReport {
         try requireLightingNonEmpty(policy.failurePolicy.notes, "policy.failurePolicy.notes")
         try requireLightingList(policy.allowedUniverses, "policy.allowedUniverses")
         for universe in policy.allowedUniverses {
-            try requireLightingPositive(universe.universe, "policy.allowedUniverses.universe")
+            try requireLightingUniverse(
+                universe.universe, universe.protocolName, "policy.allowedUniverses.universe"
+            )
             try requireLightingNonEmpty(universe.destinationAddress, "policy.allowedUniverses.destinationAddress")
             try requireLightingPositive(universe.port, "policy.allowedUniverses.port")
             try requireLightingPositive(universe.maxRefreshRateHertz, "policy.allowedUniverses.maxRefreshRateHertz")
@@ -75,16 +77,19 @@ public extension LightingFixtureGateReport {
                 maxLevel: dmx.maxLevel
             )
         }
-        try validatePacketCapture(probe.packetCapture)
+        try validatePacketCapture(probe.packetCapture, probe.request.protocolName)
     }
 
     private func validateRequest(_ request: LightingOutputRequest, _ field: String) throws {
-        try requireLightingPositive(request.universe, "\(field).universe")
+        try requireLightingUniverse(request.universe, request.protocolName, "\(field).universe")
         try requireLightingNonEmpty(request.destinationAddress, "\(field).destinationAddress")
         try requireLightingPositive(request.port, "\(field).port")
     }
 
-    private func validatePacketCapture(_ packetCapture: LightingPacketCaptureReport) throws {
+    private func validatePacketCapture(
+        _ packetCapture: LightingPacketCaptureReport,
+        _ protocolName: LightingControlProtocol
+    ) throws {
         try requireLightingNonEmpty(packetCapture.tool, "probe.packetCapture.tool")
         try requireLightingNonEmpty(packetCapture.capturePoint, "probe.packetCapture.capturePoint")
         try requireLightingNonNegative(packetCapture.packetCount, "probe.packetCapture.packetCount")
@@ -93,7 +98,7 @@ public extension LightingFixtureGateReport {
         try requireLightingNonEmpty(packetCapture.captureArtifact, "probe.packetCapture.captureArtifact")
         try requireLightingNonEmpty(packetCapture.notes, "probe.packetCapture.notes")
         for universe in packetCapture.universesObserved {
-            try requireLightingPositive(universe, "probe.packetCapture.universesObserved")
+            try requireLightingUniverse(universe, protocolName, "probe.packetCapture.universesObserved")
         }
         if packetCapture.captured && packetCapture.packetCount <= 0 {
             throw LightingFixtureGateValidationError.packetCaptureAccountingMismatch
@@ -105,6 +110,9 @@ public extension LightingFixtureGateReport {
     }
 
     private func validateAudioImpact() throws {
+        guard let audioImpact else {
+            return
+        }
         try requireLightingNonNegative(
             audioImpact.baselineCallbackP99Microseconds,
             "audioImpact.baselineCallbackP99Microseconds"
@@ -184,6 +192,12 @@ public extension LightingFixtureGateReport {
         if probe.packetCapture.broadcastPackets > 0 && !policy.broadcastAllowed {
             throw LightingFixtureGateValidationError.passWithBlockedGate(.broadcastNotAllowed)
         }
+        if probe.packetCapture.multicastPackets > 0 && !policy.multicastAllowed {
+            throw LightingFixtureGateValidationError.passWithBlockedGate(.multicastNotAllowed)
+        }
+        if probe.dmx.channelCount > 512 {
+            throw LightingFixtureGateValidationError.passWithTooManyChannels(probe.dmx.channelCount)
+        }
     }
 
     private func requireFixtureMetadataForPass() throws {
@@ -193,6 +207,12 @@ public extension LightingFixtureGateReport {
     }
 
     private func requireAudioImpactForPass() throws {
+        guard runMode == .measured else {
+            throw LightingFixtureGateValidationError.passWithoutMeasuredRun
+        }
+        guard let audioImpact else {
+            throw LightingFixtureGateValidationError.passWithoutAudioImpact
+        }
         if audioImpact.lightingCallbackP99Microseconds > audioImpact.baselineCallbackP99Microseconds {
             throw LightingFixtureGateValidationError.passIncreasesAudioP99(
                 baseline: audioImpact.baselineCallbackP99Microseconds,

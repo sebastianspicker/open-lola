@@ -1,5 +1,6 @@
 #[cfg(unix)]
 use super::preview::write_preview_file;
+use super::preview::PreviewOutput;
 use super::*;
 #[test]
 fn finalization_drains_audio_and_reports_admission_failures() {
@@ -20,7 +21,7 @@ fn finalization_drains_audio_and_reports_admission_failures() {
         "jpg",
     );
     recorder.write_audio("local", &[1; 256]);
-    recorder.write_preview_frame(0, &[7; 64]);
+    recorder.write_preview_frame(0, vec![7; 64]);
     recorder.write_audio("local", &[2; 1026]);
     let result = recorder.close_checked();
     assert_eq!(result.result.local_audio_bytes, 256);
@@ -35,33 +36,22 @@ fn finalization_drains_audio_and_reports_admission_failures() {
     assert!(result
         .warnings
         .iter()
-        .any(|warning| warning.contains("1 media blocks")));
+        .any(|warning| warning.contains("1 audio blocks")));
 }
 #[test]
 fn full_queue_refuses_video_before_materializing_payload() {
     let (sender, _receiver) = mpsc::sync_channel(QUEUE_CAPACITY);
-    let mut recorder = SessionRecorder {
-        sender: Some(sender),
-        worker: None,
-        dropped: 0,
-        startup_error: None,
-        pending: Arc::new(AtomicUsize::new(QUEUE_CAPACITY)),
-        audio_pending: Default::default(),
-        cancelled: Arc::new(AtomicBool::new(false)),
-        known_paths: Default::default(),
-        admission: RecordAdmission {
-            local_audio: false,
-            remote_audio: false,
-            local_video: true,
-            remote_video: false,
-            previews: false,
-        },
-    };
-    let pixels = vec![0; MAX_VIDEO_BYTES];
+    let mut recorder = SessionRecorder::idle(RecordAdmission {
+        local_video: true,
+        ..Default::default()
+    });
+    recorder.video_sender = Some(sender);
+    recorder.pending = Arc::new(AtomicUsize::new(QUEUE_CAPACITY));
+    let pixels = Arc::new(vec![0; MAX_VIDEO_BYTES]);
     for _ in 0..100 {
-        recorder.write_video_frame("local", &pixels, 1, 1);
+        recorder.write_video_frame("local", pixels.clone(), 1, 1);
     }
-    assert_eq!(recorder.dropped, 100);
+    assert_eq!(recorder.status().counters.video_drops, 100);
     assert_eq!(recorder.pending.load(Ordering::Acquire), QUEUE_CAPACITY);
     assert!(_receiver.try_recv().is_err());
 }
@@ -69,55 +59,31 @@ fn full_queue_refuses_video_before_materializing_payload() {
 #[test]
 fn preview_only_admits_only_preview_jobs() {
     let (sender, receiver) = mpsc::sync_channel(QUEUE_CAPACITY);
-    let mut recorder = SessionRecorder {
-        sender: Some(sender),
-        worker: None,
-        dropped: 0,
-        startup_error: None,
-        pending: Arc::new(AtomicUsize::new(0)),
-        audio_pending: Default::default(),
-        cancelled: Arc::new(AtomicBool::new(false)),
-        known_paths: Default::default(),
-        admission: RecordAdmission::new("none", true, true, true, true, true),
-    };
+    let mut recorder =
+        SessionRecorder::idle(RecordAdmission::new("none", true, true, true, true, true));
+    recorder.video_sender = Some(sender);
     recorder.write_audio("local", &[1; 8]);
-    recorder.write_video_frame("remote", &[2; 8], 1, 1);
-    recorder.write_preview_frame(0, &[3; 8]);
+    recorder.write_video_frame("remote", vec![2; 8], 1, 1);
+    recorder.write_preview_frame(0, vec![3; 8]);
     assert!(matches!(
         receiver.try_recv().unwrap().payload,
-        RecordPayload::Preview { .. }
+        VideoPayload::Preview { .. }
     ));
     assert!(receiver.try_recv().is_err());
-    assert_eq!(recorder.dropped, 0);
+    let counters = recorder.status().counters;
+    assert_eq!((counters.audio_drops, counters.video_drops), (0, 0));
 }
 
 #[test]
 fn stalled_worker_does_not_make_finalization_unbounded() {
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let stop = cancelled.clone();
-    let worker = std::thread::spawn(move || {
+    let mut recorder = SessionRecorder::idle(RecordAdmission::default());
+    let stop = recorder.cancelled.clone();
+    recorder.video_worker = Some(std::thread::spawn(move || {
         while !stop.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(1));
         }
         DualRecordFinalize::default()
-    });
-    let mut recorder = SessionRecorder {
-        sender: None,
-        worker: Some(worker),
-        dropped: 0,
-        startup_error: None,
-        pending: Arc::new(AtomicUsize::new(0)),
-        audio_pending: Default::default(),
-        cancelled,
-        known_paths: Default::default(),
-        admission: RecordAdmission {
-            local_audio: false,
-            remote_audio: false,
-            local_video: false,
-            remote_video: false,
-            previews: false,
-        },
-    };
+    }));
     let started = Instant::now();
     let result = recorder.finish();
     assert!(started.elapsed() < FINALIZE_BASE + Duration::from_secs(2));

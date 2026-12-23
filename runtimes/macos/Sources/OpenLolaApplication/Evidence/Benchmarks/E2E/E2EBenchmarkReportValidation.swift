@@ -151,6 +151,7 @@ private extension E2EBenchmarkReport {
                 thresholds.methodologyDocument
             )
         }
+        try validateE2EPassDurationAndLimits()
         if let field = unmeasuredPassFields.first {
             throw E2EBenchmarkValidationError.passRequiresMeasuredField(field)
         }
@@ -158,6 +159,31 @@ private extension E2EBenchmarkReport {
         try validateE2EPassProfiles()
         try validateE2EPassImpairments()
         try validateE2EPassRecovery()
+    }
+
+    func validateE2EPassDurationAndLimits() throws {
+        guard durationSeconds >= Self.minimumPassDurationSeconds else {
+            throw E2EBenchmarkValidationError.passContradiction(PassContradiction(
+                field: "durationSeconds",
+                found: "\(durationSeconds)",
+                needed: "at least \(Self.minimumPassDurationSeconds)"
+            ))
+        }
+        let budget = E2EBenchmarkThresholds.budget
+        if let looser = PassContradiction.looserLimit([
+            ("thresholds.packetLossMaxPercent", thresholds.packetLossMaxPercent, budget.packetLossMaxPercent),
+            ("thresholds.cpuP99MaxPercent", thresholds.cpuP99MaxPercent, budget.cpuP99MaxPercent),
+            (
+                "thresholds.audioP99DeltaFromBaselineToleranceMicroseconds",
+                thresholds.audioP99DeltaFromBaselineToleranceMicroseconds,
+                budget.audioP99DeltaFromBaselineToleranceMicroseconds
+            )
+        ]) ?? PassContradiction.looserLimit([
+            ("thresholds.audioUnderrunMaxCount", thresholds.audioUnderrunMaxCount, budget.audioUnderrunMaxCount),
+            ("thresholds.droppedFrameMaxCount", thresholds.droppedFrameMaxCount, budget.droppedFrameMaxCount)
+        ]) {
+            throw E2EBenchmarkValidationError.passContradiction(looser)
+        }
     }
 
     func validateE2EPassHardware() throws {
@@ -169,10 +195,7 @@ private extension E2EBenchmarkReport {
     func validateE2EPassProfiles() throws {
         for profile in profiles {
             try validateE2EPassProfileEvidence(profile)
-            try validateE2EPassProfileVideo(profile)
-            try validateE2EPassProfileAudio(profile)
-            try validateE2EPassProfileNetwork(profile)
-            try validateE2EPassProfileResources(profile)
+            try validatePassThresholds(of: profile)
         }
     }
 
@@ -198,8 +221,12 @@ private extension E2EBenchmarkReport {
         if profile.profile == .audioMultiVideoDirect, video.streamCount < 2 {
             throw E2EBenchmarkValidationError.passWithoutMultiVideoStreamCount(video.streamCount)
         }
-        if profile.audio.audioP99DeltaFromBaselineMicroseconds
-            > thresholds.audioP99DeltaFromBaselineToleranceMicroseconds {
+        guard let audioDelta = profile.audio.audioP99DeltaFromBaselineMicroseconds else {
+            throw E2EBenchmarkValidationError.passRequiresMeasuredField(
+                "profiles[\(profile.profile.rawValue)].audio.audioP99DeltaFromBaselineMicroseconds"
+            )
+        }
+        if audioDelta > thresholds.audioP99DeltaFromBaselineToleranceMicroseconds {
             throw E2EBenchmarkValidationError.passWithVideoAudioImpact(profile.profile)
         }
         if video.droppedFrames > thresholds.droppedFrameMaxCount {
@@ -212,11 +239,18 @@ private extension E2EBenchmarkReport {
     }
 
     func validateE2EPassProfileAudio(_ profile: E2EBenchmarkProfileRun) throws {
-        if profile.audio.underruns > thresholds.audioUnderrunMaxCount {
-            throw E2EBenchmarkValidationError.passWithAudioUnderruns(
-                profile.profile,
-                profile.audio.underruns
+        guard let underruns = profile.audio.underruns else {
+            throw E2EBenchmarkValidationError.passRequiresMeasuredField(
+                "profiles[\(profile.profile.rawValue)].audio.underruns"
             )
+        }
+        if underruns > thresholds.audioUnderrunMaxCount {
+            throw E2EBenchmarkValidationError.passWithAudioUnderruns(profile.profile, underruns)
+        }
+        if let fault = PassContradiction.nonZero([
+            ("profiles[\(profile.profile.rawValue)].audio.overruns", profile.audio.overruns)
+        ]) {
+            throw E2EBenchmarkValidationError.passContradiction(fault)
         }
         if profile.audio.hiddenBufferGrowthDetected == true {
             throw E2EBenchmarkValidationError.passWithHiddenAudioBufferGrowth(profile.profile)
@@ -231,6 +265,14 @@ private extension E2EBenchmarkReport {
                 threshold: thresholds.packetLossMaxPercent
             )
         }
+        // The loss limit is 0 %, so a counted lost packet contradicts the percentage beside it.
+        let prefix = "profiles[\(profile.profile.rawValue)].network"
+        if let fault = PassContradiction.nonZero([
+            ("\(prefix).lostPackets", profile.network.lostPackets),
+            ("\(prefix).latePackets", profile.network.latePackets)
+        ]) {
+            throw E2EBenchmarkValidationError.passContradiction(fault)
+        }
     }
 
     func validateE2EPassProfileResources(_ profile: E2EBenchmarkProfileRun) throws {
@@ -240,6 +282,13 @@ private extension E2EBenchmarkReport {
                 value: profile.resources.cpuP99Percent,
                 threshold: thresholds.cpuP99MaxPercent
             )
+        }
+        // Nothing counts these allocations yet, so an empty count is allowed; a counted one is a fault.
+        if let fault = PassContradiction.nonZero([(
+            "profiles[\(profile.profile.rawValue)].resources.hotPathAllocationWarnings",
+            profile.resources.hotPathAllocationWarnings ?? 0
+        )]) {
+            throw E2EBenchmarkValidationError.passContradiction(fault)
         }
     }
 
@@ -299,6 +348,16 @@ private extension E2EBenchmarkReport {
     }
 }
 
+extension E2EBenchmarkReport {
+    /// The PASS thresholds of one profile row, applied to the report and to each row it labels `pass`.
+    func validatePassThresholds(of profile: E2EBenchmarkProfileRun) throws {
+        try validateE2EPassProfileVideo(profile)
+        try validateE2EPassProfileAudio(profile)
+        try validateE2EPassProfileNetwork(profile)
+        try validateE2EPassProfileResources(profile)
+    }
+}
+
 private func validateE2EAudio(_ metrics: E2EBenchmarkAudioMetrics, field: String) throws {
     try E2EBenchmarkValidator.requirePositive(metrics.sampleRateHertz, "\(field).sampleRateHertz")
     try E2EBenchmarkValidator.requirePositive(metrics.channelCount, "\(field).channelCount")
@@ -313,11 +372,11 @@ private func validateE2EAudio(_ metrics: E2EBenchmarkAudioMetrics, field: String
         "\(field).roundTripLatencyMicroseconds"
     )
     try validateE2EPacketAge(metrics.jitter, "\(field).jitter")
-    try E2EBenchmarkValidator.requireNonNegative(metrics.underruns, "\(field).underruns")
+    try E2EBenchmarkValidator.requireNonNegative(metrics.underruns ?? 0, "\(field).underruns")
     try E2EBenchmarkValidator.requireNonNegative(metrics.overruns, "\(field).overruns")
     try E2EBenchmarkValidator.requirePositive(metrics.configuredChannelCount, "\(field).configuredChannelCount")
     try E2EBenchmarkValidator.requireFinite(
-        metrics.audioP99DeltaFromBaselineMicroseconds,
+        metrics.audioP99DeltaFromBaselineMicroseconds ?? 0,
         "\(field).audioP99DeltaFromBaselineMicroseconds"
     )
 }
@@ -327,7 +386,9 @@ private func validateE2EVideo(_ metrics: E2EBenchmarkVideoMetrics, field: String
     try E2EBenchmarkValidator.requirePositive(metrics.width, "\(field).width")
     try E2EBenchmarkValidator.requirePositive(metrics.height, "\(field).height")
     try E2EBenchmarkValidator.requirePositive(metrics.frameRate, "\(field).frameRate")
-    try validateE2EPacketAge(metrics.captureLatency, "\(field).captureLatency")
+    if let captureLatency = metrics.captureLatency {
+        try validateE2EPacketAge(captureLatency, "\(field).captureLatency")
+    }
     try validateE2ECounter(metrics.encodePacketizationLatency, "\(field).encodePacketizationLatency")
     if let receiveRenderLatency = metrics.receiveRenderLatency {
         try validateE2EPacketAge(receiveRenderLatency, "\(field).receiveRenderLatency")
@@ -360,7 +421,7 @@ private func validateE2EResources(_ metrics: E2EBenchmarkResourceMetrics, field:
     }
     try E2EBenchmarkValidator.requireNonNegative(metrics.residentMemoryMegabytes, "\(field).residentMemoryMegabytes")
     try E2EBenchmarkValidator.requireNonNegative(
-        metrics.hotPathAllocationWarnings,
+        metrics.hotPathAllocationWarnings ?? 0,
         "\(field).hotPathAllocationWarnings"
     )
 }
@@ -400,7 +461,10 @@ extension E2EBenchmarkProfileRun {
     /// Names the PASS-gating metrics of this row that no input report measured.
     var unmeasuredFields: [String] {
         let measured: [(String, Bool)] = [
+            ("audio.underruns", audio.underruns != nil),
+            ("audio.audioP99DeltaFromBaselineMicroseconds", audio.audioP99DeltaFromBaselineMicroseconds != nil),
             ("audio.hiddenBufferGrowthDetected", audio.hiddenBufferGrowthDetected != nil),
+            ("video.captureLatency", video.map { $0.captureLatency != nil } ?? true),
             ("video.receiveRenderLatency", video.map { $0.receiveRenderLatency != nil } ?? true),
             ("network.throughputMegabitsPerSecond", network.throughputMegabitsPerSecond != nil),
             ("network.reorderedPackets", network.reorderedPackets != nil),

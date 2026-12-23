@@ -11,67 +11,6 @@ struct UdpPcmSenderLoopResult: Equatable, Sendable {
     var sendErrors: Int
 }
 
-struct UdpPcmReceiverLoopResult: Equatable, Sendable {
-    var packetsReceived: Int
-    var uniquePacketsReceived: Int
-    var latePackets: Int
-    var reorderedPackets: Int
-    var duplicatePackets: Int
-    var receiveErrors: Int
-    var ages: [Double]
-}
-
-struct UdpPcmReceiverMetricsAccumulator {
-    var expectedSequence: UInt64?
-    var seenSequences = Set<UInt64>()
-    var ages: [Double] = []
-    var packetsReceived = 0
-    var latePackets = 0
-    var reorderedPackets = 0
-    var duplicatePackets = 0
-    var receiveErrors = 0
-
-    init(expectedPacketCount: Int) {
-        ages.reserveCapacity(expectedPacketCount)
-    }
-
-    mutating func record(packet: UdpPcmPacket, receivedAt: UInt64, playoutTarget: Double) {
-        packetsReceived += 1
-        let sequenceNumber = packet.header.sequenceNumber
-        if seenSequences.contains(sequenceNumber) {
-            duplicatePackets += 1
-        } else if let nextExpectedSequence = expectedSequence {
-            if sequenceNumber < nextExpectedSequence {
-                reorderedPackets += 1
-            } else {
-                expectedSequence = sequenceNumber &+ 1
-            }
-        } else {
-            expectedSequence = sequenceNumber &+ 1
-        }
-        seenSequences.insert(sequenceNumber)
-
-        let sentAt = packet.header.senderHostTimeNanoseconds
-        let age = receivedAt >= sentAt ? Double(receivedAt - sentAt) / 1_000 : 0
-        ages.append(age)
-        if age > playoutTarget {
-            latePackets += 1
-        }
-    }
-
-    func result() -> UdpPcmReceiverLoopResult {
-        UdpPcmReceiverLoopResult(
-            packetsReceived: packetsReceived,
-            uniquePacketsReceived: seenSequences.count,
-            latePackets: latePackets,
-            reorderedPackets: reorderedPackets,
-            duplicatePackets: duplicatePackets,
-            receiveErrors: receiveErrors,
-            ages: ages
-        )
-    }
-}
-
 func runConnectedSenderLoop(
     socket: Int32,
     configuration: UdpPcmRouteRunConfiguration
@@ -82,14 +21,24 @@ func runConnectedSenderLoop(
     let start = DispatchTime.now().uptimeNanoseconds
 
     for index in 0..<configuration.packetCount {
-        let packet = makeProbePacket(
-            sequenceNumber: UInt64(index),
-            senderFrameIndex: UInt64(index * configuration.packetMode.framesPerPacket),
-            packetMode: configuration.packetMode
-        )
+        let nextDeadline = start + (UInt64(index + 1) * intervalNanoseconds)
         do {
-            try sendConnectedDatagram(try packet.encoded(), socket: socket)
-            packetsSent += 1
+            var outcome = UdpPcmProbeSendOutcome.busy
+            _ = try sendWithShortRetry(retryDeadline: nextDeadline) {
+                let packet = makeProbePacket(
+                    sequenceNumber: UInt64(index),
+                    senderFrameIndex: UInt64(index * configuration.packetMode.framesPerPacket),
+                    packetMode: configuration.packetMode
+                )
+                outcome = try sendProbeDatagram(try packet.encoded(), socket: socket)
+                // A refusal reports that nothing listens; it is counted as it is, not retried.
+                return outcome != .busy
+            }
+            if outcome == .sent {
+                packetsSent += 1
+            } else {
+                sendErrors += 1
+            }
         } catch UdpPcmRouteProbeError.sendFailed {
             sendErrors += 1
         } catch UdpPcmRouteProbeError.shortSend {
@@ -98,7 +47,6 @@ func runConnectedSenderLoop(
             throw error
         }
 
-        let nextDeadline = start + (UInt64(index + 1) * intervalNanoseconds)
         sleepUntilUptimeNanoseconds(nextDeadline)
     }
 
@@ -150,9 +98,29 @@ func runReceiverLoop(
         ),
         outcome: .init(
             verdict: configuration.verdict,
-            notes: configuration.notes ?? defaultReceiverNotes(for: configuration)
+            notes: continuousReceiverNotes(configuration: configuration, result: result)
         )
     )
+}
+
+private func continuousReceiverNotes(
+    configuration: UdpPcmRouteRunConfiguration,
+    result: UdpPcmReceiverLoopResult
+) -> String {
+    var notes = (configuration.notes ?? defaultReceiverNotes(for: configuration))
+        + " Packet age is relative to the fastest packet within"
+        + " \(UdpPcmReceiverMetricsAccumulator.referenceSeconds) s and is no one-way delay."
+    if let trend = result.transitTrendMicroseconds {
+        notes += " The fastest transit moved by \(Int(trend.rounded())) us over the run: clock drift or another route."
+    }
+    if result.packetsReceived == 0 {
+        notes += " Nothing arrived from the sender."
+    }
+    if result.packetsReceived > UdpPcmReceiverMetricsAccumulator.windowCapacity {
+        notes += " Age percentiles and jitter cover the last"
+            + " \(UdpPcmReceiverMetricsAccumulator.windowCapacity) packets; the maximum covers the whole run."
+    }
+    return notes
 }
 
 struct ContinuousReceiverReportContext {
@@ -168,7 +136,7 @@ func continuousReceiverReportContext(
 ) throws -> ContinuousReceiverReportContext {
     ContinuousReceiverReportContext(
         lostPackets: max(0, configuration.packetCount - result.uniquePacketsReceived),
-        packetAge: packetAgeMetrics(for: result.ages),
+        packetAge: routePacketAge(result),
         hostName: Host.current().localizedName ?? "localhost",
         rxPolicy: try RxBufferPolicy.direct(
             framesPerPacket: configuration.packetMode.framesPerPacket,
@@ -176,6 +144,12 @@ func continuousReceiverReportContext(
             targetPackets: 1
         )
     )
+}
+
+private func routePacketAge(_ result: UdpPcmReceiverLoopResult) -> UdpPcmPacketAgeMetrics {
+    var packetAge = packetAgeMetrics(for: result.ages)
+    packetAge.maxMicroseconds = result.maximumAgeMicroseconds
+    return packetAge
 }
 
 func continuousReceiverEndpoint(
@@ -235,60 +209,91 @@ func continuousReceiverRxBuffer(
     )
 }
 
+/// How long the receiver waits for the sender's first packet before its measuring window would start.
+private let routeReceiverStartLimitSeconds = 30
+private let routeReceiverGraceSeconds = 1
+
 func collectReceiverMetrics(
     socket: Int32,
-    configuration: UdpPcmRouteRunConfiguration
+    configuration: UdpPcmRouteRunConfiguration,
+    startLimitSeconds: Int = routeReceiverStartLimitSeconds
 ) throws -> UdpPcmReceiverLoopResult {
-    let expectedByteCount = UdpPcmPacketHeader.byteCount
-        + configuration.packetMode.framesPerPacket
-        * configuration.packetMode.channelCount
-        * configuration.packetMode.sampleFormat.bytesPerSample
-    let deadline = try routeDeadlineNanoseconds(durationSeconds: configuration.durationSeconds)
+    let expectedByteCount = expectedByteCount(configuration.packetMode)
+    var deadline = try routeDeadlineNanoseconds(durationSeconds: startLimitSeconds)
+    var isStarted = false
     let playoutTarget = playoutTargetMicroseconds(configuration.packetMode)
     var accumulator = UdpPcmReceiverMetricsAccumulator(expectedPacketCount: configuration.packetCount)
-    var receiveBuffer = [UInt8]()
+    var receiver = RouteDatagramReceiver(
+        socket: socket,
+        byteCount: expectedByteCount,
+        peer: configuration.peer
+    )
 
     while DispatchTime.now().uptimeNanoseconds < deadline
-        && accumulator.seenSequences.count < configuration.packetCount {
-        do {
-            let received = try receiveDatagramReportingOversize(
-                socket: socket,
-                byteCount: expectedByteCount,
-                buffer: &receiveBuffer
-            )
-            if received.isOversize {
-                accumulator.receiveErrors += 1
-                continue
-            }
-            guard let data = received.data else {
-                try waitForReadableSocket(socket: socket, timeoutMicroseconds: 1_000)
-                continue
-            }
-
-            let receivedAt = DispatchTime.now().uptimeNanoseconds
-            let packet: UdpPcmPacket
-            do {
-                packet = try UdpPcmPacket.decode(data)
-            } catch {
-                accumulator.receiveErrors += 1
-                continue
-            }
-            guard packet.header.sampleRateHertz == UInt32(configuration.packetMode.sampleRateHertz),
-                  packet.header.framesPerPacket == UInt32(configuration.packetMode.framesPerPacket),
-                  packet.header.channelCount == UInt16(configuration.packetMode.channelCount),
-                  packet.header.sampleFormat == configuration.packetMode.sampleFormat else {
-                accumulator.receiveErrors += 1
-                continue
-            }
-
-            accumulator.record(packet: packet, receivedAt: receivedAt, playoutTarget: playoutTarget)
-        } catch UdpPcmRouteProbeError.receiveFailed(let error)
-            where error == EAGAIN || error == EWOULDBLOCK {
+        && accumulator.uniquePacketsReceived < configuration.packetCount {
+        guard let received = try receiver.receive() else {
             try waitForReadableSocket(socket: socket, timeoutMicroseconds: 1_000)
-        } catch {
-            throw error
+            continue
+        }
+        let receivedAt = DispatchTime.now().uptimeNanoseconds
+        guard let data = received,
+              let packet = try? UdpPcmPacket.decode(data),
+              packet.matches(configuration.packetMode),
+              packet.header.sequenceNumber < UInt64(max(0, configuration.packetCount)) else {
+            accumulator.receiveErrors += 1
+            continue
+        }
+        accumulator.record(packet: packet, receivedAt: receivedAt, playoutTarget: playoutTarget)
+        if !isStarted {
+            isStarted = true
+            deadline = try routeDeadlineNanoseconds(
+                durationSeconds: configuration.durationSeconds + routeReceiverGraceSeconds
+            )
         }
     }
 
     return accumulator.result()
+}
+
+private struct RouteDatagramReceiver {
+    let socket: Int32
+    let byteCount: Int
+    /// The sender's address when `--peer` is a numeric IPv4 address; other sources are refused.
+    let source: in_addr_t?
+    var buffer: [UInt8]
+
+    init(socket: Int32, byteCount: Int, peer: String) {
+        self.socket = socket
+        self.byteCount = byteCount
+        var address = in_addr()
+        let isNumeric = peer.withCString { inet_pton(AF_INET, $0, &address) } == 1
+        source = isNumeric && address.s_addr != INADDR_ANY ? address.s_addr : nil
+        buffer = [UInt8](repeating: 0, count: byteCount + 1)
+    }
+
+    /// `nil` when nothing is queued; `.some(nil)` for a datagram of the wrong size or source.
+    mutating func receive() throws -> Data?? {
+        var address = sockaddr_in()
+        var addressLength = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let (received, savedErrno) = receiveUdpDatagramFrom(
+            UdpDatagramReceiveRequest(socket: socket, byteCount: buffer.count, flags: MSG_DONTWAIT),
+            buffer: &buffer,
+            address: &address,
+            addressLength: &addressLength
+        )
+        if received < 0 {
+            // ICMP errors and interrupted calls leave the socket usable.
+            guard [EAGAIN, EWOULDBLOCK, ECONNREFUSED, ECONNRESET, EINTR].contains(savedErrno) else {
+                throw UdpPcmRouteProbeError.receiveFailed(savedErrno)
+            }
+            return nil
+        }
+        guard received > 0 else {
+            return nil
+        }
+        guard received <= byteCount, source == nil || address.sin_addr.s_addr == source else {
+            return .some(nil)
+        }
+        return Data(buffer.prefix(received))
+    }
 }

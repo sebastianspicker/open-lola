@@ -5,8 +5,6 @@ public enum MediaClockValidationError: Error, Equatable, Sendable {
     case invalidTimestamp(UInt64)
     case insufficientDriftSamples(Int)
     case nonAudioMasterPolicy(SessionLatencyProfile)
-    case nonMonotonicTimestamp(previous: UInt64, next: UInt64)
-    case zeroRemoteDuration
     case audioDelayAddedForVideo(profile: SessionLatencyProfile, frames: Int)
 }
 

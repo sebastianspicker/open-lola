@@ -70,8 +70,9 @@ private func avReportMetrics(
                 remotePacketsLost: runner.metrics.remotePacketsLost,
                 remoteJitterMicroseconds: runner.metrics.remoteJitterMicroseconds,
                 remoteLatePackets: runner.metrics.remoteLatePackets,
-                remoteCallbackDurationP99Microseconds: runner.metrics.remoteCallbackDurationP99Microseconds,
-                remoteQueueDepthPackets: runner.metrics.remoteQueueDepthPackets,
+                // No peer measures these two yet and sends 0 instead, which is not a reading.
+                remoteCallbackDurationP99Microseconds: nonzero(runner.metrics.remoteCallbackDurationP99Microseconds),
+                remoteQueueDepthPackets: nonzero(runner.metrics.remoteQueueDepthPackets),
                 remoteCPUPercent: runner.metrics.remoteCPUPercent
             ),
             remoteResources: .init(
@@ -81,6 +82,10 @@ private func avReportMetrics(
                 remoteVideoFramesDropped: runner.metrics.remoteVideoFramesDropped
             )
         )
+}
+
+private func nonzero<Value: Numeric>(_ value: Value) -> Value? {
+    value == .zero ? nil : value
 }
 
 private func avRuntimeMetadata(

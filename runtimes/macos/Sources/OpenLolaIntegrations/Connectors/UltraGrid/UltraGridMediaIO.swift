@@ -65,6 +65,10 @@ public struct UltraGridMediaReceiveRequest: Sendable {
     public var runUntilDeadline: Bool
     var previewAdapter: UltraGridRawVideoPreviewAdapter?
     var audioPlayout: (any UltraGridReceiveAudioPlayout)?
+    /// Ends the receive loop early.
+    var cancellation: LoLaSessionCancellation?
+    /// Measures how long the sender of the session has been silent.
+    var nowNanoseconds: @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
 
     public init(
         expectedDatagrams: Int,
@@ -125,40 +129,11 @@ public extension UltraGridCompatibilityMediaReceiving {
         return (transmitResult.successfulDatagramCount, try receiveResult(request))
     }
 }
-/// Retains emitted datagrams in memory so callers can inspect a transmit attempt.
-public final class UltraGridMemoryMediaTransmitter: UltraGridCompatibilityMediaTransmitting {
-    private let storage = ExternalConnectorMemoryMediaStorage<UltraGridCompatibilityDatagram>()
+/// A transmitter whose `emit` may be called for audio and for video at once, one thread for each.
+protocol UltraGridStreamIndependentTransmitting {}
 
-    public init() {}
+extension UltraGridSocketMediaTransmitter: UltraGridStreamIndependentTransmitting {}
 
-    public func transmit(
-        _ datagrams: [UltraGridCompatibilityDatagram],
-        localHost _: String,
-        peer _: String
-    ) throws -> Int {
-        storage.append(datagrams)
-    }
-}
-/// Serves preloaded datagrams filtered by the request peer and media ports.
-public struct UltraGridMemoryMediaReceiver: UltraGridCompatibilityMediaReceiving {
-    public var datagrams: [UltraGridCompatibilityDatagram]
-
-    public init(datagrams: [UltraGridCompatibilityDatagram]) {
-        self.datagrams = datagrams
-    }
-
-    public func receive(_ request: UltraGridMediaReceiveRequest) throws -> [UltraGridCompatibilityDatagram] {
-        let matching = datagrams.filter {
-            ($0.sourceHost == nil || $0.sourceHost == request.peer || request.peer == "0.0.0.0")
-                && ($0.destinationPort == request.audioPort || $0.destinationPort == request.videoPort)
-        }
-        let limit = request.runUntilDeadline
-            ? matching.count
-            : (request.expectedDatagrams > 0 ? request.expectedDatagrams : matching.count)
-        let received = Array(matching.prefix(limit))
-        return received
-    }
-}
 /// Sends generated audio and video datagrams through UDP sockets bound to the local host.
 public struct UltraGridSocketMediaTransmitter: UltraGridCompatibilityMediaTransmitting {
     public init() {}
@@ -183,26 +158,31 @@ public struct UltraGridSocketMediaTransmitter: UltraGridCompatibilityMediaTransm
             closeUdpSocket(sockets.audio)
             closeUdpSocket(sockets.video)
         }
-        var transmitted = 0
+        // Audio and video may come from two threads: each touches only its own socket and counters.
+        var transmittedAudio = 0
+        var transmittedVideo = 0
         var dropState = UltraGridSocketTransmitDropState()
         try generate { datagram in
-            guard dropState.shouldAttempt(datagram) else {
+            if datagram.stream == .video, !dropState.shouldAttempt(datagram) {
                 return
             }
-            let result = try trySendDatagram(
-                try datagram.rtp.encoded(),
-                socket: datagram.stream == .audio ? sockets.audio : sockets.video,
-                host: peer,
-                port: datagram.destinationPort.bigEndian,
-                nonBlocking: true
-            )
+            let packet = try datagram.rtp.encoded()
+            let result = try sendRetryingRefusal {
+                try trySendDatagram(
+                    packet,
+                    socket: datagram.stream == .audio ? sockets.audio : sockets.video,
+                    host: peer,
+                    port: datagram.destinationPort.bigEndian,
+                    nonBlocking: true
+                )
+            }
             guard result == .sent else {
-                dropState.recordWouldBlock(datagram)
+                if datagram.stream == .video { dropState.recordWouldBlock(datagram) }
                 return
             }
-            transmitted += 1
+            if datagram.stream == .audio { transmittedAudio += 1 } else { transmittedVideo += 1 }
         }
-        return transmitted
+        return transmittedAudio + transmittedVideo
     }
 
     private func boundTransmitSockets(localHost: String) throws -> (audio: Int32, video: Int32) {
@@ -273,41 +253,12 @@ struct UltraGridSocketReceiveAvailableRequest {
     var socket: Int32
     var port: UInt16
     var stream: LoLaCompatibilityMediaStream
-    var peer: String
     var payloadRegistry: UltraGridRTPPayloadRegistry
-    var encryptionConfiguration: UltraGridEncryptionConfiguration?
+    let cipher: UltraGridMediaCipher?
 }
 
 let ultraGridSocketPerStreamDrainPacketLimit = 32
 let ultraGridSocketConcurrentReceiveEvidenceLimit = 256
-
-struct UltraGridSocketReceiveEvidenceLedger {
-    let evidenceLimit: Int
-    private let observer: UltraGridIncrementalReceiveObserver?
-    private(set) var receivedDatagramCount = 0
-    var rejectedDatagramCount = 0
-    private(set) var evidence: [UltraGridCompatibilityDatagram] = []
-
-    init(
-        evidenceLimit: Int,
-        observer: UltraGridIncrementalReceiveObserver? = nil
-    ) {
-        self.evidenceLimit = max(0, evidenceLimit)
-        self.observer = observer
-    }
-
-    mutating func record(_ datagram: UltraGridCompatibilityDatagram) {
-        receivedDatagramCount += 1
-        observer?.record(datagram)
-        if evidence.count < evidenceLimit {
-            evidence.append(datagram)
-        }
-    }
-
-    func observationSummary() -> UltraGridIncrementalReceiveSummary? {
-        observer?.finish()
-    }
-}
 
 func ultraGridFullDuplexReceiveIsComplete(
     transmissionFinished: Bool,
@@ -515,28 +466,7 @@ public struct UltraGridSocketMediaReceiver: Sendable, UltraGridCompatibilityMedi
             buffer: &buffer
         ) {
             budget.recordProcessedDatagram()
-            guard request.peer == "0.0.0.0" || datagram.host == request.peer else {
-                continue
-            }
-            let rtp: RTPPacket
-            do {
-                rtp = try RTPPacket.decode(datagram.data)
-                _ = try UltraGridCompatibility.decode(
-                    rtp,
-                    registry: request.payloadRegistry,
-                    encryptionConfiguration: request.encryptionConfiguration
-                )
-            } catch {
-                ledger.rejectedDatagramCount += 1
-                continue
-            }
-            ledger.record(UltraGridCompatibilityDatagram(
-                stream: request.stream,
-                sourceHost: datagram.host,
-                sourcePort: datagram.port,
-                destinationPort: request.port,
-                rtp: rtp
-            ))
+            ledger.take(datagram.data, host: datagram.host, port: datagram.port, request: request)
         }
     }
 }

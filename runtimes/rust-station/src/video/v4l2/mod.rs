@@ -2,21 +2,30 @@
 
 #[cfg(any(target_os = "linux", test))]
 mod color;
-#[cfg(any(target_os = "linux", test))]
 mod convert;
+mod format;
 mod info;
 #[cfg(target_os = "linux")]
 mod inventory;
 #[cfg(any(target_os = "linux", test))]
 mod lifecycle;
+mod limits;
 #[cfg(target_os = "linux")]
 mod linux;
+mod newest;
 #[cfg(not(target_os = "linux"))]
 mod nonlinux;
 #[cfg(target_os = "linux")]
 mod uapi;
 
+#[cfg(target_os = "linux")]
+use format::fourcc_string;
+use format::NativeFormat;
 pub use info::{V4l2Capabilities, V4l2DeviceInfo};
+#[doc(hidden)]
+pub use limits::{sort_video_nodes, usable_buffer_count};
+#[doc(hidden)]
+pub use newest::dequeue_newest;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -53,6 +62,25 @@ impl Default for V4l2Config {
             pixel_format: "RGB24".into(),
         }
     }
+}
+
+/// Converts one native frame of the named format the way capture does.
+#[doc(hidden)]
+pub fn convert_native_frame(
+    source: &[u8],
+    pixel_format: &str,
+    width: u32,
+    height: u32,
+    bytes_per_line: u32,
+) -> V4l2Result<(Vec<u8>, String)> {
+    convert::normalize_frame(
+        source,
+        NativeFormat::parse(pixel_format)?,
+        width,
+        height,
+        bytes_per_line,
+        Default::default(),
+    )
 }
 
 impl V4l2Config {
@@ -274,98 +302,6 @@ impl V4l2Camera {
     pub fn inventory_device(device: &str) -> V4l2Result<V4l2DeviceInfo> {
         platform::inventory_device(device)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NativeFormat {
-    Rgb24,
-    Bgr24,
-    Yuyv,
-    Gray8,
-    Mjpeg,
-}
-
-impl NativeFormat {
-    fn parse(value: &str) -> V4l2Result<Self> {
-        match value.trim().to_ascii_uppercase().as_str() {
-            "RGB" | "RGB24" | "RGB3" => Ok(Self::Rgb24),
-            "BGR" | "BGR24" | "BGR3" => Ok(Self::Bgr24),
-            "YUYV" | "YUY2" => Ok(Self::Yuyv),
-            "MONO8" | "GRAY8" | "GREY" => Ok(Self::Gray8),
-            "MJPEG" | "MJPG" => Ok(Self::Mjpeg),
-            _ => Err(V4l2Error::UnsupportedPixelFormat(value.into())),
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    fn fourcc(self) -> u32 {
-        match self {
-            Self::Rgb24 => fourcc(*b"RGB3"),
-            Self::Bgr24 => fourcc(*b"BGR3"),
-            Self::Yuyv => fourcc(*b"YUYV"),
-            Self::Gray8 => fourcc(*b"GREY"),
-            Self::Mjpeg => fourcc(*b"MJPG"),
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    fn fourcc_name(self) -> &'static str {
-        match self {
-            Self::Rgb24 => "RGB3",
-            Self::Bgr24 => "BGR3",
-            Self::Yuyv => "YUYV",
-            Self::Gray8 => "GREY",
-            Self::Mjpeg => "MJPG",
-        }
-    }
-
-    fn minimum_row_bytes(self, width: u32) -> V4l2Result<usize> {
-        if self == Self::Mjpeg {
-            return Ok(0);
-        }
-        if self == Self::Yuyv && !width.is_multiple_of(2) {
-            return Err(V4l2Error::InvalidConfig(
-                "YUYV capture requires an even width".into(),
-            ));
-        }
-        let channels = match self {
-            Self::Rgb24 | Self::Bgr24 => 3,
-            Self::Yuyv => 2,
-            Self::Gray8 => 1,
-            Self::Mjpeg => unreachable!(),
-        };
-        (width as usize)
-            .checked_mul(channels)
-            .ok_or_else(|| V4l2Error::InvalidConfig("frame row size overflow".into()))
-    }
-
-    fn normalized_frame_bytes(self, pixels: u64) -> V4l2Result<usize> {
-        let channels = if self == Self::Gray8 { 1 } else { 3 };
-        usize::try_from(pixels)
-            .ok()
-            .and_then(|value| value.checked_mul(channels))
-            .ok_or_else(|| V4l2Error::InvalidConfig("normalized frame size overflow".into()))
-    }
-}
-
-#[cfg(target_os = "linux")]
-const fn fourcc(bytes: [u8; 4]) -> u32 {
-    u32::from_le_bytes(bytes)
-}
-
-#[cfg(target_os = "linux")]
-fn fourcc_string(value: u32) -> String {
-    value
-        .to_le_bytes()
-        .iter()
-        .map(|byte| {
-            if byte.is_ascii_graphic() || *byte == b' ' {
-                char::from(*byte)
-            } else {
-                '.'
-            }
-        })
-        .collect()
 }
 
 #[cfg(any(target_os = "linux", test))]

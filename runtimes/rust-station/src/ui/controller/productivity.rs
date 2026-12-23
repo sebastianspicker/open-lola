@@ -43,23 +43,19 @@ impl StationUIController {
         idx
     }
 
+    /// Whether `set_process_priority_level` can change anything on this system.
+    pub const fn priority_supported() -> bool {
+        cfg!(windows)
+    }
+
+    /// Returns the applied level, `unsupported` or `invalid`; the state keeps
+    /// its value unless a level was applied.
     pub fn set_process_priority_level(&mut self, level: &str) -> String {
         let applied = set_process_priority(level);
-        if applied == "invalid" {
-            return applied;
+        if !matches!(applied.as_str(), "invalid" | "unsupported") {
+            self.state.process_priority = applied.clone();
         }
-        let name = level.trim().to_ascii_lowercase().replace(' ', "_");
-        let name = if matches!(name.as_str(), "normal" | "above_normal" | "high" | "idle") {
-            name
-        } else {
-            "normal".into()
-        };
-        self.state.process_priority = if applied != "unsupported" {
-            applied.clone()
-        } else {
-            name
-        };
-        self.state.process_priority.clone()
+        applied
     }
 
     pub fn layout_windows(&mut self, mode: &str) -> Value {
@@ -161,7 +157,6 @@ impl StationUIController {
             "local_audio_loop": self.state.local_audio_loop,
             "bayer_pattern": self.state.bayer_pattern,
             "auto_bayer": self.state.auto_bayer,
-            "incomplete_frame_threshold_pct": self.state.incomplete_frame_threshold_pct,
             "audio_receive_queue_depth": self.state.audio_receive_queue_depth,
             "audio_receive_prefill": self.state.audio_receive_prefill,
             "video_receive_queue_depth": self.state.video_receive_queue_depth,
@@ -206,7 +201,7 @@ impl StationUIController {
             out.insert("check".into(), r);
         }
         if run_connect {
-            let r = self.connect(timeout, frames, true);
+            let r = self.connect(timeout, frames, self.loopback_extras());
             out.insert("connect".into(), r);
         }
         if !run_check && !run_connect {

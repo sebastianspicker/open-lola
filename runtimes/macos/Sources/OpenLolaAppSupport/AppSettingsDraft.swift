@@ -6,6 +6,10 @@ import OpenLolaCore
 @MainActor
 @Observable
 final class AppSettingsDraft {
+    /// Number fields as typed, which may not be a number yet.
+    var typedNumbers: [PartialKeyPath<AppSettingsDraft>: String] = [:]
+    /// What the last Save refused.
+    var saveErrors: [AppSettingsFieldError] = []
     var sessionMode = ""
     var controlMode = ""
     var executablePath = ""
@@ -49,7 +53,6 @@ final class AppSettingsDraft {
     var audioPreviewEnabled = false
     var videoPreviewEnabled = false
     var showSafeFrame = false
-    var monitorGain = 0.0
     var videoScale = 0.0
     var operatorPlanArtifactPath = ""
     var operatorSupervisorReportPath = ""
@@ -58,7 +61,6 @@ final class AppSettingsDraft {
     var windowsLoLaLocalHost = ""
     var windowsLoLaWindowsHost = ""
     var windowsLoLaRole = ""
-    var windowsLoLaControlTransport = ""
     var windowsLoLaControlPort = 0
     var windowsLoLaAudioPort = 0
     var windowsLoLaVideoPort = 0
@@ -73,7 +75,6 @@ final class AppSettingsDraft {
     var windowsLoLaSampleRate = 0
     var windowsLoLaFrames = 0
     var windowsLoLaChannelCount = 0
-    var windowsLoLaCompression = 0
     var windowsLoLaBayer = 0
     var windowsLoLaAudioDeviceMode = ""
     var jackTripLocalHost = ""
@@ -107,9 +108,13 @@ final class AppSettingsDraft {
 }
 
 enum AppSettingsDraftCommitResult: Equatable {
-    static let conflictMessage =
-        "Settings changed outside this window. Reloaded current settings; review edits before saving."
+    static func conflictMessage(count: Int) -> String {
+        let subject = count == 1 ? "1 setting typed here was" : "\(count) settings typed here were"
+        return "Not saved: \(subject) also changed in the main window. Save again to use what you typed, or discard."
+    }
 
     case saved
     case conflict(String)
+    /// Nothing was stored; the draft names the fields.
+    case invalid
 }

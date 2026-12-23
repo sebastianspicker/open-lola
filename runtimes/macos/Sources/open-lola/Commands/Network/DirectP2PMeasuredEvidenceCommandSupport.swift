@@ -11,7 +11,10 @@ func directP2PApplyMeasuredEvidence(
         guard let verdict = MeasurementVerdict(rawValue: verdictValue) else {
             throw CommandError.invalidArgument("invalid --verdict")
         }
-        report.verdict = verdict
+        // A failed run stays failed, whatever verdict was asked for.
+        if report.verdict != .fail {
+            report.verdict = verdict
+        }
     }
     if directP2PHasMeasuredEvidence(values) {
         report.measuredEvidence = DirectPeerSessionMeasuredEvidence(identity: .init(kind: try directP2PMeasuredEvidenceKind(values["--measured-evidence-kind"]), sourcePeerLabel: try directP2PMeasuredEvidenceField("--source-peer-label", values), receiverPeerLabel: try directP2PMeasuredEvidenceField("--receiver-peer-label", values), routeLabel: try directP2PMeasuredEvidenceField("--route-label", values)), packetCapture: .init(path: try directP2PMeasuredEvidenceField("--packet-capture-path", values), artifact: try directP2PEvidenceArtifact(
@@ -125,7 +128,7 @@ private func directP2PRawVideoReceiveEvidencePath(rxProofOutputPath: String) -> 
     return rxProofOutputPath + "-raw-video-evidence.json"
 }
 
-private func directP2PHasMeasuredEvidence(_ values: [String: String]) -> Bool {
+func directP2PHasMeasuredEvidence(_ values: [String: String]) -> Bool {
     [
         "--measured-evidence-kind",
         "--source-peer-label",

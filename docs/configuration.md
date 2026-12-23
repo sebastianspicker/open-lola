@@ -9,16 +9,22 @@ The SwiftUI app stores operator choices in `UserDefaults`. The keys are defined
 in `runtimes/macos/Sources/OpenLolaAppSupport/AppStorageKeys.swift`. They cover
 execution mode, peer addresses and ports, device and media choices, output and
 report paths, SSH/SCP settings, and connector settings. The app loads them at
-launch, and applying a settings draft replaces the in-memory values.
+launch. Save in the Settings window checks the values as a start does, stores
+nothing if one is refused, and writes only the values you changed. The logs of
+the last run and of the last validation are separate files and stay until the
+next one.
+An `openLola.monitorGain` value from an earlier build is no longer read and stays
+stored: the meters show true levels.
 
 If a stored value fails validation, only that field resets to its default. The
 main window shows a "Stored settings were reset" banner naming each reset
 field. The whole group resets only when the bad field cannot be isolated.
 
 The app also stores the local audio and video device selections and the
-imported remote inventory. If a stored device identifier is missing from the
-refreshed local inventory (or the stored remote inventory), the app drops it
-and names it in the inventory warning or settings banner.
+imported remote inventory. Only a device you pick is stored. If it is not
+connected it stays selected, the app says so, and a run with it is refused until
+it returns. A stored identifier that is missing from the stored remote inventory
+is dropped and named in the settings banner.
 
 **Options → Appearance** selects System, Light, or Dark for the app windows. It
 is stored under `openLola.appearance` and does not affect session settings.
@@ -33,6 +39,9 @@ Remote execution mode accepts SSH/SCP executables, host names, working
 directories, and artifact paths. It runs commands on the selected hosts and
 copies selected files back. Check every value, and use dedicated low-privilege
 accounts on trusted hosts.
+
+Closing the preview window of a command-line run keeps it closed for the rest of
+the session. The session goes on, and later frames are counted as dropped.
 
 Set `OPEN_LOLA_DISABLE_APPKIT_PREVIEW=1` for a direct-peer session run to
 replace the AppKit preview window with a headless sink for received video.
@@ -109,6 +118,8 @@ Repository scripts read these environment variables:
 | `OPEN_LOLA_ALLOW_DIRTY_INSPECTION` | Allow an inspection export from a dirty tree; the export cannot be published. |
 | `OPEN_LOLA_SKIP_INTERACTIVE_APP` | Set to `1` to skip the graphical launch probe on a headless machine. `make verify` sets it; `make verify-full` clears it. Every active skip prints a `SKIPPED:` line. |
 | `OPEN_LOLA_SKIP_LIVE_RESIDUE` | Set to `1` to skip the raw-checkout residue inspection. `make verify` sets it because the raw checkout is not a release candidate; `make verify-full` clears it. Prints a `SKIPPED:` line. |
+| `SWIFT_BUILD_TIMEOUT_SECONDS` | Time limit in seconds for the Swift build step and the Swift test step of the release-readiness script (default 600). |
+| `APP_LAUNCH_TIMEOUT_SECONDS` | Time limit in seconds for the release-readiness script's graphical launch probe (default 180). |
 | `OPEN_LOLA_TEST_OPEN_LOLA_CLI` | Point the release-readiness CLI probes at another `open-lola` binary instead of the freshly built one. Prints a warning when set; results then describe that binary, not this checkout. |
 | `OPEN_LOLA_RELEASE_HYGIENE_LIVE_ROOT` | Scan another directory for generated residue instead of the checkout. Prints a warning when set; a pass then says nothing about this checkout. |
 

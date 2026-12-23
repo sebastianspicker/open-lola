@@ -4,7 +4,14 @@ import Foundation
 import OpenLolaCore
 import os
 
-final class AppCoreAudioInputMeterTap: @unchecked Sendable {
+/// What the level meter needs from an input tap; tests replace it so that no microphone is opened.
+protocol AppInputMeterTapping {
+    func start(inputUID: String) throws
+    func stop()
+    func snapshot() -> AppInputMeterSnapshot
+}
+
+final class AppCoreAudioInputMeterTap: @unchecked Sendable, AppInputMeterTapping {
     /// Callback-visible storage; each IOProc registration holds its own retain so late callbacks stay valid.
     private let state = AppCoreAudioInputMeterCallbackState()
     private var lock = os_unfair_lock_s()
@@ -79,8 +86,8 @@ final class AppCoreAudioInputMeterTap: @unchecked Sendable {
         }
     }
 
-    func snapshot(gain: Double) -> [Double] {
-        state.snapshot(gain: gain)
+    func snapshot() -> AppInputMeterSnapshot {
+        state.snapshot()
     }
 
     private static func inputSampleFormat(for deviceID: AudioObjectID) throws -> AppCoreAudioInputMeterSampleFormat {

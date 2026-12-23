@@ -6,8 +6,9 @@ import Darwin
 import Dispatch
 import Foundation
 
+/// How long the last probes are waited for. It has to exceed the round trip of a long route.
 func connectedEchoTimeoutMicroseconds(packetIntervalNanoseconds: UInt64) -> UInt64 {
-    max((packetIntervalNanoseconds / 1_000) * 3, 50_000)
+    max((packetIntervalNanoseconds / 1_000) * 3, 1_000_000)
 }
 
 func isFatalConnectedUdpReceiveError(_ error: Int32) -> Bool {

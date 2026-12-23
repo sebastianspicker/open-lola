@@ -25,18 +25,10 @@ final class AppPreviewReceiverState {
     var audioPreviewEnabled = true
     var videoPreviewEnabled = true
     var showSafeFrame = true
-    var monitorGain = 0.65 {
-        didSet { audioLevelMeter.setGain(monitorGain) }
-    }
     var videoScale = 1.0
     var receiverStatus = "Ready."
     var previewPhase: Phase = .idle
     var previewWindowPhase: WindowPhase = .notRequested
-
-    var previewIsActive: Bool {
-        (audioPreviewEnabled || videoPreviewEnabled)
-            && verifiedPreviewPhase == .active
-    }
 
     var verifiedReceiverStatus: String {
         switch verifiedPreviewPhase {
@@ -60,21 +52,23 @@ final class AppPreviewReceiverState {
     }
 
     // Service objects publish through explicit status sampling in this state.
-    @ObservationIgnored let videoPreviewController = AppVideoPreviewController()
-    @ObservationIgnored let audioLevelMeter = AppAudioLevelMeter()
+    @ObservationIgnored let videoPreviewController: AppVideoPreviewController
+    @ObservationIgnored let audioLevelMeter: AppAudioLevelMeter
     @ObservationIgnored private var previewSessionActive = false
 
     init(
         audioPreviewEnabled: Bool = true,
         videoPreviewEnabled: Bool = true,
         showSafeFrame: Bool = true,
-        monitorGain: Double = 0.65,
-        videoScale: Double = 1.0
+        videoScale: Double = 1.0,
+        videoPreviewController: AppVideoPreviewController = AppVideoPreviewController(),
+        audioLevelMeter: AppAudioLevelMeter = AppAudioLevelMeter()
     ) {
+        self.videoPreviewController = videoPreviewController
+        self.audioLevelMeter = audioLevelMeter
         self.audioPreviewEnabled = audioPreviewEnabled
         self.videoPreviewEnabled = videoPreviewEnabled
         self.showSafeFrame = showSafeFrame
-        self.monitorGain = monitorGain
         self.videoScale = videoScale
         videoPreviewController.onStatusChange = { [weak self] in
             self?.reconcilePreviewPhase()
@@ -100,7 +94,7 @@ final class AppPreviewReceiverState {
         previewPhase = .starting
         receiverStatus = "Local device preview starting."
         videoPreviewController.start(deviceID: videoDeviceID, enabled: videoPreviewEnabled)
-        audioLevelMeter.start(inputUID: audioInputUID, enabled: audioPreviewEnabled, gain: monitorGain)
+        audioLevelMeter.start(inputUID: audioInputUID, enabled: audioPreviewEnabled)
         reconcilePreviewPhase()
     }
 
@@ -171,12 +165,6 @@ final class AppPreviewReceiverState {
     }
 }
 
-enum AppPreviewDisabledReasonCopy {
-    static func inactivePreviewControl(_ control: String, help: String) -> String {
-        "\(control): \(help)"
-    }
-}
-
 enum AppPreviewReceiverWarningPolicy {
     static func showsMainBannerWarning(
         phase: AppPreviewReceiverState.Phase,
@@ -217,6 +205,7 @@ enum AppPreviewWindowStatusPolicy {
 struct AppPreviewReceiverView: View {
     @Binding var operatorSurface: NativeAppShellOperatorPrototypeState
     @Bindable var previewState: AppPreviewReceiverState
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppSpacing.m) {
@@ -226,21 +215,13 @@ struct AppPreviewReceiverView: View {
                 Toggle("Video Preview", isOn: $previewState.videoPreviewEnabled)
                 Toggle("Safe frame", isOn: $previewState.showSafeFrame)
 
-                Slider(value: $previewState.monitorGain, in: 0...1) {
-                    Text("Monitor gain")
-                }
-                .disabled(!previewState.previewIsActive)
-                .help(previewControlHelp)
-                if !previewState.previewIsActive {
-                    AppDisabledControlReasonText(
-                        reason: AppPreviewDisabledReasonCopy.inactivePreviewControl(
-                            "Monitor gain",
-                            help: previewControlHelp
-                        )
-                    )
-                }
                 Slider(value: $previewState.videoScale, in: 0.5...2) {
                     Text("Video scale")
+                }
+                .appVideoScaleAccessibility(previewState.videoScale)
+                Button("Open preview window", systemImage: "macwindow") {
+                    previewState.requestPreviewWindow()
+                    openWindow(id: "receiver")
                 }
                 }
                 .frame(maxWidth: 560, alignment: .leading)
@@ -282,12 +263,11 @@ struct AppPreviewReceiverView: View {
     private var videoOutputStatus: String {
         AppPreviewVideoOutputStatusPolicy.status(inventory: operatorSurface.inventory)
     }
+}
 
-    private var previewControlHelp: String {
-        if previewState.previewIsActive {
-            return "Updates the active local preview."
-        }
-        return "Open Local Preview Window to apply this control."
+extension View {
+    func appVideoScaleAccessibility(_ scale: Double) -> some View {
+        accessibilityLabel("Video scale")
+            .accessibilityValue("\(Int((scale * 100).rounded())) percent")
     }
-
 }

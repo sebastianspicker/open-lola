@@ -1,4 +1,4 @@
-use super::types::SendFaultTimer;
+use super::types::FaultTimer;
 use super::{
     DatagramPoll, MediaKind, MediaTransport, ReceivedDatagram, TransportError, TransportStats,
 };
@@ -10,10 +10,11 @@ use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::SystemTime;
 
-/// The minimal internal capture surface used by the transport. Keeping this
-/// private lets unit tests exercise receive policy without exposing a new
-/// operator-facing transport or Npcap abstraction.
-trait CapturePlane {
+/// The minimal capture surface used by the transport. It is hidden so tests can
+/// exercise receive policy without it becoming an operator-facing Npcap
+/// abstraction.
+#[doc(hidden)]
+pub trait CapturePlane {
     fn send(&self, frame: &[u8]) -> Result<(), String>;
     fn receive_with(
         &self,
@@ -59,6 +60,7 @@ struct ReceiveContract {
     audio_port: u16,
     video_port: u16,
     vlan_tag: Option<u16>,
+    receives: [bool; 2],
 }
 
 pub struct NpcapMediaTransport {
@@ -70,13 +72,17 @@ pub struct NpcapMediaTransport {
     audio_port: u16,
     video_port: u16,
     vlan_tag: Option<u16>,
+    /// Which streams this side reads, indexed by `MediaKind`. Nothing polls
+    /// the other one, so its packets must not end a drain.
+    receives: [bool; 2],
     pending_audio: VecDeque<ReceivedDatagram>,
     pending_video: VecDeque<ReceivedDatagram>,
     audio_queue_depth: usize,
     video_queue_depth: usize,
     stats: TransportStats,
     /// One fault run per stream, so audio successes cannot hide a video path that always fails.
-    send_faults: [SendFaultTimer; 2],
+    send_faults: [FaultTimer; 2],
+    receive_faults: FaultTimer,
 }
 
 impl NpcapMediaTransport {
@@ -90,6 +96,7 @@ impl NpcapMediaTransport {
         audio_port: u16,
         video_port: u16,
         vlan_tag: Option<u16>,
+        receives: [bool; 2],
     ) -> Result<Self, String> {
         if source_ip.is_loopback() || peer_ip.is_loopback() {
             return Err("Npcap is limited to direct non-loopback IPv4 LAN peers".into());
@@ -101,9 +108,34 @@ impl NpcapMediaTransport {
             return Err("audio/video ports must be distinct and nonzero".into());
         }
         let plane = RawMediaPlane::try_open(Some(device))?;
-        plane.install_filter(peer_ip, source_ip, audio_port, video_port, vlan_tag)?;
-        Ok(Self {
-            plane: Some(Box::new(plane)),
+        let ports: Vec<u16> = [audio_port, video_port]
+            .into_iter()
+            .zip(receives)
+            .filter_map(|(port, received)| received.then_some(port))
+            .collect();
+        plane.install_filter(peer_ip, source_ip, &ports, vlan_tag)?;
+        Ok(Self::from_plane(
+            Box::new(plane),
+            (source_ip, peer_ip),
+            (source_mac, peer_mac),
+            (audio_port, video_port),
+            vlan_tag,
+            receives,
+        ))
+    }
+
+    /// The transport over an already filtered capture plane.
+    #[doc(hidden)]
+    pub fn from_plane(
+        plane: Box<dyn CapturePlane>,
+        (source_ip, peer_ip): (Ipv4Addr, Ipv4Addr),
+        (source_mac, peer_mac): ([u8; 6], [u8; 6]),
+        (audio_port, video_port): (u16, u16),
+        vlan_tag: Option<u16>,
+        receives: [bool; 2],
+    ) -> Self {
+        Self {
+            plane: Some(plane),
             source_ip,
             peer_ip,
             source_mac,
@@ -111,13 +143,15 @@ impl NpcapMediaTransport {
             audio_port,
             video_port,
             vlan_tag,
+            receives,
             pending_audio: VecDeque::with_capacity(1),
             pending_video: VecDeque::with_capacity(1),
             audio_queue_depth: 1,
             video_queue_depth: 1,
             stats: TransportStats::default(),
             send_faults: Default::default(),
-        })
+            receive_faults: Default::default(),
+        }
     }
 
     /// Applies the negotiated L2/L3/L4 receive contract to a parsed frame.
@@ -133,13 +167,13 @@ impl NpcapMediaTransport {
             audio_port: self.audio_port,
             video_port: self.video_port,
             vlan_tag: self.vlan_tag,
+            receives: self.receives,
         }
     }
 
     fn receive_parsed(
         contract: ReceiveContract,
         packet: BorrowedUdpPacket<'_>,
-        _timestamp: SystemTime,
         observed: &mut TransportStats,
     ) -> Option<ReceivedDatagram> {
         if packet.source_port == 0 || packet.destination_port == 0 || packet.payload.is_empty() {
@@ -167,6 +201,11 @@ impl NpcapMediaTransport {
             observed.wrong_port_drops += 1;
             return None;
         };
+        // The capture filter leaves this port out already.
+        if !contract.receives[kind as usize] {
+            observed.wrong_port_drops += 1;
+            return None;
+        }
         observed.received_datagrams += 1;
         observed.received_bytes += packet.payload.len() as u64;
         Some(ReceivedDatagram {
@@ -240,18 +279,20 @@ impl NpcapMediaTransport {
         let plane = self.plane.as_ref().ok_or(TransportError::Closed)?;
         let contract = self.receive_contract();
         let mut observed = TransportStats::default();
-        let mut inspect = |frame: &[u8], timestamp| {
+        let mut inspect = |frame: &[u8], _: SystemTime| {
             let Some(packet) = parse_ethernet_ipv4_udp_frame_borrowed(frame) else {
                 observed.malformed_drops += 1;
                 return None;
             };
-            Self::receive_parsed(contract, packet, timestamp, &mut observed)
+            Self::receive_parsed(contract, packet, &mut observed)
         };
+        // A pcap failure carries no OS code; the timer ends a capture that stays down.
         let polled = plane
             .receive_with(&mut inspect)
-            .map_err(TransportError::Npcap)?;
+            .map_err(TransportError::Transient);
         self.stats.merge_received(observed);
-        Ok(polled)
+        self.receive_faults
+            .absorb_receive(polled, &mut self.stats.transient_receive_errors)
     }
 }
 

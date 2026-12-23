@@ -108,10 +108,11 @@ func expectedByteCount(_ packetMode: UdpPcmPacketMode) -> Int {
 }
 
 func loopbackTimingMetrics(for values: [Double]) -> LoopbackTimingMetrics {
-    LoopbackTimingMetrics(
-        p50Microseconds: percentile(values, rank: 0.50),
-        p95Microseconds: percentile(values, rank: 0.95),
-        p99Microseconds: percentile(values, rank: 0.99),
+    let sorted = values.sorted()
+    return LoopbackTimingMetrics(
+        p50Microseconds: percentile(sorted, 0.50, rank: .ceilingIndex),
+        p95Microseconds: percentile(sorted, 0.95, rank: .ceilingIndex),
+        p99Microseconds: percentile(sorted, 0.99, rank: .ceilingIndex),
         maxMicroseconds: values.max() ?? 0
     )
 }

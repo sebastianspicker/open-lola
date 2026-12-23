@@ -104,50 +104,47 @@ extension RecordingSessionArtifactReport {
 
     private func validateMediaImpact() throws {
         try RecordingSessionArtifactValidator.requireNonNegative(
-            mediaImpact.baselineAudioCallbackP99Microseconds,
+            mediaImpact.baselineAudioCallbackP99Microseconds ?? 0,
             "mediaImpact.baselineAudioCallbackP99Microseconds"
         )
         try RecordingSessionArtifactValidator.requireNonNegative(
-            mediaImpact.recordingAudioCallbackP99Microseconds,
-            "mediaImpact.recordingAudioCallbackP99Microseconds"
-        )
-        try RecordingSessionArtifactValidator.requireNonNegative(
-            mediaImpact.baselineAudioCallbackMaxMicroseconds,
+            mediaImpact.baselineAudioCallbackMaxMicroseconds ?? 0,
             "mediaImpact.baselineAudioCallbackMaxMicroseconds"
-        )
-        try RecordingSessionArtifactValidator.requireNonNegative(
-            mediaImpact.recordingAudioCallbackMaxMicroseconds,
-            "mediaImpact.recordingAudioCallbackMaxMicroseconds"
         )
         try RecordingSessionArtifactValidator.requirePositive(
             mediaImpact.baselinePlayoutTargetFrames,
             "mediaImpact.baselinePlayoutTargetFrames"
         )
-        try RecordingSessionArtifactValidator.requirePositive(
-            mediaImpact.recordingPlayoutTargetFrames,
-            "mediaImpact.recordingPlayoutTargetFrames"
-        )
-        try RecordingSessionArtifactValidator.requireNonNegative(
-            mediaImpact.audioUnderruns,
-            "mediaImpact.audioUnderruns"
-        )
         try RecordingSessionArtifactValidator.requireNonNegative(
             mediaImpact.videoDroppedFramesBeforeRecording,
             "mediaImpact.videoDroppedFramesBeforeRecording"
         )
-        try RecordingSessionArtifactValidator.requireNonNegative(
-            mediaImpact.videoDroppedFramesDuringRecording,
-            "mediaImpact.videoDroppedFramesDuringRecording"
-        )
-
-        guard mediaImpact.baselineAudioCallbackP99Microseconds
-            <= mediaImpact.baselineAudioCallbackMaxMicroseconds
-        else {
+        if let p99 = mediaImpact.baselineAudioCallbackP99Microseconds,
+           let max = mediaImpact.baselineAudioCallbackMaxMicroseconds, p99 > max {
             throw RecordingSessionArtifactValidationError.unorderedAudioCallbackMetrics("baseline")
         }
-        guard mediaImpact.recordingAudioCallbackP99Microseconds
-            <= mediaImpact.recordingAudioCallbackMaxMicroseconds
-        else {
+        try validateRecordingSideImpact()
+    }
+
+    private func validateRecordingSideImpact() throws {
+        if let p99 = mediaImpact.recordingAudioCallbackP99Microseconds {
+            try RecordingSessionArtifactValidator.requireNonNegative(p99, "mediaImpact.recordingAudioCallbackP99Microseconds")
+        }
+        if let max = mediaImpact.recordingAudioCallbackMaxMicroseconds {
+            try RecordingSessionArtifactValidator.requireNonNegative(max, "mediaImpact.recordingAudioCallbackMaxMicroseconds")
+        }
+        if let frames = mediaImpact.recordingPlayoutTargetFrames {
+            try RecordingSessionArtifactValidator.requirePositive(frames, "mediaImpact.recordingPlayoutTargetFrames")
+        }
+        if let underruns = mediaImpact.audioUnderruns {
+            try RecordingSessionArtifactValidator.requireNonNegative(underruns, "mediaImpact.audioUnderruns")
+        }
+        if let drops = mediaImpact.videoDroppedFramesDuringRecording {
+            try RecordingSessionArtifactValidator.requireNonNegative(drops, "mediaImpact.videoDroppedFramesDuringRecording")
+        }
+        if let p99 = mediaImpact.recordingAudioCallbackP99Microseconds,
+           let max = mediaImpact.recordingAudioCallbackMaxMicroseconds,
+           p99 > max {
             throw RecordingSessionArtifactValidationError.unorderedAudioCallbackMetrics("recording")
         }
     }
@@ -291,6 +288,7 @@ extension RecordingSessionArtifactReport {
 
     private func validatePassVerdict() throws {
         try validatePassRunMode()
+        try validatePassMedia()
         try validatePassSideLane()
         try validatePassWriterPressure()
         try validatePassAudioImpact()
@@ -329,33 +327,59 @@ extension RecordingSessionArtifactReport {
     }
 
     private func validatePassAudioImpact() throws {
-        guard mediaImpact.recordingAudioCallbackP99Microseconds
-            <= mediaImpact.baselineAudioCallbackP99Microseconds
-        else {
+        let p99 = try measured(mediaImpact.recordingAudioCallbackP99Microseconds, "recordingAudioCallbackP99Microseconds")
+        let baselineP99 = try measured(
+            mediaImpact.baselineAudioCallbackP99Microseconds,
+            "baselineAudioCallbackP99Microseconds"
+        )
+        guard p99 <= baselineP99 else {
             throw RecordingSessionArtifactValidationError.passIncreasesAudioP99(
-                baseline: mediaImpact.baselineAudioCallbackP99Microseconds,
-                recording: mediaImpact.recordingAudioCallbackP99Microseconds
+                baseline: baselineP99,
+                recording: p99
             )
         }
-        guard mediaImpact.recordingAudioCallbackMaxMicroseconds
-            <= mediaImpact.baselineAudioCallbackMaxMicroseconds
-        else {
+        let max = try measured(mediaImpact.recordingAudioCallbackMaxMicroseconds, "recordingAudioCallbackMaxMicroseconds")
+        let baselineMax = try measured(
+            mediaImpact.baselineAudioCallbackMaxMicroseconds,
+            "baselineAudioCallbackMaxMicroseconds"
+        )
+        guard max <= baselineMax else {
             throw RecordingSessionArtifactValidationError.passIncreasesAudioMax(
-                baseline: mediaImpact.baselineAudioCallbackMaxMicroseconds,
-                recording: mediaImpact.recordingAudioCallbackMaxMicroseconds
+                baseline: baselineMax,
+                recording: max
             )
         }
-        guard mediaImpact.recordingPlayoutTargetFrames == mediaImpact.baselinePlayoutTargetFrames else {
+        let frames = try measured(mediaImpact.recordingPlayoutTargetFrames, "recordingPlayoutTargetFrames")
+        guard frames == mediaImpact.baselinePlayoutTargetFrames else {
             throw RecordingSessionArtifactValidationError.passChangesAudioPlayoutTarget(
                 baseline: mediaImpact.baselinePlayoutTargetFrames,
-                recording: mediaImpact.recordingPlayoutTargetFrames
+                recording: frames
             )
         }
-        guard mediaImpact.audioUnderruns == 0 else {
-            throw RecordingSessionArtifactValidationError.passWithAudioUnderruns(mediaImpact.audioUnderruns)
+        let underruns = try measured(mediaImpact.audioUnderruns, "audioUnderruns")
+        guard underruns == 0 else {
+            throw RecordingSessionArtifactValidationError.passWithAudioUnderruns(underruns)
         }
-        guard !mediaImpact.hiddenPlayoutGrowthDetected else {
+        guard try !measured(mediaImpact.hiddenPlayoutGrowthDetected, "hiddenPlayoutGrowthDetected") else {
             throw RecordingSessionArtifactValidationError.passWithHiddenPlayoutGrowth
+        }
+        _ = try measured(mediaImpact.videoDroppedFramesDuringRecording, "videoDroppedFramesDuringRecording")
+    }
+
+    private func measured<Value>(_ value: Value?, _ field: String) throws -> Value {
+        guard let value else {
+            throw RecordingSessionArtifactValidationError.passWithoutMeasuredRecordingImpact(field)
+        }
+        return value
+    }
+
+    private func validatePassMedia() throws {
+        let asked = [
+            (capture.audio.mode, audioArtifact.state == .recorded),
+            (capture.video.mode, videoArtifact.state == .recorded)
+        ].filter { $0.0 == .on }
+        guard !asked.isEmpty, asked.allSatisfy(\.1) else {
+            throw RecordingSessionArtifactValidationError.passWithoutRecordedMedia
         }
     }
 

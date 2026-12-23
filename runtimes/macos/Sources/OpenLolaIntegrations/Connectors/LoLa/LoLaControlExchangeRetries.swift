@@ -10,16 +10,15 @@ import Foundation
 /// control is plain UDP, so one lost request must not consume the whole
 /// negotiation window; responders answer every repeat identically.
 let lolaHandshakeRetryIntervalSeconds: TimeInterval = 0.5
-/// Repeats before the final attempt waits out the remaining deadline. Kept
-/// below the responder's own status-retry allowance.
-let maxLoLaHandshakeResends = 5
+/// How long a request is repeated at that interval, and the interval after that.
+let lolaHandshakeFastRetrySeconds: TimeInterval = 5
+let lolaHandshakeSlowRetryIntervalSeconds: TimeInterval = 2
 
 func receiveLoLaOutgoingHandshakeMessageWithRetries(
     transport: LoLaOutgoingControlTransport,
     state: inout LoLaExchangeState,
     destinationPort: UInt16,
     deadline: MonotonicDeadline,
-    discardedDatagrams: inout Int,
     parsedMessageName: String? = nil,
     fields: [String: String] = [:],
     peerReject: LoLaPeerRejectExpectation? = nil,
@@ -27,29 +26,30 @@ func receiveLoLaOutgoingHandshakeMessageWithRetries(
     validate: (LoLaParsedControlMessage, LoLaReceivedControlMessage, LoLaExchangeState) throws
         -> LoLaControlExchangeAttempt?
 ) throws -> LoLaParsedControlMessage {
-    var resends = 0
+    let fastRetries = MonotonicDeadline(seconds: lolaHandshakeFastRetrySeconds)
     while true {
-        let attemptDeadline = resends < maxLoLaHandshakeResends
-            ? MonotonicDeadline(seconds: min(deadline.remainingSeconds, lolaHandshakeRetryIntervalSeconds))
-            : deadline
+        let interval = fastRetries.hasTimeRemaining
+            ? lolaHandshakeRetryIntervalSeconds
+            : lolaHandshakeSlowRetryIntervalSeconds
         let parsed = try receiveLoLaOutgoingHandshakeMessage(
             transport: transport,
             state: &state,
             destinationPort: destinationPort,
-            deadline: attemptDeadline,
-            discardedDatagrams: &discardedDatagrams,
+            deadline: MonotonicDeadline(seconds: min(deadline.remainingSeconds, interval)),
             parsedMessageName: parsedMessageName,
             fields: fields,
             peerReject: peerReject,
             validate: validate
         )
-        guard let failure = parsed.failure,
-              isLoLaReceiveTimedOutFailure(failure),
-              resends < maxLoLaHandshakeResends,
-              deadline.hasTimeRemaining else {
+        guard var failure = parsed.failure, isLoLaReceiveTimedOutFailure(failure) else {
             return parsed
         }
-        resends += 1
-        try resend(&state)
+        guard deadline.hasTimeRemaining else {
+            if let refusal = state.lastSendRefusal {
+                failure.runtimeError = (failure.runtimeError ?? "timed out") + "; the last message was not sent: \(refusal)"
+            }
+            return LoLaParsedControlMessage(parsed: parsed.parsed, failure: failure)
+        }
+        try state.offer(resend)
     }
 }

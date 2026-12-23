@@ -1,5 +1,6 @@
 // Validates video stream fields and converts transport timing values without hidden defaults.
 import Foundation
+import OpenLolaEvidenceModels
 
 public func isRawOrIntraFrameTransportMode(_ mode: VideoTransportMode) -> Bool {
     mode == .raw || mode == .intraFrame
@@ -125,26 +126,11 @@ func optionalVideoTransportRunSourceRole(
 }
 
 public func videoTransportPacketAgeMetrics(for values: [Double]) -> UdpPcmPacketAgeMetrics {
-    UdpPcmPacketAgeMetrics(
-        p50Microseconds: videoTransportPercentile(values, rank: 0.50),
-        p95Microseconds: videoTransportPercentile(values, rank: 0.95),
-        p99Microseconds: videoTransportPercentile(values, rank: 0.99),
+    let sorted = values.sorted()
+    return UdpPcmPacketAgeMetrics(
+        p50Microseconds: percentile(sorted, 0.50, rank: .interpolatedIndex),
+        p95Microseconds: percentile(sorted, 0.95, rank: .interpolatedIndex),
+        p99Microseconds: percentile(sorted, 0.99, rank: .interpolatedIndex),
         maxMicroseconds: values.max() ?? 0
     )
-}
-
-func videoTransportPercentile(_ values: [Double], rank: Double) -> Double {
-    guard !values.isEmpty else {
-        return 0
-    }
-    let sorted = values.sorted()
-    let boundedRank = min(max(rank, 0), 1)
-    let position = Double(sorted.count - 1) * boundedRank
-    let lowerIndex = Int(position.rounded(.down))
-    let upperIndex = Int(position.rounded(.up))
-    if lowerIndex == upperIndex {
-        return sorted[lowerIndex]
-    }
-    let weight = position - Double(lowerIndex)
-    return sorted[lowerIndex] + (sorted[upperIndex] - sorted[lowerIndex]) * weight
 }

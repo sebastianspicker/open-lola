@@ -44,7 +44,7 @@ package enum UdpDatagramSendResult: Equatable, Sendable {
     case wouldBlock
     /// The kernel refused this one datagram for a transient path reason (unreachable or refused peer,
     /// interrupted call); the socket stays usable and the caller should count the payload as dropped.
-    case dropped
+    case dropped(errno: Int32)
 }
 
 package func makeUdpSocket(
@@ -250,9 +250,7 @@ package func trySendConnectedDatagram(
 }
 
 package func sendConnectedDatagram(_ data: Data, socket: Int32, nonBlocking: Bool = false) throws {
-    guard try trySendConnectedDatagram(data, socket: socket, nonBlocking: nonBlocking) == .sent else {
-        throw UdpPcmRouteProbeError.sendFailed(EWOULDBLOCK)
-    }
+    try trySendConnectedDatagram(data, socket: socket, nonBlocking: nonBlocking).requireSent()
 }
 
 package func trySendDatagram(
@@ -290,15 +288,7 @@ package func sendDatagram(
     port: in_port_t,
     nonBlocking: Bool = false
 ) throws {
-    guard try trySendDatagram(
-        data,
-        socket: socket,
-        host: host,
-        port: port,
-        nonBlocking: nonBlocking
-    ) == .sent else {
-        throw UdpPcmRouteProbeError.sendFailed(EWOULDBLOCK)
-    }
+    try trySendDatagram(data, socket: socket, host: host, port: port, nonBlocking: nonBlocking).requireSent()
 }
 
 package func udpDatagramSendResult(
@@ -313,7 +303,7 @@ package func udpDatagramSendResult(
             return .wouldBlock
         }
         if udpSendErrorDropsDatagram(savedErrno) {
-            return .dropped
+            return .dropped(errno: savedErrno)
         }
         throw UdpPcmRouteProbeError.sendFailed(savedErrno)
     }
@@ -323,9 +313,10 @@ package func udpDatagramSendResult(
     return .sent
 }
 
-private func udpSendErrorDropsDatagram(_ savedErrno: Int32) -> Bool {
+func udpSendErrorDropsDatagram(_ savedErrno: Int32) -> Bool {
     switch savedErrno {
-    case ENOBUFS, EHOSTUNREACH, ENETUNREACH, ENETDOWN, EHOSTDOWN, ECONNREFUSED, EINTR:
+    // EADDRNOTAVAIL: the interface lost the address the socket is bound to, as with a pulled cable.
+    case ENOBUFS, EHOSTUNREACH, ENETUNREACH, ENETDOWN, EHOSTDOWN, ECONNREFUSED, EINTR, EADDRNOTAVAIL:
         return true
     default:
         return false

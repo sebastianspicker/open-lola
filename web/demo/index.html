@@ -23,9 +23,6 @@
 
   <div class="app-shell">
     <header class="titlebar">
-      <button class="mobile-nav" type="button" aria-expanded="false" aria-controls="sidebar" aria-label="Show navigation">
-        <span></span><span></span><span></span>
-      </button>
       <div class="brand">
         <img src="assets/open-lola-mark.svg" alt="" width="28" height="28">
         <p><strong>Open LoLa</strong><span>Signal Desk</span></p>
@@ -86,7 +83,7 @@
         <p class="note">No devices are discovered and no connection is made.</p>
         <form id="setup-form" novalidate>
           <fieldset id="configuration"><legend>Session configuration</legend><div class="form-grid">
-            <label>Peer address <input name="peer" required autocomplete="off" spellcheck="false" inputmode="decimal" aria-describedby="peer-help config-error"><small id="peer-help">Use a documentation address: 192.0.2.20 or 192.0.2.30.</small></label>
+            <label>Peer address <input name="peer" required autocomplete="off" spellcheck="false" aria-describedby="peer-help config-error"><small id="peer-help">Use a documentation address: 192.0.2.20 or 192.0.2.30.</small></label>
             <label>Readiness scenario <select name="scenario"><option value="ready">Ready fixture</option><option value="error">Unavailable input fixture</option><option value="empty">Empty inventory fixture</option></select><small>Rehearse the blocked and empty states.</small></label>
             <label>Audio input <select name="input"><option>Studio Input 64ch</option><option>Demo Stereo Input</option></select><small>Fixture inventory · channels 1–2</small></label>
             <label>Audio output <select name="output"><option>Studio Output 64ch</option><option>Demo Stereo Output</option></select><small>Fixture inventory · channels 1–2</small></label>
@@ -99,13 +96,12 @@
     </template>
 
     <template id="monitor-template">
-      <section class="block" aria-labelledby="monitor-health-title">
-        <header class="block-head"><h2 id="monitor-health-title">Observed audio health</h2><p class="legend">Not measured</p></header>
+      <section class="block" aria-labelledby="monitor-chain-title">
+        <header class="block-head"><h2 id="monitor-chain-title">Connection and media</h2><p class="legend">Not measured</p></header>
         <p class="note">This browser receives no media and no timing observations, so every row stays empty.</p>
         <div class="observation-list" data-observations></div>
       </section>
       <details class="block"><summary>Streams and preview fixture</summary><p class="note">Recorded sample values, independent of the simulated session.</p><div data-template="streams"></div><p id="preview-state" class="result">Preview off · fixture only</p></details>
-      <details class="block"><summary>Recording and session chat</summary><p class="note">Local rehearsal only. No file is written and no message is sent.</p><div class="form-foot"><button id="record" class="btn" type="button" aria-pressed="false">Start recording simulation</button><p id="record-state" class="result" role="status"></p></div><form id="chat-form"><label for="chat-message">Local demo message</label><div class="chat-controls"><input id="chat-message" maxlength="240" required placeholder="Type a rehearsal note" autocomplete="off"><button class="btn" type="submit">Add locally</button></div></form><p id="chat-empty" class="note">No local messages yet.</p><ul id="chat-messages" class="chat" aria-live="polite"></ul></details>
       <details class="block"><summary>Packet fixture inspector</summary><div data-template="packets"></div></details>
     </template>
 

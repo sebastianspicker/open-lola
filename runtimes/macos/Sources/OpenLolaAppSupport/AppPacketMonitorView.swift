@@ -17,6 +17,7 @@ struct AppPacketMonitorView: View {
 
     @State private var searchText = ""
     @State private var streamFilter: NativeAppPacketStreamFilter = .all
+    @State private var rowsState: AppPacketMonitorRowsState?
     @State var selectedPacketRowID: NativeAppPacketMonitorRow.ID?
     @State var copyFeedback: AppPasteboardCopyFeedback?
 
@@ -155,12 +156,7 @@ struct AppPacketMonitorView: View {
     // MARK: - Packet table
 
     private func packetTable(_ report: LoLaCompatibilityCaptureReport) -> some View {
-        let rowsState = AppPacketMonitorRowsState.make(
-            report: report,
-            streamFilter: streamFilter,
-            searchText: searchText
-        )
-        return VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             packetTableContent(rowsState)
         }
         .background(AppDesignSystem.elevatedBackground, in: RoundedRectangle(cornerRadius: 8))
@@ -168,15 +164,35 @@ struct AppPacketMonitorView: View {
             RoundedRectangle(cornerRadius: 8)
                 .stroke(AppDesignSystem.panelBorder, lineWidth: 1)
         }
+        .task(id: AppPacketMonitorQuery(report: report, streamFilter: streamFilter, searchText: searchText)) {
+            let next = await AppPacketMonitorRowsState.makeInBackground(
+                report: report,
+                streamFilter: streamFilter,
+                searchText: searchText
+            )
+            if !Task.isCancelled {
+                rowsState = next
+            }
+        }
     }
 
     @ViewBuilder
-    private func packetTableContent(_ rowsState: AppPacketMonitorRowsState) -> some View {
+    private func packetTableContent(_ rowsState: AppPacketMonitorRowsState?) -> some View {
         switch rowsState {
-        case .rows(let rows):
+        case .rows(let rows, let matchCount):
             packetRowsContent(rows)
+            if matchCount > rows.count {
+                Text("First \(rows.count) of \(matchCount) matching packets.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(AppSpacing.s)
+            }
         case .failure(let message):
             packetRowsFailure(message)
+        case nil:
+            ProgressView()
+                .controlSize(.small)
+                .padding(AppSpacing.m)
         }
     }
 
@@ -224,8 +240,15 @@ struct AppPacketMonitorView: View {
 
 }
 
-enum AppPacketMonitorRowsState: Equatable {
-    case rows([NativeAppPacketMonitorRow])
+/// What the shown rows depend on.
+struct AppPacketMonitorQuery: Equatable {
+    let report: LoLaCompatibilityCaptureReport
+    let streamFilter: NativeAppPacketStreamFilter
+    let searchText: String
+}
+
+enum AppPacketMonitorRowsState: Equatable, Sendable {
+    case rows([NativeAppPacketMonitorRow], matchCount: Int)
     case failure(String)
 
     static func make(
@@ -235,14 +258,31 @@ enum AppPacketMonitorRowsState: Equatable {
         limit: Int = AppConstants.packetMonitorCapacity
     ) -> AppPacketMonitorRowsState {
         do {
-            return .rows(try NativeAppPacketMonitorRows.rows(
+            let page = try NativeAppPacketMonitorRows.page(
                 report: report,
                 streamFilter: streamFilter,
                 searchText: searchText,
                 limit: limit
-            ))
+            )
+            return .rows(page.rows, matchCount: page.matchCount)
         } catch {
             return .failure("Packet monitor failed to build rows: \(error)")
+        }
+    }
+
+    /// Filtering a large capture runs off the main thread; a newer search cancels the older one.
+    static func makeInBackground(
+        report: LoLaCompatibilityCaptureReport,
+        streamFilter: NativeAppPacketStreamFilter,
+        searchText: String
+    ) async -> AppPacketMonitorRowsState {
+        let work = Task.detached(priority: .userInitiated) {
+            make(report: report, streamFilter: streamFilter, searchText: searchText)
+        }
+        return await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
         }
     }
 }

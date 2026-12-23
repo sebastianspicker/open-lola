@@ -61,6 +61,9 @@ public struct UltraGridRTPPayloadRegistry: Codable, Equatable, Sendable {
     }
 }
 
+/// Raw video bytes in one RTP packet of 1,200 bytes of payload.
+let ultraGridVideoFragmentByteCount = 1_200 - UltraGridVideoRawFragmentPayload.headerByteCount
+
 /// Defines the little- and big-endian PCM format tags used by UltraGrid audio headers.
 public enum UltraGridPCMAudioTag {
     public static let littleEndianPCM: UInt32 = 1
