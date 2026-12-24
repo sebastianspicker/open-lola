@@ -20,9 +20,12 @@ struct AppShellDetailView: View {
     let navigateToSection: (NativeAppShellSurfaceSectionID) -> Void
 
     var body: some View {
-        AppOperatorSectionLayout(title: sectionTitle) {
-            if section != .session {
-                pageHeader.padding(.bottom, AppSpacing.xs)
+        VStack(alignment: .leading, spacing: section.isSessionStep ? AppSpacing.m : 0) {
+            if !section.isSessionStep {
+                AppPageHeader(
+                    title: AppSignalDeskSectionCopy.title(for: section),
+                    detail: AppSignalDeskSectionCopy.detail(for: section)
+                )
             }
 
             switch section {
@@ -91,34 +94,8 @@ struct AppShellDetailView: View {
                 EmptyView()
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var sectionTitle: String {
-        section == .devices ? "Configure your session" : AppSignalDeskSectionCopy.title(for: section)
-    }
-
-    private var pageHeader: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.xs) {
-            Text(sectionTitle)
-                .font(.largeTitle.weight(.semibold))
-            Text(AppSignalDeskSectionCopy.detail(for: section))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
-struct AppOperatorSectionLayout<Content: View>: View {
-    let title: String
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.m) {
-            content
-        }
-        .frame(maxWidth: 1440, alignment: .topLeading)
+        .frame(maxWidth: AppWindowSize.readableWidth, alignment: .topLeading)
         .frame(maxWidth: .infinity, alignment: .topLeading)
+        .appPageStyles()
     }
 }

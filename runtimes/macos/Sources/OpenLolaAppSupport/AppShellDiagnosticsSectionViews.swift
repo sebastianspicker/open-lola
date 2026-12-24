@@ -11,87 +11,47 @@ struct AppDiagnosticsSectionView: View {
 
     var body: some View {
         let status = AppDiagnosticsStatusModel.make(report: report, executionController: executionController)
-        VStack(alignment: .leading, spacing: AppSpacing.m) {
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 170), spacing: AppSpacing.s)],
-                alignment: .leading,
-                spacing: AppSpacing.s
-            ) {
-                AppDiagnosticsSummaryCard(
-                    title: "Permissions",
-                    value: status.permissionsTitle,
-                    systemImage: "hand.raised"
-                )
-                AppDiagnosticsSummaryCard(
-                    title: "Realtime Safety",
-                    value: status.realtimeSafetyTitle,
-                    systemImage: "lock.shield"
-                )
-                AppDiagnosticsSummaryCard(title: "Process/Logs", value: status.processTitle, systemImage: "terminal")
-                AppDiagnosticsSummaryCard(
-                    title: "Evidence",
-                    value: status.evidenceTitle,
-                    systemImage: "chart.line.uptrend.xyaxis"
-                )
+        VStack(alignment: .leading, spacing: 0) {
+            DesignPanel(title: "Summary") {
+                LabeledContent("Permissions", value: status.permissionsTitle)
+                LabeledContent("Realtime safety", value: status.realtimeSafetyTitle)
+                LabeledContent("Last process", value: status.processTitle)
+                LabeledContent("Evidence", value: status.evidenceTitle)
             }
-            DesignPanel(title: "Permissions", systemImage: "hand.raised") {
+            DesignPanel(title: "Permissions") {
                 AppShellPermissionsView(permissions: report.permissions)
             }
-            DesignPanel(title: "Realtime Safety", systemImage: "lock.shield") {
+            DesignPanel(title: "Realtime safety") {
                 AppShellBoundariesView(boundary: report.realtimeBoundary)
             }
-            DesignPanel(title: "Evidence Observability", systemImage: "chart.line.uptrend.xyaxis") {
+            DesignPanel(title: "Measurement") {
                 AppShellMetricsView(observer: report.metricsObserver)
                 AppReadableMetric(label: "Evidence state", value: status.evidenceDetail)
             }
-            DesignPanel(title: "Process/Logs", systemImage: "terminal") {
+            DesignPanel(title: "Log files") {
                 AppReportsView(plan: operatorPlan, executionController: executionController)
                 HStack(spacing: AppSpacing.s) {
                     Button {
                         copyFeedback = AppPasteboard.copyFeedback(
                             executionController.stdoutPath,
-                            target: "stdout path"
+                            target: "output path"
                         )
                     } label: {
-                        Label("Copy stdout path", systemImage: "doc.on.doc")
+                        Text("Copy output path")
                     }
                     Button {
                         copyFeedback = AppPasteboard.copyFeedback(
                             executionController.stderrPath,
-                            target: "stderr path"
+                            target: "error path"
                         )
                     } label: {
-                        Label("Copy stderr path", systemImage: "doc.on.doc")
+                        Text("Copy error path")
                     }
                 }
                 if let copyFeedback {
                     AppCopyFeedbackText(feedback: copyFeedback)
                 }
             }
-        }
-    }
-}
-
-private struct AppDiagnosticsSummaryCard: View {
-    let title: String
-    let value: String
-    let systemImage: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.xxs) {
-            Label(title, systemImage: systemImage)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.callout.weight(.semibold))
-                .lineLimit(2)
-        }
-        .padding(AppSpacing.m)
-        .frame(maxWidth: .infinity, minHeight: 80, alignment: .topLeading)
-        .background(AppDesignSystem.elevatedBackground, in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(AppDesignSystem.panelBorder, lineWidth: 1)
         }
     }
 }
@@ -112,28 +72,27 @@ struct AppValidationSectionView: View {
             executionController: executionController,
             surfaceProbe: surfaceProbe
         )
-        VStack(alignment: .leading, spacing: AppSpacing.m) {
-            DesignPanel(title: "Can I Run?", systemImage: "checkmark.shield") {
+        VStack(alignment: .leading, spacing: 0) {
+            DesignPanel(title: "Next run") {
                 VStack(alignment: .leading, spacing: AppSpacing.s) {
                     AppStatusBadge(
                         title: preflight.verdict.rawValue,
                         systemImage: preflight.verdict.systemImage,
-                        tone: preflight.verdict.tone,
-                        style: .rounded
+                        tone: preflight.verdict.tone
                     )
                     Text(preflight.detail)
-                        .font(.callout)
+                        .font(.appBody)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                     ForEach(preflight.blockers) { blocker in
-                        HStack(alignment: .top, spacing: AppSpacing.s) {
-                            Image(systemName: "exclamationmark.triangle")
-                                .foregroundStyle(.orange)
+                        HStack(alignment: .firstTextBaseline, spacing: AppSpacing.s) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(AppDesignSystem.stateWarning)
                             VStack(alignment: .leading, spacing: AppSpacing.xxs) {
                                 Text(blocker.title)
-                                    .font(.callout.weight(.semibold))
+                                    .font(.appBody.weight(.semibold))
                                 Text(blocker.remediation)
-                                    .font(.caption)
+                                    .font(.appSmall)
                                     .foregroundStyle(.secondary)
                                     .textSelection(.enabled)
                                 if let recovery = AppAdvancedControlRecoveryPolicy.recovery(
@@ -141,7 +100,7 @@ struct AppValidationSectionView: View {
                                     plan: operatorPlan
                                 ) {
                                     Text(recovery.detail)
-                                        .font(.caption)
+                                        .font(.appSmall)
                                         .foregroundStyle(.secondary)
                                         .textSelection(.enabled)
                                     Button {
@@ -157,45 +116,41 @@ struct AppValidationSectionView: View {
                             Button {
                                 navigateToSection(blocker.targetSection)
                             } label: {
-                                Label(blocker.targetSectionLabel, systemImage: "arrow.right")
+                                Text("Open \(blocker.targetSectionLabel)")
                             }
                         }
-                        .padding(AppSpacing.s)
-                        .background(AppDesignSystem.elevatedBackground, in: RoundedRectangle(cornerRadius: 8))
                     }
                 }
             }
-            DesignPanel(title: "Validation Details", systemImage: "checklist.checked") {
+            DesignPanel(title: "Reports") {
                 ForEach(AppValidationRow.rows(
                     report: report,
                     plan: operatorPlan,
                     executionController: executionController,
                     surfaceProbe: surfaceProbe
                 )) { row in
-                    HStack {
-                        AppStatusBadge(title: row.detail, systemImage: "circle.fill", tone: row.tone, style: .rounded)
-                        Text(row.title)
-                        Spacer(minLength: 0)
+                    LabeledContent(row.title) {
+                        AppStatusBadge(title: row.detail, tone: row.tone)
                     }
                 }
-                Divider()
+                Divider().padding(.vertical, AppSpacing.xxs)
                 MetricsGrid {
                     AppReadableMetric(
                         label: "Supervisor report",
                         value: executionController.settings.supervisorReportPath,
                         monospaced: true
                     )
-                    AppReadableMetric(label: "Stdout", value: executionController.stdoutPath, monospaced: true)
-                    AppReadableMetric(label: "Stderr", value: executionController.stderrPath, monospaced: true)
+                    AppReadableMetric(label: "Output", value: executionController.stdoutPath, monospaced: true)
+                    AppReadableMetric(label: "Errors", value: executionController.stderrPath, monospaced: true)
                 }
             }
-            DesignPanel(title: "Surface Probe", systemImage: "macwindow.badge.plus") {
+            DesignPanel(title: "App check") {
                 AppShellProbeView(report: report, plan: launchProbePlan)
                 Text(
-                    "PARTIAL is expected until source/synthetic checks are paired with current runtime evidence "
-                        + "from a measured supervisor or external connector report."
+                    "This stays PARTIAL until a measured report of a real run stands beside it. "
+                        + "Source checks alone measure nothing."
                 )
-                    .font(.callout)
+                    .font(.appBody)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             }
@@ -222,21 +177,10 @@ private extension AppValidationPreflightVerdict {
 private extension AppValidationBlocker {
     var targetSectionLabel: String {
         switch targetSection {
-        case .overview: "Session"
-        case .session: "Session"
-        case .streams: "Media"
-        case .routing: "Routing"
-        case .devices: "Connection"
-        case .diagnostics: "Diagnostics"
-        case .validation: "Review"
-        case .packetMonitor: "Packets"
-        case .settings: "Settings"
+        case .overview, .session: "the current step"
+        case .devices: "Configure"
+        case .streams, .routing, .diagnostics, .validation, .packetMonitor, .settings:
+            AppSignalDeskSectionCopy.title(for: targetSection)
         }
     }
-}
-
-var appShellTwoColumns: [GridItem] {
-    [
-        GridItem(.adaptive(minimum: 340), spacing: AppSpacing.m)
-    ]
 }

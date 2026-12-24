@@ -195,7 +195,7 @@ final class AppVideoPreviewController {
             observation = nil
         }
         phase = .failed
-        status = "Video preview stopped: \(reason) Turn Video Preview off and on to restart it."
+        status = "Video preview stopped: \(reason) Turn Show the camera off and on to restart it."
     }
 
     private func failPreviewStart(_ error: Error, generation: Int) {
@@ -408,7 +408,7 @@ final class AppAudioLevelMeter {
         let reason = fault == .streamChanged
             ? "the input device changed its streams."
             : "the input device is no longer there."
-        status = "Audio meter stopped: \(reason) Turn Audio Preview off and on to restart it."
+        status = "Audio meter stopped: \(reason) Turn Show audio levels off and on to restart it."
     }
 
     private func setDeniedStatus() {
@@ -432,16 +432,16 @@ final class AppAudioLevelMeter {
 
 enum AppPreviewSetupRecoveryCopy {
     static let noVideoDeviceSelected =
-        "No video device selected. Open Devices, choose a video device, or refresh inventory."
+        "No camera is chosen. Choose one on Configure, or refresh the devices."
     static let selectedVideoDeviceUnavailable =
-        "Selected video device unavailable. Refresh inventory or choose another video device in Devices."
+        "The chosen camera is not available. Refresh the devices, or choose another one on Configure."
     static let cameraDenied =
         "Camera permission denied or restricted. Enable Camera for Open LoLa in macOS System Settings "
             + "> Privacy & Security, then restart preview."
     static let cameraPermissionUnknown =
         "Camera permission state unknown. Check macOS System Settings > Privacy & Security, then restart preview."
     static let noAudioInputSelected =
-        "No audio input selected. Open Devices, choose an audio input, or refresh inventory."
+        "No audio input is chosen. Choose one on Configure, or refresh the devices."
     static let microphoneDenied =
         "Microphone permission denied or restricted. Enable Microphone for Open LoLa in macOS System Settings "
             + "> Privacy & Security, then restart preview."

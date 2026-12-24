@@ -22,7 +22,7 @@ flowchart LR
     Reports[(Reports and evidence files)]
     Corpus[interop/lola2 corpus]
 
-    Operator -->|"Signal Desk or CLI"| Mac
+    Operator -->|"macOS app or CLI"| Mac
     Operator -->|"rusty-lola CLI or egui"| Rust
     Mac <-->|"UDP control JSON + media"| Peer
     Rust <-->|"LoLa 2.0 over UDP or Npcap"| Peer
@@ -161,7 +161,7 @@ Every box below is the same `open-lola` executable started with a different comm
 sequenceDiagram
     autonumber
     actor Op as Operator
-    participant app as Signal Desk app
+    participant app as macOS app
     participant sup as Supervisor process
     participant resp as Responder peer
     participant init as Initiator peer

@@ -2,6 +2,26 @@
 import OpenLolaCore
 import SwiftUI
 
+/// Problems of the plan or the last run; they stand above the page's content.
+struct AppExecutionWarnings: View {
+    @Bindable var executionController: AppExecutionController
+    let plan: AppOperatorPrototypePlan
+
+    var body: some View {
+        if let validationError = plan.validationError {
+            AppWarningBanner(title: "\(plan.sessionMode.displayName): the settings do not fit together", message: validationError)
+        }
+        if let error = executionController.lastError {
+            AppWarningBanner(
+                title: "The last action failed",
+                message: error.replacingOccurrences(of: "Error Domain=NSCocoaErrorDomain Code=4 ", with: ""),
+                detail: AppExecutionErrorGuidance.detail(for: error),
+                dismissAction: { executionController.lastError = nil }
+            )
+        }
+    }
+}
+
 struct AppExecutionView: View {
     @Binding var operatorSurface: NativeAppShellOperatorPrototypeState
     @Bindable var executionController: AppExecutionController
@@ -10,22 +30,6 @@ struct AppExecutionView: View {
 
     var body: some View {
         Group {
-            if let validationError = plan.validationError {
-                AppWarningBanner(
-                    title: "\(plan.sessionMode.displayName) Validation",
-                    message: validationError
-                )
-            }
-
-            if let error = executionController.lastError {
-                AppWarningBanner(
-                    title: "Session Error",
-                    message: cleanError(error),
-                    detail: AppExecutionErrorGuidance.detail(for: error),
-                    dismissAction: { executionController.lastError = nil }
-                )
-            }
-
             DisclosureGroup("Run details") {
                 VStack(alignment: .leading, spacing: AppSpacing.s) {
                     MetricsGrid {
@@ -65,7 +69,7 @@ struct AppExecutionView: View {
                     }
                     if showsDryRunBadge {
                         AppStatusBadge(
-                            title: "DRY RUN",
+                            title: "Dry run",
                             systemImage: "play.slash.fill",
                             tone: AppDesignSystem.stateWarning
                         )
@@ -84,26 +88,23 @@ struct AppExecutionView: View {
                         .help(inputsLocked ? AppRuntimeInputLock.lockedHelp : "Write the current two-peer plan")
                     }
                 }
-                .padding(.top, AppSpacing.s)
             }
-            .appExecutionDisclosureRow()
 
-            DisclosureGroup(
-                plan.sessionMode == .directMacPeer ? "Supervisor command" : "Connector command"
-            ) {
-                VStack(alignment: .leading, spacing: AppSpacing.s) {
-                    Text("Preview command generated with dry-run semantics.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    commandBlock(result: executionController.executionCommand(
-                        executablePath: currentExecutablePath,
-                        operatorSurface: operatorSurface,
-                        dryRun: true
-                    ))
+            DisclosureGroup("Commands and logs") {
+                VStack(alignment: .leading, spacing: AppSpacing.m) {
+                    DesignPanel(title: "Dry run") {
+                        Text("Prepares the run with the present settings and starts no media.")
+                            .foregroundStyle(.secondary)
+                        commandBlock(result: executionController.executionCommand(
+                            executablePath: currentExecutablePath,
+                            operatorSurface: operatorSurface,
+                            dryRun: true
+                        ))
+                    }
+                    AppOperatorCommandsView(plan: plan)
+                    AppLogsView(executionController: executionController)
                 }
-                .padding(.top, AppSpacing.s)
             }
-            .appExecutionDisclosureRow()
         }
     }
 
@@ -129,10 +130,6 @@ struct AppExecutionView: View {
         }
     }
 
-    private func cleanError(_ error: String) -> String {
-        error.replacingOccurrences(of: "Error Domain=NSCocoaErrorDomain Code=4 ", with: "")
-    }
-
     @ViewBuilder
     private func commandBlock(result: Result<[String], Error>) -> some View {
         switch result {
@@ -145,23 +142,10 @@ struct AppExecutionView: View {
     }
 }
 
-private extension View {
-    func appExecutionDisclosureRow() -> some View {
-        padding(.horizontal, AppSpacing.xxs)
-            .padding(.vertical, AppSpacing.s)
-            .overlay {
-                VStack {
-                    Spacer()
-                    Divider()
-                }
-            }
-    }
-}
-
 enum AppProcessExitDisplay {
     static func title(_ exitCode: Int?) -> String {
         guard let exitCode else {
-            return "none"
+            return "None"
         }
         switch exitCode {
         case 0:
@@ -204,11 +188,10 @@ struct AppCommandReviewBlock: View {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .font(.appSectionTitle)
                     if let detail {
                         Text(detail)
-                            .font(.caption2)
+                            .font(.appSmall)
                             .foregroundStyle(.tertiary)
                     }
                 }
@@ -221,7 +204,7 @@ struct AppCommandReviewBlock: View {
                 } label: {
                     Label("Copy", systemImage: "doc.on.doc")
                 }
-                .font(.caption)
+                .font(.appSmall)
                 .buttonStyle(.plain)
                 .appCompactToolButtonHitTarget()
                 .help("Copy exact command")
@@ -232,7 +215,7 @@ struct AppCommandReviewBlock: View {
             }
             ScrollView([.horizontal, .vertical]) {
                 Text(AppCommandPreview.multilineDisplay(command))
-                    .font(.system(.caption, design: .monospaced))
+                    .font(.appMono)
                     .textSelection(.enabled)
                     .lineLimit(nil)
                     .fixedSize(horizontal: true, vertical: true)

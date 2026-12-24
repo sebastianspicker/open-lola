@@ -38,7 +38,7 @@ struct AppShellRootDetailPanel: View {
                         navigateToSection: navigateToSection
                     )
                     .padding(.horizontal, AppSpacing.xl)
-                    .padding(.top, AppSpacing.l)
+                    .padding(.top, AppSpacing.xl)
                     .padding(.bottom, AppSpacing.xl)
                 }
                 .id("\(selectedSection.rawValue)-\(sessionPhase?.rawValue ?? "")")
@@ -68,7 +68,7 @@ private struct AppUnavailableSectionView: View {
                     .font(.title3.weight(.semibold))
 
                 Text(detail)
-                    .font(.callout)
+                    .font(.appBody)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .textSelection(.enabled)
@@ -78,7 +78,7 @@ private struct AppUnavailableSectionView: View {
             if sessionState == .unconfigured {
                 Button(action: onGoToSetup) {
                     Label("Go to Devices Setup", systemImage: "gearshape")
-                        .font(.callout.weight(.semibold))
+                        .font(.appBody.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.regular)

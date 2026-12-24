@@ -1,9 +1,9 @@
 const sections = {
-  session: ['Session', 'Stage the path, rehearse the run, then read what was actually measured.'],
-  setup: ['Setup', 'Choose a peer and audio devices. Any change clears readiness and arming.'],
-  monitor: ['Monitor', 'Fixture samples on one side, this session’s observations on the other.'],
-  evidence: ['Evidence', 'This rehearsal’s evidence, kept apart from the historical sample report.'],
-  tour: ['Screenshots', 'A render of the macOS app, and a way into each workspace.']
+  session: ['Session', 'Set up both ends, rehearse a run and see what would be measured.'],
+  setup: ['Setup', 'Choose the other end and the audio devices. Any change means checking again.'],
+  monitor: ['Monitor', 'What this session measures, and sample values to look at.'],
+  evidence: ['Evidence', 'What this rehearsal shows, kept apart from the older sample report.'],
+  tour: ['Screenshots', 'The macOS app, and the pages of this demo.']
 };
 const state = {
   phase: 'Setup', armed: false, checking: false, ready: false, blocked: false, section: 'session',
@@ -22,17 +22,17 @@ function announce(message) {
 }
 
 function readinessError() {
-  if (!['192.0.2.20', '192.0.2.30'].includes(state.config.peer)) return 'Choose 192.0.2.20 or 192.0.2.30 for this fixture rehearsal.';
+  if (!['192.0.2.20', '192.0.2.30'].includes(state.config.peer)) return 'Choose 192.0.2.20 or 192.0.2.30 for this rehearsal.';
   return '';
 }
 
 function nextStep() {
-  if (state.checking) return ['Checking readiness', 'Reading the selected local fixture…', 'Open Setup', 'setup'];
-  if (state.phase === 'Live') return ['Simulation running', 'Stop the simulation to review. Real audio health remains Not measured.', 'Open Monitor', 'monitor'];
-  if (state.phase === 'Review') return ['Review this rehearsal', 'No runtime report was produced. Review the evidence boundary or check readiness for another run.', 'Open Evidence', 'evidence'];
-  if (state.armed) return ['Ready to start', 'Audio path is armed for simulation. Start is available in the persistent controls.', 'Open Monitor', 'monitor'];
-  if (state.ready) return ['Ready to arm', 'The fixture configuration passed its readiness check. Arm below, then Start.', 'Review Setup', 'setup'];
-  return ['Prepare your audio path', 'Choose a peer and audio devices in Setup, then check readiness before arming.', 'Open Setup', 'setup'];
+  if (state.checking) return ['Checking readiness', 'Reading the made-up devices…', 'Open Setup', 'setup'];
+  if (state.phase === 'Live') return ['Simulation running', 'Stop the simulation to review. Nothing real is measured.', 'Open Monitor', 'monitor'];
+  if (state.phase === 'Review') return ['Review this rehearsal', 'No runtime report was produced. See what a rehearsal shows, or check readiness for another run.', 'Open Evidence', 'evidence'];
+  if (state.armed) return ['Ready to start', 'The simulated run is armed. Press Start below.', 'Open Monitor', 'monitor'];
+  if (state.ready) return ['Ready to arm', 'The settings passed the check. Arm below, then press Start.', 'Review Setup', 'setup'];
+  return ['Prepare the audio path', 'Choose the other end and audio devices in Setup, then check readiness.', 'Open Setup', 'setup'];
 }
 
 function setControl(action, enabled, reason) {
@@ -53,7 +53,7 @@ function setControl(action, enabled, reason) {
 function updateChrome() {
   const live = state.phase === 'Live';
   const step = nextStep();
-  $('#run-state-title').textContent = `${state.phase} · ${state.armed ? 'armed' : 'not armed'}`;
+  $('#run-state-title').textContent = state.phase === 'Live' ? 'Running' : state.phase === 'Review' ? 'Finished' : state.armed ? 'Armed' : state.ready ? 'Ready to arm' : 'Setup needed';
   document.body.dataset.phase = state.phase.toLowerCase();
   document.body.dataset.armed = String(state.armed);
   $('#run-state-copy').textContent = step[1];
@@ -73,8 +73,8 @@ function updateChrome() {
 function fillObservations() {
   const values = [
     ['Control reachable', 'Not measured'], ['Session negotiated', 'Not measured'],
-    ['Media TX', 'Not measured'], ['Media RX', 'Not measured'],
-    ['Preview provenance', 'Fixture only · no remote receive proof'], ['Current report validated', 'No runtime report']
+    ['Media sent', 'Not measured'], ['Media received', 'Not measured'],
+    ['Preview', 'Sample only'], ['Current report validated', 'No runtime report']
   ];
   document.querySelectorAll('[data-observations]').forEach(container => {
     for (const [name, value] of values) {
@@ -112,7 +112,6 @@ function renderSection(id, focus = false, historyMode = 'replace') {
   state.section = Object.hasOwn(sections, id) ? id : (Object.hasOwn(aliases, id) ? aliases[id] : 'session');
   const [title, intro] = sections[state.section];
   $('#workspace-title').textContent = title;
-  $('#titlebar-section').textContent = title;
   $('#workspace-intro').textContent = intro;
   $('#workspace-body').replaceChildren($(`#${state.section}-template`).content.cloneNode(true));
   document.querySelectorAll('.nav-item').forEach(button => {
@@ -121,7 +120,7 @@ function renderSection(id, focus = false, historyMode = 'replace') {
     if (selected) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   });
-  document.title = `${title} · Open LoLa Signal Desk demo`;
+  document.title = `${title}, Open LoLa demo`;
   if (historyMode !== 'none') history[`${historyMode}State`](null, '', `#${state.section}`);
   fillSection();
   updateChrome();
@@ -136,7 +135,7 @@ function refreshSetup() {
   $('#readiness-result').dataset.tone = state.blocked ? 'fault' : state.ready ? 'ready' : '';
   $('#configuration').disabled = state.phase === 'Live';
   $('#check-ready').disabled = Boolean(error) || state.checking || state.phase === 'Live';
-  $('#check-ready').textContent = state.checking ? 'Checking fixture…' : 'Check readiness';
+  $('#check-ready').textContent = state.checking ? 'Checking…' : 'Check readiness';
   $('#setup-form').setAttribute('aria-busy', String(state.checking));
   if (state.phase === 'Live') $('#readiness-result').textContent = 'Stop the simulation before changing configuration.';
 }
@@ -171,16 +170,16 @@ function checkReadiness() {
   state.armed = false;
   state.ready = false;
   state.phase = 'Setup';
-  state.result = 'Reading fixture configuration…';
+  state.result = 'Reading the settings…';
   refreshSetup();
   updateChrome();
   setTimeout(() => {
     if (revision !== state.revision) return;
     state.checking = false;
     const results = {
-      ready: 'Ready fixture passed. Arm, then Start to rehearse. No hardware or network was checked.',
-      error: 'Input unavailable in this fixture. Choose Ready fixture and check again.',
-      empty: 'No audio devices in this fixture. Choose Ready fixture to restore the sample inventory.'
+      ready: 'Everything is ready. Arm, then press Start to rehearse. No hardware or network was checked.',
+      error: 'The input is not available. Choose Everything ready and check again.',
+      empty: 'There are no audio devices. Choose Everything ready to get them back.'
     };
     state.ready = state.config.scenario === 'ready';
     state.blocked = !state.ready;
@@ -194,7 +193,7 @@ function checkReadiness() {
 }
 
 function updatePreview() {
-  $('#preview-state').textContent = `Preview ${state.preview ? 'on' : 'off'} · fixture only; no decoded remote media`;
+  $('#preview-state').textContent = `Preview ${state.preview ? 'on' : 'off'}, sample only`;
 }
 
 function runAction(action) {

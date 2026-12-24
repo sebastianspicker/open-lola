@@ -4,7 +4,6 @@ import OpenLolaCore
 
 struct AppLatencyHeroMetrics: Equatable {
     static let audioLatencyMetricLabel = "Worst-peer audio p99"
-    static let audioLatencyMetricProvenance = "Maximum audio p99 across loaded peer reports"
 
     let audioLatencyMs: Double?
     let packetLossPercent: Double?

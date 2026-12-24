@@ -86,9 +86,9 @@ struct AppConsoleStatusSnapshot {
                 : AppCopyVocabulary.measuredReportIncomplete
         }
         if plan.sessionMode.externalConnectorKind != nil {
-            return plan.isConfigured ? sourceChecksTitle(report) : "Setup required"
+            return plan.isConfigured ? "Not validated yet" : "Setup needed"
         }
-        return plan.report == nil ? "Setup required" : sourceChecksTitle(report)
+        return plan.report == nil ? "Setup needed" : "Not validated yet"
     }
 
     @MainActor
@@ -115,7 +115,7 @@ struct AppConsoleStatusSnapshot {
 
     private static func packetTitle(_ report: LoLaCompatibilityCaptureReport?) -> String {
         guard let report else {
-            return "Packet monitor unavailable"
+            return "No packets loaded"
         }
         return "\(sanitizedPacketCount(report.summary.packetCount)) packets decoded"
     }
@@ -125,7 +125,7 @@ struct AppConsoleStatusSnapshot {
     }
 
     private static func sourceChecksTitle(_ report: NativeAppShellReport) -> String {
-        "\(AppCopyVocabulary.sourceSyntheticReport) · \(report.verdict.rawValue.capitalized)"
+        "\(AppCopyVocabulary.sourceSyntheticReport): \(report.verdict.rawValue)"
     }
 
     static func tone(for verdict: MeasurementVerdict) -> Color {
@@ -146,8 +146,8 @@ enum AppCopyVocabulary {
     static let windowsLoLaReportNotLoaded = "Windows LoLa report not loaded"
     static let windowsLoLaReportLoaded = "Windows LoLa report loaded"
     static let sourceSyntheticReport = "Source checks"
-    static let measuredReportValidated = "Measured report · Validated"
-    static let measuredReportIncomplete = "Measured report · Incomplete"
+    static let measuredReportValidated = "Report validated"
+    static let measuredReportIncomplete = "Report incomplete"
     static let notMeasured = "Not measured"
     static let remotePlanUnavailable = "Remote plan unavailable"
     static let remotePlanOnly = "Remote plan only"

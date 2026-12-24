@@ -31,7 +31,7 @@ struct AppSettingsErrorModifier: ViewModifier {
             content
             if let message = draft.errorMessage(for: keyPath) {
                 Label(message, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption2)
+                    .font(.appSmall)
                     .foregroundStyle(AppDesignSystem.stateWarning)
             }
         }

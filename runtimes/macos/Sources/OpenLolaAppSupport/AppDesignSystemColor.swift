@@ -7,14 +7,16 @@ import SwiftUI
 
 enum AppColorRole: Sendable {
     case appBackground
+    case sidebarBackground
     case panelBackground
     case elevatedBackground
     case panelBorder
-    case sidebarBackground
-    case searchFieldBackground
-    case footerBackground
     case interactionAccent
     case signalAccent
+    case onSignal
+    case stageBackground
+    case onStage
+    case onStageSecondary
     case stateUnconfigured
     case stateReady
     case stateArmed
@@ -31,115 +33,132 @@ enum AppColorRole: Sendable {
 struct AppColorTheme: Sendable {
     private let palettes: [AppColorRole: AppColorPalette] = [
         .appBackground: AppColorPalette(
-            lightStandard: AppColorComponents(red: 246.0 / 255.0, green: 246.0 / 255.0, blue: 243.0 / 255.0),
-            lightIncreased: AppColorComponents(red: 1.000, green: 1.000, blue: 0.988),
-            darkStandard: AppColorComponents(red: 18.0 / 255.0, green: 20.0 / 255.0, blue: 21.0 / 255.0),
-            darkIncreased: AppColorComponents(red: 0.051, green: 0.055, blue: 0.059)
-        ),
-        .panelBackground: AppColorPalette(
-            lightStandard: AppColorComponents(red: 0.984, green: 0.984, blue: 0.973),
-            lightIncreased: AppColorComponents(red: 1.000, green: 1.000, blue: 0.992),
-            darkStandard: AppColorComponents(red: 27.0 / 255.0, green: 30.0 / 255.0, blue: 32.0 / 255.0),
-            darkIncreased: AppColorComponents(red: 0.125, green: 0.137, blue: 0.145)
-        ),
-        .elevatedBackground: AppColorPalette(
-            lightStandard: AppColorComponents(red: 1.000, green: 1.000, blue: 0.992),
-            lightIncreased: AppColorComponents(red: 1.000, green: 1.000, blue: 1.000),
-            darkStandard: AppColorComponents(red: 32.0 / 255.0, green: 35.0 / 255.0, blue: 37.0 / 255.0),
-            darkIncreased: AppColorComponents(red: 0.145, green: 0.157, blue: 0.165)
-        ),
-        .meterSafe: AppColorPalette(
-            lightStandard: AppColorComponents(red: 0.200, green: 0.780, blue: 0.420),
-            lightIncreased: AppColorComponents(red: 0.060, green: 0.680, blue: 0.260),
-            darkStandard: AppColorComponents(red: 0.200, green: 0.780, blue: 0.420),
-            darkIncreased: AppColorComponents(red: 0.060, green: 0.680, blue: 0.260)
-        ),
-        .meterCaution: AppColorPalette(
-            lightStandard: AppColorComponents(red: 0.950, green: 0.780, blue: 0.100),
-            lightIncreased: AppColorComponents(red: 1.000, green: 0.640, blue: 0.000),
-            darkStandard: AppColorComponents(red: 0.950, green: 0.780, blue: 0.100),
-            darkIncreased: AppColorComponents(red: 1.000, green: 0.640, blue: 0.000)
-        ),
-        .panelBorder: AppColorPalette(
-            lightStandard: AppColorComponents(red: 18.0 / 255.0, green: 20.0 / 255.0, blue: 21.0 / 255.0, alpha: 0.14),
-            lightIncreased: AppColorComponents(red: 18.0 / 255.0, green: 20.0 / 255.0, blue: 21.0 / 255.0, alpha: 0.28),
-            darkStandard: AppColorComponents(red: 246.0 / 255.0, green: 246.0 / 255.0, blue: 243.0 / 255.0, alpha: 0.11),
-            darkIncreased: AppColorComponents(red: 246.0 / 255.0, green: 246.0 / 255.0, blue: 243.0 / 255.0, alpha: 0.26)
+            lightStandard: AppColorComponents(hex: 0xFFFFFF),
+            lightIncreased: AppColorComponents(hex: 0xFFFFFF),
+            darkStandard: AppColorComponents(hex: 0x1D1E21),
+            darkIncreased: AppColorComponents(hex: 0x101113)
         ),
         .sidebarBackground: AppColorPalette(
-            lightStandard: AppColorComponents(red: 0.937, green: 0.937, blue: 0.925),
-            lightIncreased: AppColorComponents(red: 0.953, green: 0.953, blue: 0.941),
-            darkStandard: AppColorComponents(red: 27.0 / 255.0, green: 30.0 / 255.0, blue: 32.0 / 255.0),
-            darkIncreased: AppColorComponents(red: 0.125, green: 0.137, blue: 0.145)
+            lightStandard: AppColorComponents(hex: 0xF1F2F4),
+            lightIncreased: AppColorComponents(hex: 0xF5F6F7),
+            darkStandard: AppColorComponents(hex: 0x17181A),
+            darkIncreased: AppColorComponents(hex: 0x0A0B0C)
         ),
-        .searchFieldBackground: AppColorPalette(
-            lightStandard: AppColorComponents(red: 18.0 / 255.0, green: 20.0 / 255.0, blue: 21.0 / 255.0, alpha: 0.06),
-            lightIncreased: AppColorComponents(red: 18.0 / 255.0, green: 20.0 / 255.0, blue: 21.0 / 255.0, alpha: 0.10),
-            darkStandard: AppColorComponents(red: 32.0 / 255.0, green: 35.0 / 255.0, blue: 37.0 / 255.0),
-            darkIncreased: AppColorComponents(red: 0.145, green: 0.157, blue: 0.165)
+        .panelBackground: AppColorPalette(
+            lightStandard: AppColorComponents(hex: 0xF6F7F8),
+            lightIncreased: AppColorComponents(hex: 0xF6F7F8),
+            darkStandard: AppColorComponents(hex: 0x26282B),
+            darkIncreased: AppColorComponents(hex: 0x2A2C30)
         ),
-        .footerBackground: AppColorPalette(
-            lightStandard: AppColorComponents(red: 0.953, green: 0.953, blue: 0.941),
-            lightIncreased: AppColorComponents(red: 0.965, green: 0.965, blue: 0.953),
-            darkStandard: AppColorComponents(red: 18.0 / 255.0, green: 20.0 / 255.0, blue: 21.0 / 255.0),
-            darkIncreased: AppColorComponents(red: 0.051, green: 0.055, blue: 0.059)
+        .elevatedBackground: AppColorPalette(
+            lightStandard: AppColorComponents(hex: 0xF6F7F8),
+            lightIncreased: AppColorComponents(hex: 0xF6F7F8),
+            darkStandard: AppColorComponents(hex: 0x26282B),
+            darkIncreased: AppColorComponents(hex: 0x2A2C30)
+        ),
+        .panelBorder: AppColorPalette(
+            lightStandard: AppColorComponents(hex: 0x121316, alpha: 0.13),
+            lightIncreased: AppColorComponents(hex: 0x121316, alpha: 0.5),
+            darkStandard: AppColorComponents(hex: 0xF4F5F7, alpha: 0.14),
+            darkIncreased: AppColorComponents(hex: 0xF4F5F7, alpha: 0.5)
         ),
         .interactionAccent: AppColorPalette(
-            lightStandard: AppColorComponents(red: 18.0 / 255.0, green: 20.0 / 255.0, blue: 21.0 / 255.0),
-            lightIncreased: AppColorComponents(red: 0.000, green: 0.000, blue: 0.000),
-            darkStandard: AppColorComponents(red: 246.0 / 255.0, green: 246.0 / 255.0, blue: 243.0 / 255.0),
-            darkIncreased: AppColorComponents(red: 1.000, green: 1.000, blue: 1.000)
+            lightStandard: AppColorComponents(hex: 0x121316),
+            lightIncreased: AppColorComponents(hex: 0x000000),
+            darkStandard: AppColorComponents(hex: 0xF4F5F7),
+            darkIncreased: AppColorComponents(hex: 0xFFFFFF)
         ),
         .signalAccent: AppColorPalette(
-            lightStandard: AppColorComponents(red: 1.000, green: 226.0 / 255.0, blue: 0.000),
-            darkStandard: AppColorComponents(red: 1.000, green: 226.0 / 255.0, blue: 0.000)
+            lightStandard: AppColorComponents(hex: 0xFFE200),
+            darkStandard: AppColorComponents(hex: 0xFFE200)
+        ),
+        .onSignal: AppColorPalette(
+            lightStandard: AppColorComponents(hex: 0x121316),
+            lightIncreased: AppColorComponents(hex: 0x000000),
+            darkStandard: AppColorComponents(hex: 0x121316),
+            darkIncreased: AppColorComponents(hex: 0x000000)
+        ),
+        .stageBackground: AppColorPalette(
+            lightStandard: AppColorComponents(hex: 0x121316),
+            lightIncreased: AppColorComponents(hex: 0x000000),
+            darkStandard: AppColorComponents(hex: 0x0B0C0D),
+            darkIncreased: AppColorComponents(hex: 0x000000)
+        ),
+        .onStage: AppColorPalette(
+            lightStandard: AppColorComponents(hex: 0xF4F5F7),
+            lightIncreased: AppColorComponents(hex: 0xFFFFFF),
+            darkStandard: AppColorComponents(hex: 0xF4F5F7),
+            darkIncreased: AppColorComponents(hex: 0xFFFFFF)
+        ),
+        .onStageSecondary: AppColorPalette(
+            lightStandard: AppColorComponents(hex: 0xA9AEB6),
+            lightIncreased: AppColorComponents(hex: 0xD5D8DD),
+            darkStandard: AppColorComponents(hex: 0xA9AEB6),
+            darkIncreased: AppColorComponents(hex: 0xD5D8DD)
         ),
         .stateUnconfigured: AppColorPalette(
-            lightStandard: AppColorComponents(red: 0.380, green: 0.390, blue: 0.420),
-            darkStandard: AppColorComponents(red: 0.640, green: 0.640, blue: 0.660)
+            lightStandard: AppColorComponents(hex: 0x5B616A),
+            lightIncreased: AppColorComponents(hex: 0x3C4148),
+            darkStandard: AppColorComponents(hex: 0xA3A8B0),
+            darkIncreased: AppColorComponents(hex: 0xD0D4DA)
         ),
         .stateReady: AppColorPalette(
-            lightStandard: AppColorComponents(red: 0.620, green: 0.310, blue: 0.000),
-            lightIncreased: AppColorComponents(red: 0.500, green: 0.240, blue: 0.000),
-            darkStandard: AppColorComponents(red: 1.000, green: 0.820, blue: 0.000),
-            darkIncreased: AppColorComponents(red: 1.000, green: 0.880, blue: 0.120)
+            lightStandard: AppColorComponents(hex: 0x3A4048),
+            lightIncreased: AppColorComponents(hex: 0x24282E),
+            darkStandard: AppColorComponents(hex: 0xC9CDD4),
+            darkIncreased: AppColorComponents(hex: 0xF4F5F7)
         ),
         .stateArmed: AppColorPalette(
-            lightStandard: AppColorComponents(red: 0.550, green: 0.220, blue: 0.000),
-            lightIncreased: AppColorComponents(red: 0.420, green: 0.160, blue: 0.000),
-            darkStandard: AppColorComponents(red: 0.950, green: 0.480, blue: 0.000),
-            darkIncreased: AppColorComponents(red: 1.000, green: 0.620, blue: 0.050)
+            lightStandard: AppColorComponents(hex: 0x121316),
+            lightIncreased: AppColorComponents(hex: 0x000000),
+            darkStandard: AppColorComponents(hex: 0xFFE200),
+            darkIncreased: AppColorComponents(hex: 0xFFEB4D)
         ),
         .stateConnecting: AppColorPalette(
-            lightStandard: AppColorComponents(red: 0.000, green: 0.290, blue: 0.700),
-            darkStandard: AppColorComponents(red: 89.0 / 255.0, green: 158.0 / 255.0, blue: 1.000),
-            darkIncreased: AppColorComponents(red: 110.0 / 255.0, green: 173.0 / 255.0, blue: 1.000)
+            lightStandard: AppColorComponents(hex: 0x0A53BE),
+            lightIncreased: AppColorComponents(hex: 0x063A8A),
+            darkStandard: AppColorComponents(hex: 0x6EA8FF),
+            darkIncreased: AppColorComponents(hex: 0x9CC5FF)
         ),
         .stateLive: AppColorPalette(
-            lightStandard: AppColorComponents(red: 0.000, green: 0.430, blue: 0.140),
-            lightIncreased: AppColorComponents(red: 0.000, green: 0.320, blue: 0.100),
-            darkStandard: AppColorComponents(red: 0.180, green: 0.780, blue: 0.320),
-            darkIncreased: AppColorComponents(red: 0.280, green: 0.920, blue: 0.430)
+            lightStandard: AppColorComponents(hex: 0x0B7A35),
+            lightIncreased: AppColorComponents(hex: 0x06561F),
+            darkStandard: AppColorComponents(hex: 0x3FD071),
+            darkIncreased: AppColorComponents(hex: 0x7BE6A0)
         ),
         .stateError: AppColorPalette(
-            lightStandard: AppColorComponents(red: 0.780, green: 0.000, blue: 0.000),
-            lightIncreased: AppColorComponents(red: 0.620, green: 0.000, blue: 0.000),
-            darkStandard: AppColorComponents(red: 1.000, green: 89.0 / 255.0, blue: 84.0 / 255.0),
-            darkIncreased: AppColorComponents(red: 1.000, green: 107.0 / 255.0, blue: 102.0 / 255.0)
+            lightStandard: AppColorComponents(hex: 0xC4161C),
+            lightIncreased: AppColorComponents(hex: 0x930B10),
+            darkStandard: AppColorComponents(hex: 0xFF6B66),
+            darkIncreased: AppColorComponents(hex: 0xFF9C98)
         ),
         .stateWarning: AppColorPalette(
-            lightStandard: AppColorComponents(red: 0.500, green: 0.250, blue: 0.000),
-            lightIncreased: AppColorComponents(red: 0.380, green: 0.160, blue: 0.000),
-            darkStandard: AppColorComponents(red: 1.000, green: 0.640, blue: 0.000),
-            darkIncreased: AppColorComponents(red: 1.000, green: 0.720, blue: 0.120)
+            lightStandard: AppColorComponents(hex: 0xA84300),
+            lightIncreased: AppColorComponents(hex: 0x7A2F00),
+            darkStandard: AppColorComponents(hex: 0xFFA54A),
+            darkIncreased: AppColorComponents(hex: 0xFFC387)
         ),
         .stateWarningBackground: AppColorPalette(
-            lightStandard: AppColorComponents(red: 1.000, green: 0.950, blue: 0.800),
-            darkStandard: AppColorComponents(red: 1.000, green: 0.640, blue: 0.000, alpha: 0.14)
+            lightStandard: AppColorComponents(hex: 0xFFF1E3),
+            darkStandard: AppColorComponents(hex: 0xFFA54A, alpha: 0.16)
+        ),
+        .meterSafe: AppColorPalette(
+            lightStandard: AppColorComponents(hex: 0x22A95A),
+            lightIncreased: AppColorComponents(hex: 0x0B7A35),
+            darkStandard: AppColorComponents(hex: 0x3FD071),
+            darkIncreased: AppColorComponents(hex: 0x7BE6A0)
+        ),
+        .meterCaution: AppColorPalette(
+            lightStandard: AppColorComponents(hex: 0xF2A900),
+            lightIncreased: AppColorComponents(hex: 0xC27C00),
+            darkStandard: AppColorComponents(hex: 0xFFC53D),
+            darkIncreased: AppColorComponents(hex: 0xFFD87A)
         ),
         .meterClip: AppColorPalette(
-            lightStandard: AppColorComponents(red: 1.000, green: 0.170, blue: 0.170),
-            darkStandard: AppColorComponents(red: 1.000, green: 0.170, blue: 0.170)
+            lightStandard: AppColorComponents(hex: 0xE5262C),
+            lightIncreased: AppColorComponents(hex: 0xC4161C),
+            darkStandard: AppColorComponents(hex: 0xFF5A55),
+            darkIncreased: AppColorComponents(hex: 0xFF8A86)
         )
     ]
 
@@ -157,15 +176,31 @@ struct AppColorComponents: Sendable {
     let red: Double
     let green: Double
     let blue: Double
-    var alpha: Double = 1
+    let alpha: Double
+
+    init(red: Double, green: Double, blue: Double, alpha: Double = 1) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+        self.alpha = alpha
+    }
+
+    init(hex: UInt32, alpha: Double = 1) {
+        self.init(
+            red: Double(hex >> 16 & 0xFF) / 255,
+            green: Double(hex >> 8 & 0xFF) / 255,
+            blue: Double(hex & 0xFF) / 255,
+            alpha: alpha
+        )
+    }
 
     var color: Color {
-        Color(red: red, green: green, blue: blue).opacity(alpha)
+        Color(.sRGB, red: red, green: green, blue: blue, opacity: alpha)
     }
 
     #if canImport(AppKit)
     var nsColor: NSColor {
-        NSColor(calibratedRed: red, green: green, blue: blue, alpha: alpha)
+        NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
     }
     #endif
 

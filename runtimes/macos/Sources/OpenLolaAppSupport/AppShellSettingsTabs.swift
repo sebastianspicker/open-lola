@@ -34,7 +34,7 @@ struct AppExecutionSettingsTab: View {
                 }
             }
             Text(sessionMode.appModeSummary)
-                .font(.caption)
+                .font(.appSmall)
                 .foregroundStyle(.secondary)
 
             if sessionMode.supportsAppExecution {
@@ -43,7 +43,7 @@ struct AppExecutionSettingsTab: View {
             LabeledContent("Last validation", value: lastValidationSummary)
             if let validationShortcutLabel = AppExecutionSettingsShortcutCopy.validationShortcutLabel() {
                 Text(validationShortcutLabel)
-                    .font(.caption)
+                    .font(.appSmall)
                     .foregroundStyle(.secondary)
             }
 
@@ -51,7 +51,7 @@ struct AppExecutionSettingsTab: View {
                 TextField("Plan path", text: $planPath).appSettingsError(\.planPath)
                 TextField("Supervisor report", text: $supervisorReportPath).appSettingsError(\.supervisorReportPath)
                 Text("Rehearsals on this Mac run without a connection preflight.")
-                    .font(.caption)
+                    .font(.appSmall)
                     .foregroundStyle(.secondary)
                 Picker("Execution mode", selection: $executionMode) {
                     ForEach(AppExecutionModeAvailability.supportedSettingsModes, id: \.self) { mode in
@@ -59,7 +59,7 @@ struct AppExecutionSettingsTab: View {
                     }
                 }
                 Text(AppExecutionModeAvailability.unsupportedSettingsHelp)
-                    .font(.caption)
+                    .font(.appSmall)
                     .foregroundStyle(.secondary)
             }
         }
@@ -347,8 +347,8 @@ struct AppPreviewSettingsTab: View {
 
     var body: some View {
         Form {
-            Toggle("Audio Preview", isOn: $audioPreviewEnabled)
-            Toggle("Video Preview", isOn: $videoPreviewEnabled)
+            Toggle("Show audio levels", isOn: $audioPreviewEnabled)
+            Toggle("Show the camera", isOn: $videoPreviewEnabled)
             Toggle("Safe frame", isOn: $showSafeFrame)
             Slider(value: $videoScale, in: 0.5...2) {
                 Text("Video scale")

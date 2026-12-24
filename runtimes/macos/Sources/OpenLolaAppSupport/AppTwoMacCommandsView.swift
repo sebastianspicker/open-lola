@@ -65,11 +65,11 @@ struct AppTwoMacCommandsView: View {
     let inputsLocked: Bool
 
     var body: some View {
-        DesignPanel(title: "Two Macs", systemImage: "terminal") {
+        DesignPanel(title: "Between two Macs") {
             VStack(alignment: .leading, spacing: AppSpacing.s) {
-                Text("For two Macs, use the command line. Enter both network addresses here. Start the responder on "
-                    + "the other Mac before the initiator on this Mac.")
-                    .font(.callout)
+                Text("The app itself runs both ends on this Mac. For two Macs, enter both addresses and copy the commands: "
+                    + "first start the responder on the other Mac, then the initiator on this one.")
+                    .font(.appBody)
                     .foregroundStyle(.secondary)
                 addressField("Address of this Mac (IPv4)", \.localHost, storage: \.localHost)
                 addressField("Address of the other Mac (IPv4)", \.remoteHost, storage: \.remoteHost)
@@ -79,7 +79,7 @@ struct AppTwoMacCommandsView: View {
                     AppCommandReviewBlock(title: "Initiator, on this Mac", command: initiator)
                 case .missing(let message):
                     Text(message)
-                        .font(.caption)
+                        .font(.appSmall)
                         .foregroundStyle(.secondary)
                 }
             }

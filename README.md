@@ -1,11 +1,11 @@
 <div align="center">
 
+<h1>
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/open-lola-mark-dark.svg">
-  <img src=".github/assets/open-lola-mark-light.svg" alt="Open LoLa signal-path mark" width="88" height="88">
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/open-lola-wordmark-dark.svg">
+  <img src=".github/assets/open-lola-wordmark-light.svg" alt="Open LoLa" width="320">
 </picture>
-
-# Open LoLa
+</h1>
 
 **An independent, experimental project for configuring, running, and measuring low-latency audio and video sessions.**
 
@@ -55,41 +55,45 @@ flowchart LR
 
 ## Screenshot tour
 
-The Signal Desk is the macOS operator window. It shows configuration, measured
-values, and report validation in separate areas, so a synthetic or local run is
-not confused with a field measurement.
+The macOS app shows what is set, what is running and what was measured in
+separate places, so a rehearsal on one Mac is not confused with a measurement
+between two.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/open-lola-signal-desk-dark.png">
-  <img src=".github/assets/open-lola-signal-desk-light.png" alt="Open LoLa Signal Desk in the Check stage: the configured audio, camera and transport beside two passed local checks. The run is not armed and nothing is measured.">
+  <img src=".github/assets/open-lola-signal-desk-light.png" alt="The Open LoLa app on its Check page: both ends of the session in a dark band above, the chosen devices and formats below, and an armed run ready to start. Nothing is measured.">
 </picture>
 
 _Offline render of the SwiftUI views with synthetic devices. It is not a live
 measurement._
 
-The app has four stages:
+The band at the top shows both ends of the session with the project's mark
+between them: one note with two stems, the way printed music writes two players
+on the same note. The band is dark while nothing runs and turns yellow while a
+session is live. The state is always written out as well.
 
-| Stage | What it is for |
+The column on the left has four steps:
+
+| Step | What it is for |
 |---|---|
-| **Configure** | Pick media devices and peer connection settings |
-| **Check** | See the selected formats and peers next to local readiness |
-| **Run** | Follow the signal path, process status, recorded values, and local preview |
-| **Review** | See whether the run finished and whether its report validated |
+| **Configure** | Choose how to connect, the devices and the other end |
+| **Check** | Read what the next run uses, and what is still missing |
+| **Run** | Follow the run; values from its report and a preview of this Mac's camera |
+| **Review** | See whether the run finished, and whether its report was validated |
 
-Workspaces holds Session, Devices, Routing, Streams, Packet Monitor, Validation,
-and Diagnostics.
+Below them are the tools: Routing, Streams, Packets, Validation and Diagnostics.
 
 The browser demo in [web/demo](web/demo) has its own tabs (Session, Setup,
 Monitor, Evidence, Screenshots), which differ from the app. It shows fixture
 data, not live hardware:
 
 <p align="center">
-  <img width="49%" src="web/demo/assets/tour/demo-session.png" alt="Session workspace: a next-action card, a staged audio path, and audio health marked Not measured.">
-  <img width="49%" src="web/demo/assets/tour/demo-setup.png" alt="Setup workspace: fixture peer address and device choices beside a simulated readiness check.">
+  <img width="49%" src="web/demo/assets/tour/demo-session.png" alt="Session page of the demo: the next step, measured values marked Not measured, and six open checks.">
+  <img width="49%" src="web/demo/assets/tour/demo-setup.png" alt="Setup page of the demo: address of the other end and made-up devices above a simulated check.">
 </p>
 <p align="center">
-  <img width="49%" src="web/demo/assets/tour/demo-monitor.png" alt="Monitor workspace: connection and media rows marked Not measured, with collapsed stream and packet fixtures.">
-  <img width="49%" src="web/demo/assets/tour/demo-evidence.png" alt="Evidence workspace: current session evidence kept separate from the historical fixture report.">
+  <img width="49%" src="web/demo/assets/tour/demo-monitor.png" alt="Monitor page of the demo: connection and media rows marked Not measured, with sample streams and packets folded away.">
+  <img width="49%" src="web/demo/assets/tour/demo-evidence.png" alt="Evidence page of the demo: this rehearsal kept apart from an older sample report.">
 </p>
 
 To try it, open [web/demo](web/demo) in any browser (see the quick start for a
@@ -111,7 +115,7 @@ or safety on hostile networks. Nothing is signed, notarized, or distributed.
 | `runtimes/macos/` | Operator app, CLI, direct-peer sessions, media adapters, integrations, and reports | SwiftPM, SwiftUI, AppKit, Core Audio, AVFoundation | Built and run on macOS 14 or later | [Architecture](docs/architecture.md) |
 | `runtimes/rust-station/` | Windows and Linux LoLa 2.0 station with native and diagnostic backends | Rust, egui, ALSA, V4L2, PortAudio, XIMEA, Npcap | Cargo package and `rusty-lola` executable | [Rust station](runtimes/rust-station/README.md) |
 | `interop/lola2/` | Versioned synthetic wire corpus shared by both runtimes | JSON | Read by Rust checks and optional local macOS corpus tests | [Corpus](interop/lola2/README.md) |
-| `web/demo/` | Fixture-backed Signal Desk walkthrough | Static HTML, CSS, JavaScript | Served by any static file server | This README |
+| `web/demo/` | Simulated walkthrough of the app | Static HTML, CSS, JavaScript | Served by any static file server | This README |
 | `tools/` | Checks, local packaging, release export, and interoperability helpers | Shell, Python, Swift | Run from the repository root | [Tool index](tools/README.md) |
 | `third_party/` | Vendored Opus and JPEG XS source | C/C++ and upstream support files | Opus is always built; JPEG XS only in an opt-in build | [Third-party notices](THIRD_PARTY_NOTICES.md) |
 

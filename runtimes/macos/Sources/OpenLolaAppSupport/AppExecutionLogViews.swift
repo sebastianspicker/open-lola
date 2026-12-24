@@ -161,7 +161,7 @@ struct AppLogsView: View {
     let executionController: AppExecutionController
 
     var body: some View {
-        DesignPanel(title: "Log files", systemImage: "doc.text") {
+        DesignPanel(title: "Log files") {
             MetricsGrid {
                 AppReadableMetric(label: "Stdout", value: executionController.stdoutPath, monospaced: true)
                 AppReadableMetric(label: "Stderr", value: executionController.stderrPath, monospaced: true)
@@ -205,19 +205,19 @@ struct AppLogsView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .font(.caption)
+            .font(.appSmall)
         }
         AppPreviousRunEvidenceView(snapshots: executionController.previousRunEvidence)
         AppExecutionErrorLogView(errors: executionController.errorLog)
         GroupBox {
             DisclosureGroup("Show last command") {
                 Text(AppCommandPreview.shellLine(executionController.lastCommand))
-                    .font(.system(.caption, design: .monospaced))
+                    .font(.appMono)
                     .textSelection(.enabled)
                     .lineLimit(nil)
             }
         } label: {
-            Text("Last command").font(.caption.weight(.semibold))
+            Text("Last command").font(.appSmall.weight(.semibold))
         }
     }
 
@@ -293,10 +293,10 @@ struct AppPreviousRunEvidenceView: View {
         VStack(alignment: .leading, spacing: AppSpacing.xs) {
             HStack {
                 Text(snapshot.capturedAt)
-                    .font(.caption.weight(.semibold))
+                    .font(.appSmall.weight(.semibold))
                 Spacer()
                 Text(String(describing: snapshot.phase))
-                    .font(.caption)
+                    .font(.appSmall)
                     .foregroundStyle(.secondary)
             }
             MetricsGrid {
@@ -313,12 +313,12 @@ struct AppPreviousRunEvidenceView: View {
             }
             if let lastError = snapshot.lastError {
                 Label(lastError, systemImage: "exclamationmark.triangle")
-                    .font(.caption)
+                    .font(.appSmall)
                     .foregroundStyle(AppDesignSystem.stateError)
                     .textSelection(.enabled)
             }
             Text(snapshot.commandLine)
-                .font(.system(.caption, design: .monospaced))
+                .font(.appMono)
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
                 .lineLimit(nil)

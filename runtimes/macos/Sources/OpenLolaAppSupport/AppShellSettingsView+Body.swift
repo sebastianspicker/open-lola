@@ -138,7 +138,7 @@ extension AppShellSettingsView {
         .overlay(alignment: .top) {
             if executionSettingsLocked {
                 Label(executionSettingsHelp, systemImage: "lock.fill")
-                    .font(.caption.weight(.semibold))
+                    .font(.appSmall.weight(.semibold))
                     .foregroundStyle(AppDesignSystem.stateWarning)
                     .padding(.horizontal, AppSpacing.s)
                     .padding(.vertical, AppSpacing.xs)

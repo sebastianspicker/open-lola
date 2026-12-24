@@ -22,7 +22,8 @@ struct AppReceiverWindowView: View {
         }
         .padding(AppSpacing.l)
         .background(AppDesignSystem.appBackground)
-        .navigationTitle("Local Device Preview")
+        .appPageStyles()
+        .navigationTitle("Preview of this Mac")
         .onAppear {
             previewState.markPreviewWindowVisible()
             restartReceiverPreview()
@@ -48,7 +49,7 @@ struct AppReceiverWindowView: View {
     private var receiverCanvas: some View {
         ZStack {
             Rectangle()
-                .fill(.black)
+                .fill(AppDesignSystem.stageBackground)
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
             if previewState.videoPreviewEnabled, previewState.videoPreviewController.phase == .failed {
                 Label(previewState.videoPreviewController.status, systemImage: "exclamationmark.triangle")
@@ -58,14 +59,14 @@ struct AppReceiverWindowView: View {
                 AppVideoPreviewLayerView(controller: previewState.videoPreviewController)
                     .overlay(alignment: .bottomLeading) {
                         Text(videoSubtitle)
-                            .font(.caption)
+                            .font(.appSmall)
                             .padding(8)
                             .background(.black.opacity(0.55))
                             .foregroundStyle(.white)
                     }
             } else {
-                Label("Video Preview Off", systemImage: "video.slash")
-                    .foregroundStyle(.secondary)
+                Label("The camera preview is off", systemImage: "video.slash")
+                    .foregroundStyle(AppDesignSystem.onStageSecondary)
             }
             if previewState.showSafeFrame {
                 Rectangle()
@@ -88,9 +89,9 @@ struct AppReceiverWindowView: View {
     }
 
     private var audioMeters: some View {
-        GroupBox("Local Audio Preview") {
+        GroupBox("Audio levels") {
             VStack(alignment: .leading, spacing: AppSpacing.s) {
-                Toggle("Enabled", isOn: $previewState.audioPreviewEnabled)
+                Toggle("Show audio levels", isOn: $previewState.audioPreviewEnabled)
 
                 if AppChannelMeterVisibilityPolicy.showsMeters(
                     audioPreviewEnabled: previewState.audioPreviewEnabled,
@@ -100,7 +101,7 @@ struct AppReceiverWindowView: View {
                     AppChannelMeterView(levels: previewState.audioLevelMeter.levels)
                         .frame(height: 120)
                     Text(AppChannelMeterAccessibilityPolicy.channelCountText(previewState.audioLevelMeter.channelCount))
-                        .font(.caption)
+                        .font(.appSmall)
                         .foregroundStyle(.secondary)
                 } else {
                     AppChannelMeterEmptyStateView(content: AppChannelMeterEmptyStatePolicy.content(
@@ -111,7 +112,7 @@ struct AppReceiverWindowView: View {
                 }
 
                 Text(previewState.audioLevelMeter.status)
-                    .font(.caption)
+                    .font(.appSmall)
                     .foregroundStyle(.secondary)
             }
             .frame(width: 220)
@@ -120,7 +121,7 @@ struct AppReceiverWindowView: View {
     }
 
     private var receiverStatus: some View {
-        DisclosureGroup("Local preview details") {
+        DisclosureGroup("Details") {
             MetricsGrid {
                 AppReadableMetric(label: "Window", value: previewState.previewWindowStatus)
                 AppReadableMetric(label: "Status", value: previewState.verifiedReceiverStatus)

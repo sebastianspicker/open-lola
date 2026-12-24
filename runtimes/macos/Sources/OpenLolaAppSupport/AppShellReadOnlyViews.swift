@@ -15,7 +15,6 @@ struct AppShellMetricsView: View {
                 LabeledContent("Polling", value: "\(observer.pollingIntervalMilliseconds) ms")
             }
         }
-        .appConsoleGroupBoxStyle()
     }
 }
 
@@ -44,7 +43,6 @@ struct AppShellBoundariesView: View {
             }
         }
         }
-        .appConsoleGroupBoxStyle()
     }
 }
 
@@ -52,7 +50,7 @@ struct AppShellPermissionsView: View {
     let permissions: NativePermissionReadiness
 
     var body: some View {
-        GroupBox("Permission entitlements") {
+        GroupBox("Declared by the app") {
             MetricsGrid {
                 LabeledContent("Microphone", value: yesNo(permissions.microphoneUsageDescriptionPlanned))
                 LabeledContent("Camera", value: yesNo(permissions.cameraUsageDescriptionPlanned))
@@ -60,7 +58,6 @@ struct AppShellPermissionsView: View {
                 LabeledContent("Network client", value: yesNo(permissions.networkClientEntitlementPlanned))
             }
         }
-        .appConsoleGroupBoxStyle()
     }
 }
 
@@ -69,7 +66,7 @@ struct AppShellProbeView: View {
     let plan: NativeAppShellLaunchProbePlan
 
     var body: some View {
-        GroupBox("Surface Probe") {
+        GroupBox("Source checks") {
             MetricsGrid {
                 AppReadableMetric(label: "Source report", value: report.id, monospaced: true)
                 AppReadableMetric(label: "Build", value: plan.buildCommand, monospaced: true)
@@ -79,6 +76,5 @@ struct AppShellProbeView: View {
                 LabeledContent("Blocks field-ready PASS", value: yesNo(plan.blocksFieldReadyPass))
             }
         }
-        .appConsoleGroupBoxStyle()
     }
 }

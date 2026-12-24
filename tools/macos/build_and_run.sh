@@ -543,7 +543,7 @@ verify_launched_app_surface() {
     "Step 2: Check"
     "Step 3: Run"
     "Step 4: Review"
-    "Workspaces"
+    "Tools"
     "Options"
     "Evidence"
     "Arm this run"

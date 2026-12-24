@@ -88,15 +88,13 @@ public extension NativeAppShellSessionMode {
     var appModeSummary: String {
         switch self {
         case .directMacPeer:
-            return "Local rehearsal: both peers run on this Mac."
+            return "Both ends run on this Mac, to try everything out before a real session."
         case .windowsLoLa:
-            return "Windows LoLa connector flow. It remains separate from the direct-peer path."
+            return "Connects to a LoLa station on Windows."
         case .jackTrip:
-            return "JackTrip native connector flow. The app launches the Open LoLa "
-                + "external connector runner and validates its session report."
+            return "Connects to a JackTrip station."
         case .ultraGrid:
-            return "UltraGrid native connector flow. The app launches the Open LoLa "
-                + "external connector runner and validates its session report."
+            return "Connects to an UltraGrid station."
         }
     }
 

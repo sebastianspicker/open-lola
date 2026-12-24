@@ -26,29 +26,20 @@ struct AppWorkflowModeSelectorView: View {
     let inputsLocked: Bool
 
     var body: some View {
-        DesignPanel(title: "Workflow", systemImage: "arrow.triangle.branch") {
-            VStack(alignment: .leading, spacing: AppSpacing.xs) {
-                Picker("Mode", selection: sessionModeBinding) {
-                    ForEach(NativeAppShellSessionMode.allCases, id: \.self) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
+        DesignPanel(title: "Connect with") {
+            Picker("Connect with", selection: sessionModeBinding) {
+                ForEach(NativeAppShellSessionMode.allCases, id: \.self) { mode in
+                    Text(mode.displayName).tag(mode)
                 }
-                .pickerStyle(.segmented)
-                .disabled(inputsLocked)
-
-                Picker("Controls", selection: controlModeBinding) {
-                    ForEach(NativeAppShellControlMode.allCases, id: \.self) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .disabled(inputsLocked)
-
-                Text(operatorSurface.sessionMode.appModeSummary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            Text(operatorSurface.sessionMode.appModeSummary)
+                .foregroundStyle(.secondary)
+            Toggle("Show advanced controls", isOn: showsAdvancedControls)
         }
+        .disabled(inputsLocked)
         .help(inputsLocked ? AppRuntimeInputLock.lockedHelp : "")
     }
 
@@ -62,12 +53,13 @@ struct AppWorkflowModeSelectorView: View {
         )
     }
 
-    private var controlModeBinding: Binding<NativeAppShellControlMode> {
+    private var showsAdvancedControls: Binding<Bool> {
         Binding(
-            get: { operatorSurface.controlMode },
+            get: { operatorSurface.controlMode == .advanced },
             set: {
-                operatorSurface.controlMode = $0
-                appSettings.controlMode = $0.rawValue
+                let mode: NativeAppShellControlMode = $0 ? .advanced : .normal
+                operatorSurface.controlMode = mode
+                appSettings.controlMode = mode.rawValue
             }
         )
     }
@@ -78,7 +70,7 @@ struct AppNormalMacToMacConnectionFieldsView: View {
     let appSettings: AppSettings
 
     var body: some View {
-        DesignPanel(title: "Rehearsal peers", systemImage: "macpro.gen3.server") {
+        DesignPanel(title: "Names") {
             AppDirectPeerConnectionGrid(
                 fields: $operatorSurface.directPeerCommandFields,
                 appSettings: appSettings
@@ -127,9 +119,9 @@ struct AppDirectPeerIdentityRow: View {
     var body: some View {
         GridRow {
             TextField("Local peer", text: localPeer)
-                .appConnectionFieldLabel("Local peer")
+                .appConnectionFieldLabel("This end")
             TextField("Remote peer", text: remotePeer)
-                .appConnectionFieldLabel("Remote peer")
+                .appConnectionFieldLabel("The other end")
         }
     }
 
@@ -158,7 +150,7 @@ struct AppWindowsLoLaConnectionFieldsView: View {
     }
 
     var body: some View {
-        DesignPanel(title: "LoLa connection", systemImage: "antenna.radiowaves.left.and.right") {
+        DesignPanel(title: "LoLa connection") {
             Grid(
                 alignment: .leadingFirstTextBaseline,
                 horizontalSpacing: AppSpacing.s,
@@ -275,9 +267,7 @@ struct AppExternalConnectorConnectionFieldsView: View {
 
     var body: some View {
         DesignPanel(
-            title: "\(operatorSurface.sessionMode.displayName) connection",
-            systemImage: "antenna.radiowaves.left.and.right"
-        ) {
+            title: "\(operatorSurface.sessionMode.displayName) connection") {
             Grid(
                 alignment: .leadingFirstTextBaseline,
                 horizontalSpacing: AppSpacing.s,

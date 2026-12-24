@@ -23,7 +23,7 @@ more depth.
 | Audio | [Audio routing](audio-routing.md), [multichannel transport](multichannel-transport.md), [RX buffering](rx-buffering.md), [RME MADI](audio-rme-madi.md), [RME routing](rme-madi-routing.md) |
 | Video and control | [Blackmagic/ATEM video](video-blackmagic-atem.md), [lighting and control](lighting-control.md) |
 | Performance | [Latency budget](latency-budget.md), [latency profiles](latency-profiles.md), [benchmark methodology](benchmark-methodology.md) |
-| User interface | [Signal Desk design system](design-system.md) |
+| User interface | [Design of the app and the demo](design-system.md) |
 | Clean-room interoperability | [Clean-room design rules](clean-room-design-rules.md), [reverse-engineering boundary](reverse-engineering-boundary.md), [legal notes](../LEGAL.md), [third-party notices](../THIRD_PARTY_NOTICES.md) |
 
 ## Components

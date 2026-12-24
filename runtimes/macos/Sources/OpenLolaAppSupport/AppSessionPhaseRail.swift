@@ -21,13 +21,6 @@ enum AppSessionPhase: String, CaseIterable, Identifiable, Equatable {
     }
 }
 
-/// Presentation state for a single phase step.
-enum AppSessionPhaseStepState: Equatable {
-    case done
-    case current
-    case upcoming
-}
-
 // MARK: - Policy (testable)
 
 /// Pure phase-selection policy for the Session workspace.
@@ -55,37 +48,5 @@ enum AppSessionPhaseRailPolicy {
             }
             return .live
         }
-    }
-
-    static func stepState(
-        for phase: AppSessionPhase,
-        current: AppSessionPhase
-    ) -> AppSessionPhaseStepState {
-        if phase.stepNumber < current.stepNumber { return .done }
-        if phase.stepNumber == current.stepNumber { return .current }
-        return .upcoming
-    }
-
-    static func accessibilityLabel(
-        sessionState: AppSessionState,
-        hasValidatedRuntimeEvidence: Bool = false,
-        lastExitCode: Int? = nil
-    ) -> String {
-        let current = currentPhase(
-            sessionState: sessionState,
-            hasValidatedRuntimeEvidence: hasValidatedRuntimeEvidence,
-            lastExitCode: lastExitCode
-        )
-        let done = AppSessionPhase.allCases
-            .filter { $0.stepNumber < current.stepNumber }
-            .map(\.rawValue)
-        let donePart = done.isEmpty
-            ? "none complete"
-            : "completed \(done.joined(separator: ", "))"
-        var label = "Session phase \(current.rawValue). \(donePart)."
-        if sessionState == .error {
-            label += " Session reports an error."
-        }
-        return label
     }
 }

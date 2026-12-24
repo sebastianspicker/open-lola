@@ -3,11 +3,11 @@ import OpenLolaCore
 
 enum AppSessionRunLabels {
     /// Inventory states the Source stage reports before any real capture exists.
-    static let inventoryPendingState = "No inventory yet"
-    static let inventoryCapturedState = "Capability"
+    static let inventoryPendingState = "Not read yet"
+    static let inventoryCapturedState = "Read"
 
     /// The two-peer plan always starts the responder first; a rehearsal runs both peers here.
-    static let directPeerRoleSummary = "Both peers run on this Mac; the responder starts first"
+    static let directPeerRoleSummary = "Both ends run on this Mac; the responder starts first"
 
     /// Camera authorization as shown in the inventory; "Not checked" before a local inventory was captured.
     static func cameraPermissionLabel(_ status: AVFoundationPermissionStatus?) -> String {
@@ -28,7 +28,7 @@ enum AppSessionRunLabels {
     static func profileCaption(plan: AppOperatorPrototypePlan) -> String? {
         switch plan.sessionMode {
         case .directMacPeer:
-            return "\(plan.avProfile.rawValue) profile · RX \(plan.rxBufferProfile.rawValue)"
+            return "\(plan.avProfile.rawValue) profile, \(plan.rxBufferProfile.rawValue) receive buffer"
         case .windowsLoLa:
             return "Media \(plan.windowsLoLaFields.mediaMode.rawValue)"
         case .jackTrip, .ultraGrid:
@@ -44,18 +44,6 @@ enum AppSessionRunLabels {
         return inventory.audioDevices.first { $0.uid == uid }?.name
     }
 
-    /// Reports whether the planned route carries video; direct peer sessions always do.
-    static func videoEnabled(plan: AppOperatorPrototypePlan) -> Bool {
-        switch plan.sessionMode {
-        case .directMacPeer:
-            return true
-        case .windowsLoLa:
-            return plan.windowsLoLaFields.mediaMode.hasVideo
-        case .jackTrip, .ultraGrid:
-            return plan.externalConnectorFields.mediaMode.hasVideo
-        }
-    }
-
     /// Source-stage state: capability once a local inventory was captured, otherwise an explicit "no inventory yet".
     static func sourceState(inventory: NativeAppShellLocalMediaInventory) -> String {
         inventory.capturedAt == "launch-inventory-pending" ? inventoryPendingState : inventoryCapturedState
@@ -63,6 +51,6 @@ enum AppSessionRunLabels {
 
     /// Planned-route note built from the real mode and profile, or the mode alone when there is no profile.
     static func plannedRouteNote(plan: AppOperatorPrototypePlan) -> String {
-        [plan.sessionMode.displayName, profileCaption(plan: plan)].compactMap { $0 }.joined(separator: " · ")
+        [plan.sessionMode.displayName, profileCaption(plan: plan)].compactMap { $0 }.joined(separator: ", ")
     }
 }

@@ -14,30 +14,6 @@ enum AppShellSettingsTabID: String, CaseIterable, Equatable {
     case snapshot
 }
 
-/// Gives configuration groups the same quiet, flat surface used by the operator console.
-struct AppConsoleGroupBoxStyle: GroupBoxStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        VStack(alignment: .leading, spacing: AppSpacing.s) {
-            configuration.label
-                .font(.headline)
-            configuration.content
-        }
-        .padding(AppSpacing.m)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppDesignSystem.panelBackground, in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(AppDesignSystem.panelBorder, lineWidth: 1)
-        }
-    }
-}
-
-extension View {
-    func appConsoleGroupBoxStyle() -> some View {
-        groupBoxStyle(AppConsoleGroupBoxStyle())
-    }
-}
-
 enum AppSettingsCommitFeedback: Equatable {
     case saved
     case discarded

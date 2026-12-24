@@ -111,7 +111,7 @@ struct AppShellRootView: View {
     var body: some View {
         Group {
             if appDocumentationRendering {
-                documentationShell
+                shell
             } else {
                 runtimeShell
             }
@@ -149,24 +149,38 @@ struct AppShellRootView: View {
         }
     }
 
-    private var selectedPhase: AppSessionPhase {
-        AppQuietNavigationPolicy.phase(
-            section: selectedSection,
-            requested: requestedPhase,
-            current: AppSessionPhaseRailPolicy.currentPhase(
-                sessionState: derivedSurface.sessionState,
-                hasValidatedRuntimeEvidence: executionController.hasValidatedRuntimeEvidence,
-                lastExitCode: executionController.lastExitCode
-            )
+    private var stageLight: AppStageLight {
+        .make(controller: executionController, isConfigured: derivedSurface.operatorPlan.isConfigured)
+    }
+
+    private var completedSteps: Set<AppSessionPhase> {
+        AppNavigationPolicy.completedSteps(
+            isConfigured: derivedSurface.operatorPlan.isConfigured,
+            light: stageLight,
+            runCompleted: executionController.lastRunEnding == .completed && !executionController.lastRunWasDryRun,
+            isValidated: executionController.hasValidatedRuntimeEvidence
         )
     }
 
-    private var quietShell: some View {
-        VStack(spacing: 0) {
-            AppQuietNavigationView(
+    private var reachedPhase: AppSessionPhase {
+        executionController.isRunning ? .live : AppSessionPhaseRailPolicy.currentPhase(
+            sessionState: derivedSurface.sessionState,
+            hasValidatedRuntimeEvidence: executionController.hasValidatedRuntimeEvidence,
+            lastExitCode: executionController.lastExitCode
+        )
+    }
+
+    private var selectedPhase: AppSessionPhase {
+        AppNavigationPolicy.phase(section: selectedSection, requested: requestedPhase, current: reachedPhase)
+    }
+
+    private var shell: some View {
+        HStack(spacing: 0) {
+            AppSidebarView(
                 sections: visibleSections,
                 selectedSection: selectedSection,
                 selectedPhase: selectedPhase,
+                completedSteps: completedSteps,
                 selectPhase: selectPhase,
                 selectSection: { selectedSection = $0; requestedPhase = nil },
                 isInspectorPresented: $isEvidenceInspectorPresented,
@@ -174,24 +188,16 @@ struct AppShellRootView: View {
                 refreshReport: refreshReport,
                 refreshInventory: refreshInventory
             )
-            storedSettingsNoticeBanner
-            detailPanel
-            persistentTransport
-            HStack {
-                Text("sample[0]")
-                    .font(.system(size: 10, design: .monospaced))
-                    .accessibilityHidden(true)
-                Spacer()
-                Text("Independent open-source project · Physical performance requires evidence")
-                    .font(.caption2)
+            VStack(spacing: 0) {
+                if selectedSection.isSessionStep { stage }
+                storedSettingsNoticeBanner
+                detailPanel
+                persistentTransport
             }
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, AppSpacing.xl)
-            .padding(.bottom, AppSpacing.s)
         }
         .background(AppDesignSystem.appBackground)
         .onChange(of: executionController.phase) { _, phase in
-            if let destination = AppQuietNavigationPolicy.automaticPhase(after: phase) {
+            if let destination = AppNavigationPolicy.automaticPhase(after: phase) {
                 requestedPhase = destination
                 if destination == .live {
                     selectedSection = .session
@@ -200,15 +206,26 @@ struct AppShellRootView: View {
         }
     }
 
+    private var stage: some View {
+        let summary = AppSessionSummary(surface: operatorSurface, plan: derivedSurface.operatorPlan)
+        return AppSessionStageView(
+            local: summary.localEnd,
+            remote: summary.remoteEnd,
+            light: stageLight,
+            stateTitle: derivedSurface.sessionState.shown(light: stageLight).rawValue
+        )
+    }
+
     @ViewBuilder
     private var storedSettingsNoticeBanner: some View {
         if !appSettings.storedSettingsNotices.isEmpty {
             AppWarningBanner(
-                title: "Stored settings were reset",
+                title: "Some stored settings were reset",
                 messages: appSettings.storedSettingsNotices,
                 dismissAction: { appSettings.storedSettingsNotices = [] }
             )
             .padding(.horizontal, AppSpacing.xl)
+            .padding(.top, AppSpacing.m)
         }
     }
 
@@ -218,14 +235,10 @@ struct AppShellRootView: View {
     }
 
     private var runtimeShell: some View {
-        quietShell
+        shell
             .inspector(isPresented: $isEvidenceInspectorPresented) {
                 evidenceInspector
             }
-    }
-
-    private var documentationShell: some View {
-        quietShell
     }
 
     private var detailPanel: some View {
@@ -261,11 +274,10 @@ struct AppShellRootView: View {
             operatorSurface: $operatorSurface,
             executionController: executionController,
             plan: derivedSurface.operatorPlan,
-            sessionState: derivedSurface.sessionState,
+            sessionState: derivedSurface.sessionState.shown(light: stageLight),
+            light: stageLight,
             requestStop: requestStop
         )
-        .padding(.horizontal, AppSpacing.xl)
-        .padding(.vertical, AppSpacing.m)
     }
 
     private func startElapsedTimer() {

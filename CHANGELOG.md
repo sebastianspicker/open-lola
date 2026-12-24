@@ -5,6 +5,13 @@ entries describe the state of the repository.
 
 ## Unreleased
 
+- New logo, app icon and wordmark: one note with two stems, the notation for two players on the
+  same note. The icon is drawn at every size from its vector source.
+- The macOS app is redesigned. A side column shows the four steps and all tools at once, a band
+  above the steps shows both ends and lights up while a run is live, and yellow only ever means
+  "go" or "live". Colours are neutral instead of warm, texts are larger, and labels and messages
+  are in plain words. Command-1 to Command-4 open the steps.
+- The web demo has the same look and wording.
 - Rust station recordings: only blocks that the sound card really lost become silence. A slow
   card, a short stall or a driver with large buffers no longer puts holes into the WAV files.
 - Rust station: a run with `--frames` that the peer ends early fails and names what is missing;

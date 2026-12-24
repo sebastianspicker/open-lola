@@ -3,25 +3,14 @@ import SwiftUI
 
 extension AppTransportView {
     var armButton: some View {
-        Button {
-            executionController.armedForExecution.toggle()
-        } label: {
-            HStack(spacing: AppSpacing.xs) {
-                Image(systemName: executionController.armedForExecution ? "checkmark.square.fill" : "square")
-                    .font(.title3)
-                    .foregroundStyle(AppDesignSystem.interactionAccent)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: AppSpacing.xxs) {
-                    Text("Arm this run")
-                        .font(.callout.weight(.semibold))
-                    Text(executionController.armedForExecution ? "Ready to start" : "Allows capture and transmission")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(minWidth: 164, minHeight: 38, alignment: .leading)
+        Toggle(isOn: Binding(
+            get: { executionController.armedForExecution },
+            set: { executionController.armedForExecution = $0 }
+        )) {
+            Text("Arm this run")
+                .font(.appSectionTitle)
         }
-        .buttonStyle(.plain)
+        .toggleStyle(AppArmSwitchStyle())
         .keyboardShortcut("e", modifiers: [.command, .shift])
         .disabled(armDisabled)
         .help(armHelp)
@@ -31,43 +20,17 @@ extension AppTransportView {
     }
 
     var startButton: some View {
-        Button(action: startSession) {
-            HStack(spacing: AppSpacing.xs) {
-                RoundedRectangle(cornerRadius: 1, style: .continuous)
-                    .fill(AppDesignSystem.signalAccent)
-                    .frame(width: 10, height: 10)
-                    .accessibilityHidden(true)
-                Text("Start run")
-                Image(systemName: "arrow.right")
-                    .accessibilityHidden(true)
-            }
-            .font(.callout.weight(.semibold))
-            .frame(minWidth: 164, minHeight: 36)
-        }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.regular)
-        .tint(AppDesignSystem.interactionAccent)
-        .disabled(!startAvailable)
-        .help(startHelp)
-        .accessibilityHint(startHelp)
+        Button("Start run", action: startSession)
+            .buttonStyle(AppGoButtonStyle())
+            .disabled(!startAvailable)
+            .help(startHelp)
+            .accessibilityHint(startHelp)
     }
 
     var stopButton: some View {
-        Button(role: .destructive, action: requestStop) {
-            HStack(spacing: AppSpacing.xs) {
-                RoundedRectangle(cornerRadius: 1, style: .continuous)
-                    .fill(AppDesignSystem.stateError)
-                    .frame(width: 10, height: 10)
-                    .accessibilityHidden(true)
-                Text("Stop run")
-            }
-            .font(.callout.weight(.semibold))
-            .frame(minWidth: 164, minHeight: 36)
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.regular)
-        .tint(AppDesignSystem.stateError)
-        .help("Stop the active session")
+        Button("Stop run", role: .destructive, action: requestStop)
+            .buttonStyle(AppStopButtonStyle())
+            .help("Stop the active session")
     }
 
     @ViewBuilder
@@ -88,10 +51,11 @@ extension AppTransportView {
                 .disabled(!validateAvailable)
                 .help(validateHelp)
         } label: {
-            Label("More", systemImage: "ellipsis")
-                .frame(minWidth: 60, minHeight: 36)
+            Text("More")
         }
-        .menuStyle(.borderedButton)
+        .menuStyle(.button)
+        .buttonStyle(.bordered)
+        .controlSize(.large)
         .fixedSize()
         .help("Dry run and report validation")
         .accessibilityLabel("More run actions")
@@ -101,32 +65,40 @@ extension AppTransportView {
         let mode = plan.sessionMode.displayName
         let local = plan.topologyLocalPeer.trimmingCharacters(in: .whitespacesAndNewlines)
         let remote = plan.topologyRemotePeer.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !local.isEmpty, !remote.isEmpty {
-            return "\(mode) · \(local) → \(remote)"
-        }
-        if !remote.isEmpty {
-            return "\(mode) · \(remote)"
-        }
-        if !local.isEmpty {
-            return "\(mode) · \(local)"
-        }
-        return mode
+        let ends = [local, remote].filter { !$0.isEmpty }
+        return ends.isEmpty ? mode : "\(mode), \(ends.joined(separator: " and "))"
     }
 
     var evidenceStatusTitle: String {
         if executionController.hasValidatedRuntimeEvidence {
-            return "Measured · Validated"
+            return "Measured and validated"
         }
         if executionController.lastValidationResult == .partial {
-            return executionController.lastRunEnding == .completed ? "Completed · Partial evidence" : "Partial evidence"
+            return partialEvidenceTitle
         }
         if executionController.lastValidationExitCode == 0 {
-            return "Evidence incomplete"
+            return "Measurement incomplete"
         }
         if executionController.lastValidationExitCode != nil {
             return "Validation failed"
         }
-        return "Not measured"
+        return executionController.lastLatencyMetrics == nil ? "Not measured" : "Not validated"
+    }
+
+    private var partialEvidenceTitle: String {
+        if executionController.lastRunWasDryRun { return "Dry run, nothing measured" }
+        return switch executionController.lastRunEnding {
+        case .failed: "Report valid, run failed"
+        case .stopped: "Report valid, run stopped early"
+        case .completed, nil: "Evidence incomplete"
+        }
+    }
+
+    /// The controller's last message, and while nothing runs also what is needed to start.
+    var statusLine: String {
+        if executionController.isRunning { return executionController.status }
+        return executionController.status == AppExecutionController.idleStatus
+            ? startHelp : "\(executionController.status) \(startHelp)"
     }
 
     var evidenceStatusTone: Color {
@@ -169,25 +141,26 @@ extension AppTransportView {
         if !isWorkflowAvailable {
             return "Choose a supported workflow before arming"
         }
-        return executionController.armedForExecution ? "Disarm session" : "Arm session for an explicit start"
+        return executionController.armedForExecution ? "Switch off so that nothing can start" : "Allows capture and transmission once you press Start run"
     }
 
     var startHelp: String {
+        if !plan.isConfigured { return "Complete the setup on Configure to start a run." }
         if operatorSurface.sessionMode == .directMacPeer {
             return startAvailable
-                ? "Local rehearsal: start both peers on this Mac, then validate the report"
-                : "Local rehearsal on this Mac: configure and arm before starting"
+                ? "Starts both ends on this Mac. Validate the report afterwards."
+                : "Local rehearsal on this Mac. Arm the run to start it."
         }
         if operatorSurface.sessionMode.usesPostRunValidationStart {
             return startAvailable
-                ? "Start the configured session; validate its report after the run"
-                : "Configure and arm the session before starting"
+                ? "Starts the session. Validate its report afterwards."
+                : "Complete the setup and arm the run to start it."
         }
         if executionController.lastValidationResult != .passed
             || !executionController.hasValidatedRuntimeEvidence {
-            return "Validate current runtime evidence before starting"
+            return "Validate the current report before starting."
         }
-        return startAvailable ? "Start the armed session" : "Arm the configured session before starting"
+        return startAvailable ? "Starts the armed run." : "Arm the run to start it."
     }
 
     var dryRunUnavailableHelp: String {

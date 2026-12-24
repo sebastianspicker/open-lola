@@ -1,4 +1,4 @@
-// Renders AppTransportView in the operator interface, keeping SwiftUI presentation distinct from execution and persistence state.
+// The bar below every page: the session's state in words, then arm, start and stop.
 import OpenLolaCore
 import SwiftUI
 
@@ -8,126 +8,77 @@ struct AppTransportView: View {
     let executionController: AppExecutionController
     let plan: AppOperatorPrototypePlan
     let sessionState: AppSessionState
+    let light: AppStageLight
     /// Asks the one stop question of the app, if the run needs it.
     let requestStop: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.xs) {
-            ViewThatFits(in: .horizontal) {
-                wideTransport
-                    .frame(minWidth: Layout.wideMinimumWidth)
-                compactTransport
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: AppSpacing.l) {
+                sessionIdentity
+                Spacer(minLength: AppSpacing.m)
+                controls
             }
-            if !executionController.isRunning {
-                Text(startHelp)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: AppSpacing.s) {
+                sessionIdentity
+                HStack {
+                    Spacer(minLength: 0)
+                    controls
+                }
             }
         }
-        .padding(.horizontal, AppSpacing.m)
-        .padding(.vertical, AppSpacing.s)
-        .frame(minHeight: 60)
-        .modifier(AppTransportSurfaceModifier())
+        .padding(.horizontal, AppSpacing.xl)
+        .padding(.vertical, AppSpacing.m)
+        .frame(maxWidth: .infinity)
+        .background(AppDesignSystem.appBackground)
+        .overlay(alignment: .top) { Divider() }
+        .accessibilityElement(children: .contain)
     }
 
-    private var wideTransport: some View {
+    private var controls: some View {
         HStack(spacing: AppSpacing.m) {
-            sessionIdentity
-                .frame(minWidth: 202, alignment: .leading)
-                .layoutPriority(1)
-
-            Divider()
-                .frame(height: 36)
-
-            armButton
-
-            Spacer(minLength: AppSpacing.m)
-
-            evidenceIdentity
-                .frame(minWidth: 172, alignment: .trailing)
-
             moreActionsMenu
+            armButton
             runControl
         }
-    }
-
-    private var compactTransport: some View {
-        VStack(spacing: AppSpacing.s) {
-            HStack(spacing: AppSpacing.s) {
-                sessionIdentity
-                Spacer(minLength: AppSpacing.s)
-                evidenceIdentity
-            }
-            HStack(spacing: AppSpacing.xs) {
-                armButton
-                Spacer(minLength: AppSpacing.s)
-                moreActionsMenu
-                runControl
-            }
-        }
-        .accessibilityElement(children: .contain)
+        .fixedSize()
     }
 
     private var sessionIdentity: some View {
         HStack(spacing: AppSpacing.s) {
-            sessionStatusBadge
-            VStack(alignment: .leading, spacing: AppSpacing.xxs) {
-                Text(sessionState.rawValue)
-                    .font(.callout.weight(.semibold))
-                    .lineLimit(1)
-                Text(routeSummary)
-                    .font(.caption)
+            Image(systemName: sessionState.systemImage)
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(isLit ? AppDesignSystem.onSignal : sessionState.color)
+                .frame(width: 32, height: 32)
+                .background(
+                    isLit ? AppDesignSystem.signalAccent : sessionState.color.opacity(0.12),
+                    in: RoundedRectangle(cornerRadius: AppDesignSystem.panelCornerRadius, style: .continuous)
+                )
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: AppSpacing.xs) {
+                    Text(sessionState.rawValue).font(.appSectionTitle)
+                    Text(evidenceStatusTitle).foregroundStyle(evidenceStatusTone)
+                }
+                .lineLimit(1)
+                Text(statusLine)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .font(.appBody)
         }
+        .frame(minWidth: 260, idealWidth: 420, alignment: .leading)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Session state \(sessionState.rawValue), \(routeSummary)")
+        .accessibilityLabel(
+            "\(sessionState.rawValue). \(evidenceStatusTitle). \(routeSummary). \(statusLine)"
+        )
+        .help("\(routeSummary)\n\(statusLine)")
     }
 
-    private var sessionStatusBadge: some View {
-        Image(systemName: sessionState.systemImage)
-            .font(.caption.weight(.bold))
-            .foregroundStyle(sessionState.color)
-            .frame(width: 28, height: 28)
-            .background(sessionState.color.opacity(0.18), in: Circle())
-            .accessibilityHidden(true)
-    }
-
-    private var evidenceIdentity: some View {
-        VStack(alignment: .trailing, spacing: AppSpacing.xxs) {
-            Text(evidenceStatusTitle)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(evidenceStatusTone)
-                .lineLimit(1)
-            Text(executionController.status)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(evidenceStatusTitle). \(executionController.status)")
-    }
-
-    private enum Layout {
-        static let wideMinimumWidth: CGFloat = 1281
-    }
-}
-
-private struct AppTransportSurfaceModifier: ViewModifier {
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        content
-            .background(
-                AppDesignSystem.panelBackground,
-                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(AppDesignSystem.panelBorder, lineWidth: 1)
-            }
+    /// Yellow only while a run may start or is live, as on the stage.
+    private var isLit: Bool {
+        light != .dark
     }
 }
 

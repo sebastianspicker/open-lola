@@ -32,7 +32,7 @@ func localTestTarget(name: String, dependencies: [Target.Dependency]) -> [Target
 
 let localTestTargets: [Target] =
     localTestTarget(name: "OpenLolaTransportTests", dependencies: ["OpenLolaTransport"])
-    + localTestTarget(name: "OpenLolaApplicationTests", dependencies: ["OpenLolaApplication", "OpenLolaTransport"])
+    + localTestTarget(name: "OpenLolaApplicationTests", dependencies: ["OpenLolaApplication", "OpenLolaCore", "OpenLolaTransport"])
     + localTestTarget(name: "OpenLolaMediaPlatformTests", dependencies: ["OpenLolaMediaPlatform"])
     + localTestTarget(name: "OpenLolaIntegrationsTests", dependencies: ["OpenLolaIntegrations"])
     + localTestTarget(name: "OpenLolaAppSupportTests", dependencies: ["OpenLolaAppSupport", "open-lola"])

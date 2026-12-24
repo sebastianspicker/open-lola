@@ -2,124 +2,42 @@
 import OpenLolaCore
 import SwiftUI
 
-struct AppSetupReadinessView: View {
-    let operatorSurface: NativeAppShellOperatorPrototypeState
-
-    var body: some View {
-        let items = readinessItems
-        VStack(alignment: .leading, spacing: AppSpacing.s) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Connection path")
-                    .font(.headline)
-                Spacer(minLength: AppSpacing.s)
-                Text(items.allSatisfy(\.isComplete) ? "Ready to arm" : "Setup in progress")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(items.allSatisfy(\.isComplete) ? AppDesignSystem.interactionAccent : .secondary)
-            }
-
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 150), spacing: AppSpacing.s)],
-                alignment: .leading,
-                spacing: AppSpacing.s
-            ) {
-                ForEach(items) { item in
-                    HStack(alignment: .top, spacing: AppSpacing.xs) {
-                        Image(systemName: item.isComplete ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(item.isComplete ? AppDesignSystem.interactionAccent : .secondary)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: AppSpacing.xxs) {
-                            Text(item.title)
-                                .font(.callout.weight(.semibold))
-                            Text(item.detail)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                        }
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel(
-                        "\(item.title): \(item.isComplete ? "Complete" : "Needed"). \(item.detail)"
-                    )
-                }
-            }
-        }
-        .padding(.vertical, AppSpacing.xs)
-    }
-
-    private var readinessItems: [AppSetupReadinessItem] {
+/// Names what the setup still lacks, or says that it is complete.
+enum AppSetupProgress {
+    static func missing(in operatorSurface: NativeAppShellOperatorPrototypeState) -> [String] {
+        let requirement = AppRequiredDevicePolicy.requirements(for: operatorSurface)
         let selection = operatorSurface.inventory.selection
-        let plan = AppOperatorPrototypePlan.make(operatorSurface: operatorSurface)
-        let requirements = AppRequiredDevicePolicy.requirements(for: operatorSurface)
-        let audioReady = (!requirements.audioInput || hasText(selection.audioInputUID))
-            && (!requirements.audioOutput || hasText(selection.audioOutputUID))
-        return [
-            AppSetupReadinessItem(
-                id: "workflow",
-                title: "1 · Workflow",
-                detail: operatorSurface.sessionMode.displayName,
-                isComplete: true
-            ),
-            AppSetupReadinessItem(
-                id: "audio",
-                title: "2 · Audio I/O",
-                detail: audioReadinessDetail(requirements: requirements, isReady: audioReady),
-                isComplete: audioReady
-            ),
-            AppSetupReadinessItem(
-                id: "peer",
-                title: operatorSurface.sessionMode == .directMacPeer ? "3 · Second peer" : "3 · Remote peer",
-                detail: operatorSurface.sessionMode == .directMacPeer
-                    ? "Runs on this Mac"
-                    : (peerIsConfigured ? "Peer address configured" : "Enter the remote address"),
-                isComplete: operatorSurface.sessionMode == .directMacPeer || peerIsConfigured
-            ),
-            AppSetupReadinessItem(
-                id: "ready",
-                title: "4 · Readiness",
-                detail: plan.isConfigured ? "Route can be armed" : "Resolve remaining fields",
-                isComplete: plan.isConfigured
-            )
-        ]
+        var missing: [String] = []
+        if requirement.audioInput, selection.audioInputUID?.isBlank != false { missing.append("an audio input") }
+        if requirement.audioOutput, selection.audioOutputUID?.isBlank != false { missing.append("an audio output") }
+        if requirement.videoInput, selection.videoDeviceID?.isBlank != false { missing.append("a camera") }
+        if remoteHost(of: operatorSurface)?.isBlank == true { missing.append("the address of the other end") }
+        return missing
     }
 
-    private func audioReadinessDetail(
-        requirements: AppRequiredDeviceRequirements,
-        isReady: Bool
-    ) -> String {
-        switch (requirements.audioInput, requirements.audioOutput, isReady) {
-        case (false, false, _): "No local audio device required"
-        case (true, true, true): "Input and output selected"
-        case (true, true, false): "Choose input and output"
-        case (true, false, true): "Input selected"
-        case (true, false, false): "Choose an input"
-        case (false, true, true): "Output selected"
-        case (false, true, false): "Choose an output"
+    static func summary(for operatorSurface: NativeAppShellOperatorPrototypeState) -> String {
+        let missing = missing(in: operatorSurface)
+        if !missing.isEmpty {
+            return "Still needed: \(missing.formatted(.list(type: .and).locale(Locale(identifier: "en"))))."
         }
+        return AppOperatorPrototypePlan.make(operatorSurface: operatorSurface).isConfigured
+            ? "Everything a run needs is set."
+            : "Some settings do not fit together yet. Check names the problem."
     }
 
-    private var peerIsConfigured: Bool {
+    /// The address field of the other end; nil when both ends run on this Mac.
+    private static func remoteHost(of operatorSurface: NativeAppShellOperatorPrototypeState) -> String? {
         switch operatorSurface.sessionMode {
-        case .directMacPeer:
-            hasText(operatorSurface.directPeerCommandFields.remoteHost)
-        case .windowsLoLa:
-            hasText(operatorSurface.windowsLoLaPeerFields.windowsHost)
-        case .jackTrip:
-            hasText(operatorSurface.jackTripPeerFields.peerHost)
-        case .ultraGrid:
-            hasText(operatorSurface.ultraGridPeerFields.peerHost)
+        case .directMacPeer: nil
+        case .windowsLoLa: operatorSurface.windowsLoLaPeerFields.windowsHost
+        case .jackTrip: operatorSurface.jackTripPeerFields.peerHost
+        case .ultraGrid: operatorSurface.ultraGridPeerFields.peerHost
         }
-    }
-
-    private func hasText(_ value: String?) -> Bool {
-        !(value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
     }
 }
 
-private struct AppSetupReadinessItem: Identifiable {
-    let id: String
-    let title: String
-    let detail: String
-    let isComplete: Bool
+private extension String {
+    var isBlank: Bool { trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
 
 struct AppDeviceSetupRecoverySummary: Equatable {
@@ -147,6 +65,14 @@ enum AppRequiredDevicePolicy {
         case .ultraGrid:
             externalRequirements(operatorSurface.ultraGridPeerFields, includesVideo: true)
         }
+    }
+
+    static func devicesSelected(for operatorSurface: NativeAppShellOperatorPrototypeState) -> Bool {
+        let requirement = requirements(for: operatorSurface)
+        let selection = operatorSurface.inventory.selection
+        return (!requirement.audioInput || selection.audioInputUID?.isBlank == false)
+            && (!requirement.audioOutput || selection.audioOutputUID?.isBlank == false)
+            && (!requirement.videoInput || selection.videoDeviceID?.isBlank == false)
     }
 
     private static func windowsLoLaRequirements(
@@ -194,15 +120,15 @@ enum AppDeviceSetupRecoveryPolicy {
         if requirements.audioInput, inventory.audioDevices.filter(\.supportsInput).isEmpty {
             messages.append(
                 "No audio input devices found. Connect an input device or check Microphone permission, "
-                    + "then refresh inventory."
+                    + "then press Refresh devices."
             )
         }
         if requirements.audioOutput, inventory.audioDevices.filter(\.supportsOutput).isEmpty {
-            messages.append("No audio output devices found. Connect an output device, then refresh inventory.")
+            messages.append("No audio output devices found. Connect an output device, then press Refresh devices.")
         }
         if requirements.videoInput, inventory.videoDevices.isEmpty {
             messages.append(
-                "No video devices found. Connect a camera or check Camera permission, then refresh inventory."
+                "No video devices found. Connect a camera or check Camera permission, then press Refresh devices."
             )
         }
         if !inventory.inventoryErrors.isEmpty {
@@ -215,7 +141,7 @@ enum AppDeviceSetupRecoveryPolicy {
             return nil
         }
         messages.append("macOS permissions are changed outside the app in System Settings > Privacy & Security.")
-        return AppDeviceSetupRecoverySummary(title: "Setup recovery", messages: messages)
+        return AppDeviceSetupRecoverySummary(title: "A device is missing", messages: messages)
     }
 }
 
@@ -227,23 +153,15 @@ struct AppDeviceSetupRecoveryPanel: View {
     let onOpenDiagnostics: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.xs) {
-            Text(summary.title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            ForEach(summary.messages, id: \.self) { message in
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            HStack {
-                Button("Refresh Inventory", action: onRefreshInventory)
+        VStack(alignment: .leading, spacing: AppSpacing.s) {
+            AppWarningBanner(title: summary.title, messages: summary.messages)
+            HStack(spacing: AppSpacing.s) {
+                Button("Refresh devices", action: onRefreshInventory)
                     .disabled(refreshDisabled)
                     .help(refreshHelp)
                 Button("Open Diagnostics", action: onOpenDiagnostics)
             }
         }
-        .padding(.top, AppSpacing.xs)
     }
 }
 
@@ -258,35 +176,30 @@ enum AppRemoteInventoryEditPolicy {
 }
 
 struct AppAudioDeviceSelectionSection: View {
-    let title: String
     let emptyMessage: String
     let devices: [NativeAppShellAudioDeviceOption]
     let selectedUID: String?
-    let supportsInput: Bool
-    let supportsOutput: Bool
+    let channels: (NativeAppShellAudioDeviceOption) -> String
     let onSelect: (String) -> Void
 
     var body: some View {
-        Text(title)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-        ForEach(devices, id: \.uid) { device in
-            AppAudioDeviceCard(
-                device: device,
-                supportsInput: supportsInput,
-                supportsOutput: supportsOutput,
-                isSelected: selectedUID == device.uid
-            ) {
-                onSelect(device.uid)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(devices, id: \.uid) { device in
+                AppDeviceRow(
+                    title: device.name,
+                    note: channels(device),
+                    identifier: device.uid,
+                    isSelected: selectedUID == device.uid
+                ) {
+                    onSelect(device.uid)
+                }
             }
-        }
-        if let selectedUID, !devices.contains(where: { $0.uid == selectedUID }) {
-            AppMissingDeviceLabel(identifier: selectedUID)
-        }
-        if devices.isEmpty {
-            Text(emptyMessage)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if let selectedUID, !devices.contains(where: { $0.uid == selectedUID }) {
+                AppMissingDeviceLabel(identifier: selectedUID)
+            }
+            if devices.isEmpty {
+                Text(emptyMessage).foregroundStyle(.secondary)
+            }
         }
     }
 }
@@ -297,24 +210,23 @@ struct AppVideoDeviceSelectionSection: View {
     let onSelect: (String) -> Void
 
     var body: some View {
-        Text("Video")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-        ForEach(devices, id: \.uniqueId) { device in
-            AppVideoDeviceCard(
-                device: device,
-                isSelected: selectedID == device.uniqueId
-            ) {
-                onSelect(device.uniqueId)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(devices, id: \.uniqueId) { device in
+                AppDeviceRow(
+                    title: device.label,
+                    note: device.transport,
+                    identifier: device.uniqueId,
+                    isSelected: selectedID == device.uniqueId
+                ) {
+                    onSelect(device.uniqueId)
+                }
             }
-        }
-        if let selectedID, !devices.contains(where: { $0.uniqueId == selectedID }) {
-            AppMissingDeviceLabel(identifier: selectedID)
-        }
-        if devices.isEmpty {
-            Text("No video devices found.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if let selectedID, !devices.contains(where: { $0.uniqueId == selectedID }) {
+                AppMissingDeviceLabel(identifier: selectedID)
+            }
+            if devices.isEmpty {
+                Text("No camera found.").foregroundStyle(.secondary)
+            }
         }
     }
 }
@@ -324,8 +236,9 @@ struct AppMissingDeviceLabel: View {
     let identifier: String
 
     var body: some View {
-        Label("Selected device \(identifier) is not connected.", systemImage: "exclamationmark.triangle")
-            .font(.caption)
+        Label("The chosen device \(identifier) is not connected.", systemImage: "exclamationmark.triangle.fill")
+            .foregroundStyle(AppDesignSystem.stateWarning)
+            .padding(.vertical, AppSpacing.xxs)
     }
 }
 
@@ -334,7 +247,7 @@ struct AppPeerNetworkFieldsView: View {
     let appSettings: AppSettings
 
     var body: some View {
-        DesignPanel(title: "Peer network fields", systemImage: "network.badge.shield.half.filled") {
+        DesignPanel(title: "Names and addresses") {
             VStack(alignment: .leading, spacing: AppSpacing.s) {
                 LabeledContent("Role", value: AppSessionRunLabels.directPeerRoleSummary)
 

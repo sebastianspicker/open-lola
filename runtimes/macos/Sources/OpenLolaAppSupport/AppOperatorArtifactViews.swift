@@ -11,24 +11,24 @@ struct AppOperatorArtifactsView: View {
     @State private var panelState = AppOperatorArtifactPanelState()
 
     var body: some View {
-        DesignPanel(title: "Inventory import / export", systemImage: "arrow.up.arrow.down") {
+        DesignPanel(title: "Device lists") {
             VStack(alignment: .leading, spacing: AppSpacing.s) {
                 HStack {
-                    Button("Copy Local Inventory JSON") {
+                    Button("Copy the list of this Mac") {
                         generateLocalInventoryExport()
                     }
-                    Button("Paste Remote Inventory JSON") {
+                    Button("Paste the list of the other end") {
                         pasteRemoteInventoryJSON()
                     }
                     .disabled(inputsLocked)
-                    Button("Import Remote Inventory JSON") {
+                    Button("Use the pasted list") {
                         importRemoteInventory()
                     }
                     .disabled(inputsLocked)
                 }
 
                 TextEditor(text: $remoteInventoryJSON)
-                    .font(.system(.caption, design: .monospaced))
+                    .font(.appMono)
                     .frame(minHeight: 180)
                     .padding(AppSpacing.xs)
                     .background(AppDesignSystem.elevatedBackground, in: RoundedRectangle(cornerRadius: 8))
@@ -41,36 +41,36 @@ struct AppOperatorArtifactsView: View {
             .help(inputsLocked ? AppRuntimeInputLock.lockedHelp : "")
         }
 
-        DesignPanel(title: "Plan artifact", systemImage: "doc.badge.gearshape") {
+        DesignPanel(title: "Plan file") {
             VStack(alignment: .leading, spacing: AppSpacing.s) {
                 TextField("Plan artifact path", text: $appSettings.operatorPlanArtifactPath)
-                    .font(.system(.caption, design: .monospaced))
+                    .font(.appMono)
                     .disabled(inputsLocked)
 
                 HStack {
-                    Button("Generate Copyable Plan JSON") {
+                    Button("Copy the plan") {
                         generatePlanArtifact()
                     }
                     .disabled(inputsLocked)
-                    Button("Write Plan Artifact") {
+                    Button("Write the plan file") {
                         writePlanArtifact()
                     }
                     .disabled(inputsLocked)
-                    Button("Reload Plan Artifact") {
+                    Button("Read the plan file") {
                         reloadPlanArtifact()
                     }
                     .disabled(inputsLocked)
                 }
 
                 TextField("Supervisor report path", text: $appSettings.operatorSupervisorReportPath)
-                    .font(.system(.caption, design: .monospaced))
+                    .font(.appMono)
                     .disabled(inputsLocked)
                 HStack {
                     TextField("Mac A SSH target", text: $appSettings.operatorMacASSH)
                         .disabled(inputsLocked)
                     TextField("Mac B SSH target", text: $appSettings.operatorMacBSSH)
                         .disabled(inputsLocked)
-                    Button("Copy SSH Supervisor Command") {
+                    Button("Copy the SSH command") {
                         generateSupervisorCommand()
                     }
                     .disabled(inputsLocked)
@@ -84,7 +84,7 @@ struct AppOperatorArtifactsView: View {
                         AppReadableMetric(label: "Path", value: path, monospaced: true)
                     }
                     Text(generatedArtifact.clipboardText)
-                        .font(.system(.caption, design: .monospaced))
+                        .font(.appMono)
                         .textSelection(.enabled)
                         .lineLimit(12)
                 }

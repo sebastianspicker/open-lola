@@ -444,6 +444,8 @@ require_active_candidate_surface() {
     ".github/assets/open-lola-app-icon.svg"
     ".github/assets/open-lola-mark-light.svg"
     ".github/assets/open-lola-mark-dark.svg"
+    ".github/assets/open-lola-wordmark-light.svg"
+    ".github/assets/open-lola-wordmark-dark.svg"
     ".github/assets/open-lola-social-preview.svg"
     ".github/assets/open-lola-social-preview.png"
     ".github/assets/open-lola-signal-desk-light.png"

@@ -1,4 +1,4 @@
-// Composes the Quiet signal check, run and review stages over the existing runtime controller.
+// Composes the Check, Run and Review pages over the existing runtime controller.
 import OpenLolaCore
 import SwiftUI
 
@@ -21,224 +21,180 @@ struct AppSessionSectionView: View {
         )
     }
 
-    private var summary: AppQuietSessionSummary {
-        AppQuietSessionSummary(surface: operatorSurface, plan: operatorPlan)
-    }
-
-    private var packetEvidenceAvailable: Bool {
-        AppConnectionTopologyAnimationPolicy.hasPacketEvidence(captureReport)
+    private var summary: AppSessionSummary {
+        AppSessionSummary(surface: operatorSurface, plan: operatorPlan)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppSpacing.l) {
-            heading
+            AppPageHeader(title: pageTitle, detail: pageDetail) {
+                if selectedPhase == .live { runClock }
+            }
+            AppExecutionWarnings(executionController: executionController, plan: operatorPlan)
             switch selectedPhase {
             case .setup, .ready:
-                checkWorkspace
+                checkPage
             case .live:
-                runWorkspace
+                runPage
             case .review:
-                reviewWorkspace
+                reviewPage
             }
-            AppExecutionView(
-                operatorSurface: $operatorSurface,
-                executionController: executionController,
-                plan: operatorPlan,
-                inputsLocked: inputsLocked
-            )
-            DisclosureGroup("Evidence chain and measured latency") {
-                VStack(alignment: .leading, spacing: AppSpacing.m) {
-                    topologyDetails
-                    evidenceDetails
-                    AppLatencyHeroView(
-                        audioLatencyMs: executionController.lastLatencyMetrics?.audioLatencyMs,
-                        packetLossPercent: executionController.lastLatencyMetrics?.packetLossPercent,
-                        jitterMs: executionController.lastLatencyMetrics?.jitterMs,
-                        evidenceStatusMessage: executionController.lastLatencyMetrics?.evidenceStatusMessage
-                    )
-                }.padding(.top, AppSpacing.s)
+            VStack(spacing: 0) {
+                AppExecutionView(
+                    operatorSurface: $operatorSurface,
+                    executionController: executionController,
+                    plan: operatorPlan,
+                    inputsLocked: inputsLocked
+                )
             }
-            DisclosureGroup("Commands and logs") {
-                VStack(alignment: .leading, spacing: AppSpacing.m) {
-                    AppOperatorCommandsView(plan: operatorPlan)
-                    AppLogsView(executionController: executionController)
-                }.padding(.top, AppSpacing.s)
-            }
+            .padding(.top, AppSpacing.s)
         }
     }
 
-    private var heading: some View {
-        HStack(alignment: .firstTextBaseline, spacing: AppSpacing.l) {
-            VStack(alignment: .leading, spacing: AppSpacing.s) {
-                Text(pageTitle).font(.system(size: 38, weight: .semibold))
-                Text("\(summary.localPeer) ↔ \(summary.remotePeer) · \(summary.durationSeconds)-second run")
-                    .font(.system(.callout, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-            }
-            Spacer(minLength: AppSpacing.s)
-            if selectedPhase == .live {
-                VStack(alignment: .trailing, spacing: AppSpacing.xs) {
-                    Label(sessionState.rawValue, systemImage: sessionState.systemImage)
-                        .font(.callout.weight(.medium))
-                    Text(String(format: "%02d:%02d / %02d:%02d",
-                                executionController.elapsedSeconds / 60,
-                                executionController.elapsedSeconds % 60,
-                                summary.durationSeconds / 60,
-                                summary.durationSeconds % 60))
-                        .font(.system(.title3, design: .monospaced))
-                }
-            }
-        }
-        .padding(.bottom, AppSpacing.s)
-    }
+    // MARK: - Titles
 
     private var pageTitle: String {
         switch selectedPhase {
         case .setup, .ready:
-            operatorPlan.isConfigured ? "Review before transmitting" : "Complete your configuration"
+            operatorPlan.isConfigured ? "Check the session" : "The setup is not complete"
         case .live:
-            executionController.isRunning ? "Session in progress" : "Ready for a run"
+            liveTitle
         case .review:
             executionController.lastRunEnding == .completed && !executionController.lastRunWasDryRun
-                ? "Run completed" : "Review the evidence"
+                ? "The run is finished" : "Review the last run"
         }
     }
 
-    private var checkWorkspace: some View {
-        AppQuietColumns {
-            VStack(alignment: .leading, spacing: AppSpacing.l) {
-                AppQuietWorksheet(title: "Configured media", rows: summary.rows)
-                Label("Physical latency has not been established by configuration.", systemImage: "info.circle")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-        } aside: {
-            AppQuietReadiness(surface: operatorSurface, plan: operatorPlan, summary: summary, navigate: navigateToSection)
+    private var liveTitle: String {
+        guard executionController.isRunning else { return "Nothing is running" }
+        switch executionController.phase {
+        case .dryRunRunning: return "Dry run in progress"
+        case .validationRunning: return "Checking the report"
+        case .preflightRunning: return "Checking the connection"
+        case .stopRequested: return "Stopping"
+        default: return "The session is running"
         }
     }
 
-    private var runWorkspace: some View {
-        AppQuietColumns {
-            VStack(alignment: .leading, spacing: AppSpacing.l) {
-                plannedPath
-                observationTable
-            }
-        } aside: {
-            AppQuietPreviewStatus(previewState: previewState, navigate: navigateToSection)
+    private var pageDetail: String {
+        switch selectedPhase {
+        case .setup, .ready:
+            operatorPlan.isConfigured
+                ? "This is what the next run uses."
+                : "Go back to Configure and fill in what is missing."
+        case .live:
+            executionController.isRunning ? executionController.status : "Arm the run, then press Start run."
+        case .review:
+            "A run that finished is not yet a measured result. Validate its report to see what it shows."
         }
     }
 
-    private var plannedPath: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.l) {
-            Text("Configured signal path").font(.title3.weight(.semibold))
-            HStack(spacing: AppSpacing.m) {
-                Text(summary.localPeer)
-                Circle().stroke(AppDesignSystem.interactionAccent, lineWidth: 1).frame(width: 10, height: 10)
-                Rectangle().fill(AppDesignSystem.signalAccent).frame(height: 1)
-                    .accessibilityHidden(true)
-                Circle().stroke(AppDesignSystem.interactionAccent, lineWidth: 1).frame(width: 10, height: 10)
-                Text(summary.remotePeer)
-            }
-            .font(.callout)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Configured route from \(summary.localPeer) to \(summary.remotePeer)")
-            Text("\(operatorPlan.sessionMode.displayName) · Configuration, not proof of media flow")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            DisclosureGroup("Media configuration") {
-                AppQuietWorksheet(title: "Selected formats", rows: summary.rows)
-                    .padding(.top, AppSpacing.s)
-            }
-        }
-        .padding(AppSpacing.l)
-        .background(AppDesignSystem.panelBackground, in: RoundedRectangle(cornerRadius: 8))
-        .overlay { RoundedRectangle(cornerRadius: 8).stroke(AppDesignSystem.panelBorder, lineWidth: 0.5) }
-    }
-
-    private var observationTable: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.s) {
-            AppQuietWorksheet(title: "Recorded observations", rows: [
-                .init(label: "Session process", value: executionController.status),
-                .init(label: "Process exit", value: AppProcessExitDisplay.title(executionController.lastExitCode)),
-                .init(label: "Audio p99", value: metric(executionController.lastLatencyMetrics?.audioLatencyMs, unit: "ms")),
-                .init(label: "Packet loss", value: metric(executionController.lastLatencyMetrics?.packetLossPercent, unit: "%")),
-                .init(label: "Jitter", value: metric(executionController.lastLatencyMetrics?.jitterMs, unit: "ms"))
-            ])
-            Text("Worst-peer audio p99 and packet metrics are from loaded reports, not live telemetry.")
-                .font(.caption)
+    private var runClock: some View {
+        HStack(alignment: .firstTextBaseline, spacing: AppSpacing.xs) {
+            Text(clock(executionController.elapsedSeconds))
+                .font(.appDisplay(24))
+            Text("of \(clock(summary.durationSeconds))")
                 .foregroundStyle(.secondary)
         }
+        .monospacedDigit()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Elapsed time")
+        .accessibilityValue("\(executionController.elapsedSeconds) of \(summary.durationSeconds) seconds")
     }
 
-    private var reviewWorkspace: some View {
-        AppQuietColumns {
-            VStack(alignment: .leading, spacing: AppSpacing.m) {
-                observationTable
-                if let message = executionController.lastLatencyMetrics?.evidenceStatusMessage {
-                    Text(message).font(.callout)
-                        .foregroundStyle(executionController.lastValidationResult == .partial
-                            ? .secondary : AppDesignSystem.stateWarning)
-                }
+    private func clock(_ seconds: Int) -> String {
+        String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+
+    // MARK: - Pages
+
+    private var checkPage: some View {
+        AppSessionColumns {
+            VStack(alignment: .leading, spacing: AppSpacing.l) {
+                AppValueList(title: "Devices", rows: summary.deviceRows)
+                AppValueList(title: "Formats", rows: summary.formatRows)
             }
         } aside: {
+            AppStartChecks(
+                surface: operatorSurface,
+                plan: operatorPlan,
+                armed: executionController.armedForExecution,
+                navigate: navigateToSection
+            )
+        }
+    }
+
+    private var runPage: some View {
+        AppSessionColumns {
             VStack(alignment: .leading, spacing: AppSpacing.l) {
-                Text("Evidence summary").font(.title3.weight(.semibold))
-                Label(executionController.hasValidatedRuntimeEvidence ? "Runtime evidence validated" : "Runtime evidence incomplete",
-                      systemImage: executionController.hasValidatedRuntimeEvidence ? "checkmark.seal" : "info.circle")
-                    .foregroundStyle(executionController.hasValidatedRuntimeEvidence ? AppDesignSystem.stateLive : .secondary)
-                if executionController.lastValidationResult == .partial {
-                    Text(executionController.status).font(.callout).foregroundStyle(.secondary)
-                }
-                Text("A completed process does not establish physical performance. Validate the current report to inspect its evidence scope.")
-                    .font(.callout).foregroundStyle(.secondary)
-                Button("Reports and validation", systemImage: "doc.text.magnifyingglass") {
-                    navigateToSection(.validation)
-                }.buttonStyle(.bordered)
-                Button("Configure another run", systemImage: "arrow.right") {
-                    navigateToSection(.devices)
-                }.buttonStyle(.borderless)
-                Button("Inspect packet evidence", systemImage: "tablecells") {
-                    navigateToSection(.packetMonitor)
-                }.buttonStyle(.borderless)
+                readouts
+                processRows
             }
+        } aside: {
+            AppPreviewStatusView(previewState: previewState, navigate: navigateToSection)
         }
     }
 
-    private func metric(_ value: Double?, unit: String) -> String {
-        value.map { String(format: "%.2f %@", $0, unit) } ?? "Not measured"
+    private var reviewPage: some View {
+        AppSessionColumns {
+            VStack(alignment: .leading, spacing: AppSpacing.l) {
+                readouts
+                processRows
+                evidenceChain
+            }
+        } aside: {
+            reviewSummary
+        }
     }
 
-    private var channelCount: Int {
-        if operatorPlan.sessionMode == .windowsLoLa {
-            return operatorPlan.windowsLoLaFields.channelCount
-        }
-        if operatorPlan.sessionMode.externalConnectorKind != nil {
-            return 2
-        }
-        return operatorSurface.directPeerCommandFields.channelCount
-    }
-
-    private var topologyDetails: some View {
-        AppConnectionTopologyView(
-            localPeer: operatorPlan.topologyLocalPeer,
-            remotePeer: operatorPlan.topologyRemotePeer,
-            localHost: operatorPlan.topologyLocalHost,
-            remoteHost: operatorPlan.topologyRemoteHost,
-            channelCount: channelCount,
-            sessionMode: operatorPlan.sessionMode,
-            sessionState: sessionState,
-            executionPhase: executionController.phase,
-            packetEvidenceAvailable: packetEvidenceAvailable,
-            localDeviceLabel: AppSessionRunLabels.localDeviceLabel(inventory: operatorSurface.inventory),
-            remoteDeviceLabel: nil,
-            profileCaption: AppSessionRunLabels.profileCaption(plan: operatorPlan),
-            videoEnabled: AppSessionRunLabels.videoEnabled(plan: operatorPlan)
+    private var readouts: some View {
+        AppRunReadoutsView(
+            audioLatencyMs: executionController.lastLatencyMetrics?.audioLatencyMs,
+            packetLossPercent: executionController.lastLatencyMetrics?.packetLossPercent,
+            jitterMs: executionController.lastLatencyMetrics?.jitterMs,
+            evidenceStatusMessage: executionController.lastLatencyMetrics?.evidenceStatusMessage
         )
-
     }
 
-    private var evidenceDetails: some View {
+    private var processRows: some View {
+        AppValueList(title: "Process", rows: [
+            .init(label: "Status", value: executionController.status),
+            .init(label: "Last exit", value: AppProcessExitDisplay.title(executionController.lastExitCode))
+        ])
+    }
+
+    private var reviewSummary: some View {
+        let validated = executionController.hasValidatedRuntimeEvidence
+        return VStack(alignment: .leading, spacing: AppSpacing.m) {
+            Text("What the run shows")
+                .font(.appSectionTitle)
+                .accessibilityAddTraits(.isHeader)
+            Label(
+                validated ? "The report is validated" : unvalidatedTitle,
+                systemImage: validated ? "checkmark.seal.fill" : "circle.dotted"
+            )
+            .foregroundStyle(validated ? AppDesignSystem.stateLive : .primary)
+            Text("Validation reads the report of the last run and names what is measured and what is missing.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: AppSpacing.s) {
+                Button("Open validation") { navigateToSection(.validation) }
+                Button("Look at packets") { navigateToSection(.packetMonitor) }
+            }
+            Button("Set up another run") { navigateToSection(.devices) }
+        }
+        .buttonStyle(.bordered)
+    }
+
+    private var unvalidatedTitle: String {
+        switch executionController.lastValidationResult {
+        case .partial: "The report is valid, but the evidence is incomplete"
+        case .failed: "The validation failed"
+        case .unknown, .passed: "The report is not validated yet"
+        }
+    }
+
+    private var evidenceChain: some View {
         AppSessionEvidenceChain(
             stages: AppSessionEvidenceChainPolicy.stages(
                 readinessConfigured: operatorPlan.isConfigured,
@@ -247,11 +203,10 @@ struct AppSessionSectionView: View {
                 lastExitCode: executionController.lastExitCode,
                 lastValidationExitCode: executionController.lastValidationExitCode,
                 isRunning: executionController.isRunning,
-                packetEvidenceAvailable: packetEvidenceAvailable,
+                packetEvidenceAvailable: (captureReport?.summary.packetCount ?? 0) > 0,
                 sourceState: AppSessionRunLabels.sourceState(inventory: operatorSurface.inventory),
                 plannedRouteNote: AppSessionRunLabels.plannedRouteNote(plan: operatorPlan)
             )
         )
-
     }
 }

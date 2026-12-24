@@ -1,4 +1,4 @@
-// Renders AppLocalOperatorSurfaceView in the operator interface, keeping SwiftUI presentation distinct from execution and persistence state.
+// The Configure page: mode, devices and the other end, one below the other.
 import OpenLolaCore
 import SwiftUI
 
@@ -9,72 +9,35 @@ struct AppLocalOperatorSurfaceView: View {
     let inputsLocked: Bool
     let onOpenDiagnostics: () -> Void
 
-    @State private var setupPage = AppDeviceSetupPage.localMedia
-
     var body: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 0) {
+            AppPageHeader(title: "Configure the session", detail: AppSetupProgress.summary(for: operatorSurface)) {
+                HStack(spacing: AppSpacing.s) {
+                    if inventoryController.isRefreshingInventory {
+                        ProgressView().controlSize(.small)
+                    }
+                    Button("Refresh devices", action: refreshInventory)
+                        .disabled(inventoryController.isRefreshingInventory || inputsLocked)
+                        .help(inputsLocked ? AppRuntimeInputLock.lockedHelp : "Look for devices again")
+                }
+            }
+            deviceProblems
             AppWorkflowModeSelectorView(
                 operatorSurface: $operatorSurface,
                 appSettings: appSettings,
                 inputsLocked: inputsLocked
             )
-
-            AppSetupReadinessView(operatorSurface: operatorSurface)
-
-            Picker("Setup section", selection: $setupPage) {
-                ForEach(AppDeviceSetupPage.allCases) { page in
-                    Text(page.rawValue).tag(page)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.vertical, AppSpacing.xs)
-
-            switch setupPage {
-            case .localMedia:
-                HStack {
-                    Text("Select the devices this workflow will use.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: AppSpacing.s)
-                    Button(action: refreshInventory) {
-                        Label("Refresh devices", systemImage: "arrow.clockwise")
-                    }
-                    .disabled(inventoryController.isRefreshingInventory || inputsLocked)
-                    .help(inputsLocked ? AppRuntimeInputLock.lockedHelp : "Scan for local media devices")
-                    if inventoryController.isRefreshingInventory {
-                        ProgressView().controlSize(.small)
-                    }
-                }
-                if !operatorSurface.inventory.inventoryErrors.isEmpty {
-                    AppWarningBanner(title: "Device discovery", messages: operatorSurface.inventory.inventoryErrors)
-                }
-                if let recovery = AppDeviceSetupRecoveryPolicy.summary(for: operatorSurface) {
-                    AppDeviceSetupRecoveryPanel(
-                        summary: recovery,
-                        refreshDisabled: inventoryController.isRefreshingInventory || inputsLocked,
-                        refreshHelp: inputsLocked
-                            ? AppRuntimeInputLock.lockedHelp
-                            : "Refresh local media inventory",
-                        onRefreshInventory: refreshInventory,
-                        onOpenDiagnostics: onOpenDiagnostics
-                    )
-                }
-                localMediaSelection
-                localInventory
-            case .connection:
-                peerConnection
-            }
+            deviceSections
+            peerConnection
+            localInventory
             if operatorSurface.controlMode == .advanced {
                 DisclosureGroup("Command metadata") {
                     AppCommandIntentView(operatorSurface: $operatorSurface, inputsLocked: inputsLocked)
-                        .padding(.top, AppSpacing.xs)
                 }
             }
         }
-        .appConsoleGroupBoxStyle()
         .alert(
-            "Inventory Refresh Warning",
+            "Devices could not be read completely",
             isPresented: Binding(
                 get: { inventoryController.lastRefreshWarning != nil },
                 set: { isPresented in
@@ -90,77 +53,85 @@ struct AppLocalOperatorSurfaceView: View {
         }
     }
 
-    private var localMediaSelection: some View {
-        DesignPanel(title: "Choose your media devices", systemImage: "checkmark.circle") {
-            let requirements = AppRequiredDevicePolicy.requirements(for: operatorSurface)
+    @ViewBuilder
+    private var deviceProblems: some View {
+        let errors = operatorSurface.inventory.inventoryErrors
+        let recovery = AppDeviceSetupRecoveryPolicy.summary(for: operatorSurface)
+        if !errors.isEmpty || recovery != nil {
             VStack(alignment: .leading, spacing: AppSpacing.s) {
-                if requirements.audioInput {
+                if !errors.isEmpty {
+                    AppWarningBanner(title: "Some devices could not be read", messages: errors)
+                }
+                if let recovery {
+                    AppDeviceSetupRecoveryPanel(
+                        summary: recovery,
+                        refreshDisabled: inventoryController.isRefreshingInventory || inputsLocked,
+                        refreshHelp: inputsLocked ? AppRuntimeInputLock.lockedHelp : "Look for devices again",
+                        onRefreshInventory: refreshInventory,
+                        onOpenDiagnostics: onOpenDiagnostics
+                    )
+                }
+            }
+            .padding(.bottom, AppSpacing.m)
+        }
+    }
+
+    @ViewBuilder
+    private var deviceSections: some View {
+        let requirements = AppRequiredDevicePolicy.requirements(for: operatorSurface)
+        Group {
+            if requirements.audioInput {
+                DesignPanel(title: "Audio input") {
                     AppAudioDeviceSelectionSection(
-                        title: "Audio Input",
-                        emptyMessage: "No audio input devices found.",
+                        emptyMessage: "No audio input found.",
                         devices: operatorSurface.inventory.audioDevices.filter(\.supportsInput),
                         selectedUID: operatorSurface.inventory.selection.audioInputUID,
-                        supportsInput: true,
-                        supportsOutput: false
+                        channels: { "\($0.inputChannelCount) in" }
                     ) { uid in
                         operatorSurface.inventory.selection.audioInputUID = uid
                         AppShellStoredDefaults.storeLocalChoice(\.audioInputUID, uid)
                     }
-                    .disabled(inputsLocked)
                 }
-
-                if requirements.audioInput && requirements.audioOutput {
-                    Divider().padding(.vertical, AppSpacing.xxs)
-                }
-
-                if requirements.audioOutput {
+            }
+            if requirements.audioOutput {
+                DesignPanel(title: "Audio output") {
                     AppAudioDeviceSelectionSection(
-                        title: "Audio Output",
-                        emptyMessage: "No audio output devices found.",
+                        emptyMessage: "No audio output found.",
                         devices: operatorSurface.inventory.audioDevices.filter(\.supportsOutput),
                         selectedUID: operatorSurface.inventory.selection.audioOutputUID,
-                        supportsInput: false,
-                        supportsOutput: true
+                        channels: { "\($0.outputChannelCount) out" }
                     ) { uid in
                         operatorSurface.inventory.selection.audioOutputUID = uid
                         AppShellStoredDefaults.storeLocalChoice(\.audioOutputUID, uid)
                     }
-                    .disabled(inputsLocked)
                 }
-
-                if requirements.videoInput {
-                    DisclosureGroup("Video input") {
-                        VStack(alignment: .leading, spacing: AppSpacing.xs) {
-                            AppVideoDeviceSelectionSection(
-                                devices: operatorSurface.inventory.videoDevices,
-                                selectedID: operatorSurface.inventory.selection.videoDeviceID
-                            ) { uniqueID in
-                                operatorSurface.inventory.selection.videoDeviceID = uniqueID
-                                AppShellStoredDefaults.storeLocalChoice(\.videoDeviceID, uniqueID)
-                            }
-                            .disabled(inputsLocked)
-                        }
-                        .padding(.top, AppSpacing.xs)
+            }
+            if requirements.videoInput {
+                DesignPanel(title: "Camera") {
+                    AppVideoDeviceSelectionSection(
+                        devices: operatorSurface.inventory.videoDevices,
+                        selectedID: operatorSurface.inventory.selection.videoDeviceID
+                    ) { uniqueID in
+                        operatorSurface.inventory.selection.videoDeviceID = uniqueID
+                        AppShellStoredDefaults.storeLocalChoice(\.videoDeviceID, uniqueID)
                     }
                 }
-
-                if !requirements.audioInput && !requirements.audioOutput && !requirements.videoInput {
-                    Text("This workflow uses generated media or remote receive output and needs no local capture device.")
-                        .font(.caption)
+            }
+            if !requirements.audioInput && !requirements.audioOutput && !requirements.videoInput {
+                DesignPanel(title: "Devices") {
+                    Text("This mode makes its own test media or only receives, so it needs no device of this Mac.")
                         .foregroundStyle(.secondary)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .help(inputsLocked ? AppRuntimeInputLock.lockedHelp : "")
         }
-
+        .disabled(inputsLocked)
+        .help(inputsLocked ? AppRuntimeInputLock.lockedHelp : "")
     }
 
     private var localInventory: some View {
-        DisclosureGroup("Inventory details") {
-            DesignPanel(title: "Local media inventory", systemImage: "hifispeaker.2") {
-                MetricsGrid {
-                    LabeledContent("Captured", value: operatorSurface.inventory.capturedAt)
+        DisclosureGroup("All devices of this Mac") {
+            MetricsGrid {
+                    LabeledContent("Read at", value: operatorSurface.inventory.capturedAt)
                     AppReadableMetric(label: "Host", value: operatorSurface.inventory.hostName)
                     LabeledContent("Audio devices", value: "\(operatorSurface.inventory.audioDevices.count)")
                     LabeledContent("Video devices", value: "\(operatorSurface.inventory.videoDevices.count)")
@@ -168,23 +139,55 @@ struct AppLocalOperatorSurfaceView: View {
                         "Camera permission",
                         value: AppSessionRunLabels.cameraPermissionLabel(operatorSurface.inventory.videoPermissionStatus)
                     )
-                }
             }
-            .padding(.top, AppSpacing.s)
         }
     }
 
     @ViewBuilder
     private var peerConnection: some View {
         if operatorSurface.sessionMode == .directMacPeer {
+            if operatorSurface.controlMode == .advanced {
+                AppOperatorArtifactsView(
+                    operatorSurface: $operatorSurface,
+                    appSettings: appSettings,
+                    inputsLocked: inputsLocked
+                )
+                AppPeerNetworkFieldsView(operatorSurface: $operatorSurface, appSettings: appSettings)
+                    .disabled(inputsLocked)
+                    .help(inputsLocked ? AppRuntimeInputLock.lockedHelp : "")
+            } else {
+                AppNormalMacToMacConnectionFieldsView(
+                    operatorSurface: $operatorSurface,
+                    appSettings: appSettings
+                )
+                .disabled(inputsLocked)
+                .help(inputsLocked ? AppRuntimeInputLock.lockedHelp : "")
+            }
             AppTwoMacCommandsView(
                 operatorSurface: $operatorSurface,
                 appSettings: appSettings,
                 inputsLocked: inputsLocked
             )
+        } else if operatorSurface.sessionMode == .windowsLoLa {
+            AppWindowsLoLaConnectionFieldsView(
+                operatorSurface: $operatorSurface,
+                appSettings: appSettings
+            )
+            .disabled(inputsLocked)
+            .help(inputsLocked ? AppRuntimeInputLock.lockedHelp : "")
+        } else if operatorSurface.sessionMode.externalConnectorKind != nil {
+            AppExternalConnectorConnectionFieldsView(
+                operatorSurface: $operatorSurface,
+                appSettings: appSettings
+            )
+            .disabled(inputsLocked)
+            .help(inputsLocked ? AppRuntimeInputLock.lockedHelp : "")
+        } else {
+            AppWorkflowUnavailableView(sessionMode: operatorSurface.sessionMode)
+        }
 
-            DisclosureGroup("Remote device inventory") {
-                DesignPanel(title: "Remote media inventory", systemImage: "network") {
+        if operatorSurface.sessionMode == .directMacPeer {
+            DisclosureGroup("Devices of the other end") {
                     VStack(alignment: .leading, spacing: AppSpacing.s) {
                     MetricsGrid {
                         TextField("Remote host label", text: $operatorSurface.remoteInventory.hostName)
@@ -204,7 +207,7 @@ struct AppLocalOperatorSurfaceView: View {
 
                     if !operatorSurface.remoteInventory.inventoryErrors.isEmpty {
                         AppWarningBanner(
-                            title: "Remote Inventory Warnings",
+                            title: "Problems in the list from the other end",
                             messages: operatorSurface.remoteInventory.inventoryErrors
                         )
                     }
@@ -230,45 +233,7 @@ struct AppLocalOperatorSurfaceView: View {
                     .help(AppRemoteInventoryEditPolicy.help(inputsLocked: inputsLocked))
                     }
                     .frame(minWidth: 340, maxWidth: 680, alignment: .leading)
-                }
-                .padding(.top, AppSpacing.xs)
             }
-        }
-
-        if operatorSurface.sessionMode == .directMacPeer {
-            if operatorSurface.controlMode == .advanced {
-                AppOperatorArtifactsView(
-                    operatorSurface: $operatorSurface,
-                    appSettings: appSettings,
-                    inputsLocked: inputsLocked
-                )
-                AppPeerNetworkFieldsView(operatorSurface: $operatorSurface, appSettings: appSettings)
-                    .disabled(inputsLocked)
-                    .help(inputsLocked ? AppRuntimeInputLock.lockedHelp : "")
-            } else {
-                AppNormalMacToMacConnectionFieldsView(
-                    operatorSurface: $operatorSurface,
-                    appSettings: appSettings
-                )
-                .disabled(inputsLocked)
-                .help(inputsLocked ? AppRuntimeInputLock.lockedHelp : "")
-            }
-        } else if operatorSurface.sessionMode == .windowsLoLa {
-            AppWindowsLoLaConnectionFieldsView(
-                operatorSurface: $operatorSurface,
-                appSettings: appSettings
-            )
-            .disabled(inputsLocked)
-            .help(inputsLocked ? AppRuntimeInputLock.lockedHelp : "")
-        } else if operatorSurface.sessionMode.externalConnectorKind != nil {
-            AppExternalConnectorConnectionFieldsView(
-                operatorSurface: $operatorSurface,
-                appSettings: appSettings
-            )
-            .disabled(inputsLocked)
-            .help(inputsLocked ? AppRuntimeInputLock.lockedHelp : "")
-        } else {
-            AppWorkflowUnavailableView(sessionMode: operatorSurface.sessionMode)
         }
     }
 
@@ -297,12 +262,4 @@ struct AppLocalOperatorSurfaceView: View {
     private func normalizedRemoteSelectionText(_ value: String?) -> String {
         value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
-}
-
-// Local view navigation does not change the configured session or stored preferences.
-private enum AppDeviceSetupPage: String, CaseIterable, Identifiable {
-    case localMedia = "Media devices"
-    case connection = "Peer connection"
-
-    var id: String { rawValue }
 }

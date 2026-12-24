@@ -14,19 +14,19 @@ extension AppShellSettingsView {
     func settingsCommitBar(visibleTabs: [AppShellSettingsTabID]) -> some View {
         ForEach(settingsDraft.allErrors, id: \.label) { error in
             Label("\(error.label): \(error.message)", systemImage: "exclamationmark.triangle.fill")
-                .font(.caption)
+                .font(.appSmall)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, AppSpacing.m)
         }
         HStack(spacing: AppSpacing.s) {
             if let settingsFeedback {
                 Label(settingsFeedback.title, systemImage: settingsFeedback.systemImage)
-                    .font(.caption.weight(.semibold))
+                    .font(.appSmall.weight(.semibold))
                     .foregroundStyle(settingsFeedback.color)
                     .transition(.opacity)
             } else {
                 Text("Unsaved edits stay local until Save.")
-                    .font(.caption)
+                    .font(.appSmall)
                     .foregroundStyle(.secondary)
             }
 
@@ -45,7 +45,7 @@ extension AppShellSettingsView {
         }
         .padding(.horizontal, AppSpacing.m)
         .padding(.vertical, AppSpacing.s)
-        .background(AppDesignSystem.footerBackground)
+        .background(AppDesignSystem.panelBackground)
     }
 
     func saveSettingsDraft(visibleTabs: [AppShellSettingsTabID]) {

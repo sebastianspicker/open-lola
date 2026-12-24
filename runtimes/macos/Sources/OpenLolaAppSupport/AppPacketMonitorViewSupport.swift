@@ -40,7 +40,7 @@ extension AppPacketMonitorView {
     @ViewBuilder
     func packetTableCell(_ value: String, color: Color = .primary, help: String) -> some View {
         Text(value)
-            .font(.caption.monospaced())
+            .font(.appMono)
             .foregroundStyle(color)
             .lineLimit(2)
             .truncationMode(.middle)
@@ -62,7 +62,7 @@ extension AppPacketMonitorView {
                         AppReadableMetric(label: "Candidate", value: row.candidate, monospaced: true)
                     }
                     Text(AppPacketMonitorRowDetailState.copyText(row))
-                        .font(.system(.caption, design: .monospaced))
+                        .font(.appMono)
                         .textSelection(.enabled)
                         .lineLimit(nil)
                     Button {
@@ -80,7 +80,7 @@ extension AppPacketMonitorView {
                 }
             } else {
                 Label("Select Details on a packet row to review full values.", systemImage: "sidebar.right")
-                    .font(.callout)
+                    .font(.appBody)
                     .foregroundStyle(.secondary)
             }
         }
@@ -90,7 +90,7 @@ extension AppPacketMonitorView {
 
     var packetTableEmptyState: some View {
         Label("No packets match the current filter.", systemImage: "line.3.horizontal.decrease.circle")
-            .font(.callout)
+            .font(.appBody)
             .foregroundStyle(.secondary)
             .padding(AppSpacing.m)
     }

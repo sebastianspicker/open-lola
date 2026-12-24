@@ -184,14 +184,10 @@ struct AppOperatorCommandsView: View {
     let plan: AppOperatorPrototypePlan
 
     var body: some View {
-        DesignPanel(title: "Commands", systemImage: "list.bullet.rectangle") {
-            DisclosureGroup("Show generated commands") {
-                VStack(alignment: .leading, spacing: AppSpacing.s) {
-                    Text(
-                        "Commands are generated from the current operator settings "
-                            + "and executed only through the explicit Execution panel."
-                    )
-                        .foregroundStyle(.secondary)
+        DesignPanel(title: "Commands of the next run") {
+            VStack(alignment: .leading, spacing: AppSpacing.s) {
+                Text("Made from the present settings. Only Start run and Dry Run carry them out.")
+                    .foregroundStyle(.secondary)
 
                     ForEach(plan.report?.commands ?? [], id: \.peerID) { command in
                         AppCommandReviewBlock(
@@ -221,7 +217,6 @@ struct AppOperatorCommandsView: View {
                         Label(reason, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.secondary)
                     }
-                }
             }
         }
     }

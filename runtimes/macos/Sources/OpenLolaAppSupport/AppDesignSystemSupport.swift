@@ -24,25 +24,18 @@ static let xl: CGFloat = 32
 // MARK: - Typography helpers
 
 extension Font {
-    /// Default readable text for the desktop operator interface.
-    static var appBody: Font {
-        .system(size: 14)
+    /// Wide face for the few things read from across the room: page titles, peer names, time and results.
+    static func appDisplay(_ size: CGFloat, weight: Font.Weight = .semibold) -> Font {
+        .system(size: size, weight: weight).width(.expanded)
     }
 
-    /// Compact semibold heading used by shared panel chrome.
-    static var appPanelTitle: Font {
-        .system(size: 14, weight: .semibold)
-    }
-
-    /// Large, monospaced hero display for the latency instrument readout.
-    static var latencyHero: Font {
-        .system(size: 56, weight: .bold, design: .monospaced)
-    }
-
-    /// Medium, semibold monospaced metrics value.
-    static var metricsValue: Font {
-        .system(size: 13, weight: .semibold, design: .monospaced)
-    }
+    static let appPageTitle = appDisplay(24)
+    static let appSectionTitle = Font.system(size: 13, weight: .semibold)
+    static let appBody = Font.system(size: 13)
+    /// Smallest text in the app.
+    static let appSmall = Font.system(size: 11.5)
+    /// Commands, paths and addresses only.
+    static let appMono = Font.system(size: 12, design: .monospaced)
 }
 
 // MARK: - Window minimum sizes
@@ -54,23 +47,32 @@ enum AppWindowSize {
     static let settingsMaxWidth: CGFloat = 800
     static let settingsWidth: CGFloat = 680
     static let inspectorWidth: CGFloat = 320
+    static let sidebarWidth: CGFloat = 208
+    /// The column of section titles that every page shares.
+    static let titleColumnWidth: CGFloat = 168
+    static let readableWidth: CGFloat = 1240
 }
 
 // MARK: - Session state machine
 
 /// Ordered states for the P2P session lifecycle.
 enum AppSessionState: String, CaseIterable {
-    case unconfigured = "Unconfigured"
-    case ready = "Configured"
+    case unconfigured = "Setup needed"
+    case ready = "Ready to arm"
     case armed = "Armed"
-    case connecting = "Connecting"
-    case supervisorRunning = "Supervisor Running"
-    case dryRunRunning = "Dry Run Running"
+    case connecting = "Handoff marked"
+    case supervisorRunning = "Running"
+    case dryRunRunning = "Dry run"
     case validating = "Validating"
-    case awaitingEvidence = "Awaiting Evidence"
-    case validated = "Evidence Validated"
-    case receiverWarning = "Preview Warning"
-    case error = "Error"
+    case awaitingEvidence = "Finished"
+    case validated = "Validated"
+    case receiverWarning = "Preview problem"
+    case error = "Failed"
+
+    /// What the window says: once a run is armed, that counts more than how the last one ended.
+    func shown(light: AppStageLight) -> Self {
+        light == .armed && self != .receiverWarning ? .armed : self
+    }
 
     var color: Color {
         switch self {
@@ -90,47 +92,17 @@ enum AppSessionState: String, CaseIterable {
 
     var systemImage: String {
         switch self {
-        case .unconfigured: "exclamationmark.circle"
-        case .ready: "flag"
-        case .armed: "checkmark.shield.fill"
-        case .connecting: "dot.radiowaves.left.and.right"
-        case .supervisorRunning: "terminal"
+        case .unconfigured: "circle.dotted"
+        case .ready: "checkmark"
+        case .armed: "bolt.fill"
+        case .connecting: "ellipsis"
+        case .supervisorRunning: "play.fill"
         case .dryRunRunning: "doc.text.magnifyingglass"
         case .validating: "checkmark.seal"
-        case .awaitingEvidence: "clock.badge.exclamationmark"
+        case .awaitingEvidence: "flag.checkered"
         case .validated: "checkmark.seal.fill"
         case .receiverWarning: "exclamationmark.triangle.fill"
         case .error: "exclamationmark.triangle.fill"
-        }
-    }
-}
-
-// MARK: - Design-system-aware panel
-
-/// A panel card that supports both the standard surface and a nested elevated surface.
-struct DesignPanel<Content: View>: View {
-    let title: String
-    let systemImage: String
-    var elevated: Bool = false
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.s) {
-            Label(title, systemImage: systemImage)
-                .font(.appPanelTitle)
-                .foregroundStyle(.secondary)
-            content
-        }
-        .font(.appBody)
-        .padding(AppSpacing.m)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(
-            elevated ? AppDesignSystem.elevatedBackground : AppDesignSystem.panelBackground,
-            in: RoundedRectangle(cornerRadius: AppDesignSystem.panelCornerRadius, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: AppDesignSystem.panelCornerRadius, style: .continuous)
-                .stroke(AppDesignSystem.panelBorder, lineWidth: AppDesignSystem.panelHairlineWidth)
         }
     }
 }

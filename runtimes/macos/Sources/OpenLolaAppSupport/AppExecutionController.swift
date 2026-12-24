@@ -8,7 +8,8 @@ import OpenLolaCore
 final class AppExecutionController {
     var armedForExecution = false
     var settings: NativeAppShellExecutionSettings
-    var status = "Idle."
+    static let idleStatus = "Idle."
+    var status = AppExecutionController.idleStatus
     var phase: AppExecutionPhase = .idle
     var lastCommand: [String] = []
     var stdoutPath: String
@@ -62,6 +63,12 @@ final class AppExecutionController {
 
     var isRunning: Bool {
         process?.isRunning == true
+    }
+
+    /// True while a real run is in progress, also while it is being stopped. A dry run, a validation and a
+    /// connection check are no runs.
+    var isRunLive: Bool {
+        isRunning && runStartDate != nil && !lastRunWasDryRun
     }
 
     var hasValidatedRuntimeEvidence: Bool {

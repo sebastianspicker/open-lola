@@ -24,7 +24,7 @@ struct AppPacketMonitorView: View {
     var body: some View {
         if let report = captureReport {
             VStack(alignment: .leading, spacing: AppSpacing.m) {
-                summaryCards(report)
+                summary(report)
                 filterToolbar
                 packetTable(report)
                 if let copyFeedback {
@@ -32,105 +32,36 @@ struct AppPacketMonitorView: View {
                 }
             }
         } else {
-            DesignPanel(title: "Packet Monitor", systemImage: "tablecells") {
-                VStack(alignment: .leading, spacing: AppSpacing.s) {
-                    Label(emptyState.title, systemImage: "exclamationmark.triangle")
-                        .font(.headline)
-                        .foregroundStyle(AppDesignSystem.stateWarning)
-                    Text(emptyState.reason)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                    MetricsGrid {
-                    AppReadableMetric(
-                        label: "Expected source",
-                        value: emptyState.expectedReportPath,
-                        monospaced: true
-                    )
-                        LabeledContent("Recovery", value: emptyState.actionTitle)
-                    }
-                    Button {
-                        navigateToSection(emptyState.targetSection)
-                    } label: {
-                        Label(emptyState.actionTitle, systemImage: "arrow.right.circle")
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-            }
-        }
-    }
-
-    // MARK: - Summary cards
-
-    private func summaryCards(_ report: LoLaCompatibilityCaptureReport) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: AppSpacing.s) {
-                summaryCardsContent(report)
-                Spacer(minLength: 0)
-            }
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 140), spacing: AppSpacing.s)],
-                alignment: .leading,
-                spacing: AppSpacing.s
-            ) {
-                summaryCardsContent(report)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func summaryCardsContent(_ report: LoLaCompatibilityCaptureReport) -> some View {
-        summaryCard(value: "\(report.summary.packetCount)", label: "Total", icon: "tablecells", color: .secondary)
-        summaryCard(
-            value: "\(report.summary.audioPacketCount)",
-            label: "Audio",
-            icon: "waveform",
-            color: AppDesignSystem.stateLive,
-            pct: pct(report.summary.audioPacketCount, of: report.summary.packetCount)
-        )
-        summaryCard(
-            value: "\(report.summary.videoPacketCount)",
-            label: "Video",
-            icon: "video.fill",
-            color: AppDesignSystem.stateConnecting,
-            pct: pct(report.summary.videoPacketCount, of: report.summary.packetCount)
-        )
-        summaryCard(
-            value: report.verdict.rawValue.uppercased(),
-            label: "Verdict",
-            icon: "checkmark.seal",
-            color: verdictColor(report.verdict)
-        )
-    }
-
-    @ViewBuilder
-    private func summaryCard(
-        value: String,
-        label: String,
-        icon: String,
-        color: Color,
-        pct: String? = nil
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label(label, systemImage: icon)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(color)
-            Text(value)
-                .font(.metricsValue)
-                .monospacedDigit()
-            if let pct {
-                Text(pct)
-                    .font(.caption2)
+            DesignPanel(title: emptyState.title) {
+                Text(emptyState.reason)
                     .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                AppReadableMetric(label: "Expected report", value: emptyState.expectedReportPath, monospaced: true)
+                Button(emptyState.actionTitle) { navigateToSection(emptyState.targetSection) }
             }
         }
-        .padding(AppSpacing.m)
-        .frame(minWidth: 132, alignment: .leading)
-        .background(AppDesignSystem.elevatedBackground, in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(AppDesignSystem.panelBorder, lineWidth: 1)
+    }
+
+    // MARK: - Summary
+
+    private func summary(_ report: LoLaCompatibilityCaptureReport) -> some View {
+        let total = report.summary.packetCount
+        return HStack(alignment: .top, spacing: AppSpacing.xl) {
+            count("Packets", "\(total)")
+            count("Audio", "\(report.summary.audioPacketCount)", share: pct(report.summary.audioPacketCount, of: total))
+            count("Video", "\(report.summary.videoPacketCount)", share: pct(report.summary.videoPacketCount, of: total))
+            count("Verdict", report.verdict.rawValue.uppercased(), tone: verdictColor(report.verdict))
+            Spacer(minLength: 0)
         }
+    }
+
+    private func count(_ label: String, _ value: String, share: String? = nil, tone: Color = .primary) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).foregroundStyle(.secondary)
+            Text(value).font(.appDisplay(22)).monospacedDigit().foregroundStyle(tone)
+            if let share { Text(share).foregroundStyle(.secondary) }
+        }
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Filter toolbar
@@ -183,7 +114,7 @@ struct AppPacketMonitorView: View {
             packetRowsContent(rows)
             if matchCount > rows.count {
                 Text("First \(rows.count) of \(matchCount) matching packets.")
-                    .font(.caption)
+                    .font(.appSmall)
                     .foregroundStyle(.secondary)
                     .padding(AppSpacing.s)
             }

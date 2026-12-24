@@ -8,22 +8,25 @@ import SwiftUI
 enum AppDesignSystem {
     private static let colorTheme = AppColorTheme()
 
-    /// Adaptive porcelain and graphite application surface.
+    /// Page surface: plain white, or graphite in the dark appearance.
     static let appBackground = color(.appBackground)
-    /// Subtle panel surface stepped from the application background.
+    /// The window's side column with the steps and tools.
+    static let sidebarBackground = color(.sidebarBackground)
+    /// Quiet fill behind values that belong together, such as a command or a table.
     static let panelBackground = color(.panelBackground)
-    /// Elevated card surface for cards nested inside panels.
     static let elevatedBackground = color(.elevatedBackground)
     /// Hairline separator and border color.
     static let panelBorder = color(.panelBorder)
-    static let footerBackground = color(.footerBackground)
-    /// Single interaction accent for selection, primary actions, and navigation focus.
+    /// Ink for selection and focus.
     static let interactionAccent = color(.interactionAccent)
-    /// Decorative signal marker. Do not use this for status or interactive text.
+    /// Signal yellow has one meaning: go, or live. It always carries ink text and a word.
     static let signalAccent = color(.signalAccent)
-    /// Shared panel geometry for Quiet surfaces.
+    static let onSignal = color(.onSignal)
+    /// The band that shows both ends of the session; dark until a run lights it up.
+    static let stageBackground = color(.stageBackground)
+    static let onStage = color(.onStage)
+    static let onStageSecondary = color(.onStageSecondary)
     static let panelCornerRadius: CGFloat = 8
-    static let panelHairlineWidth: CGFloat = 1
 
     /// No configuration present.
     static let stateUnconfigured = color(.stateUnconfigured)

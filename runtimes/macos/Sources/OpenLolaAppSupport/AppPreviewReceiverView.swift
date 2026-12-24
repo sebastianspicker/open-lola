@@ -33,13 +33,13 @@ final class AppPreviewReceiverState {
     var verifiedReceiverStatus: String {
         switch verifiedPreviewPhase {
         case .active:
-            return "Local device preview active."
+            return "The preview is running."
         case .starting:
-            return "Local device preview starting."
+            return "The preview is starting."
         case .disabled:
-            return "Local device preview disabled."
+            return "The preview is off."
         case .degraded:
-            return "Local device preview degraded."
+            return "The preview works only in part."
         case .failed:
             return failedPreviewStatus
         case .idle:
@@ -92,7 +92,7 @@ final class AppPreviewReceiverState {
         }
         previewSessionActive = true
         previewPhase = .starting
-        receiverStatus = "Local device preview starting."
+        receiverStatus = "The preview is starting."
         videoPreviewController.start(deviceID: videoDeviceID, enabled: videoPreviewEnabled)
         audioLevelMeter.start(inputUID: audioInputUID, enabled: audioPreviewEnabled)
         reconcilePreviewPhase()
@@ -103,7 +103,7 @@ final class AppPreviewReceiverState {
         previewPhase = .idle
         videoPreviewController.stop()
         audioLevelMeter.stop()
-        receiverStatus = "Local device preview stopped."
+        receiverStatus = "The preview is stopped."
     }
 
     func requestPreviewWindow() {
@@ -183,21 +183,21 @@ enum AppPreviewReceiverWarningPolicy {
 }
 
 enum AppPreviewWindowRequestFeedback {
-    static let statusMessage = "Local preview window request sent. Waiting for visible window confirmation."
-    static let menuHelp = "Request the Local Preview window. Display success is not confirmed by this action."
+    static let statusMessage = "The preview window was asked for and is not visible yet."
+    static let menuHelp = "Open the preview window"
 }
 
 enum AppPreviewWindowStatusPolicy {
     static func status(phase: AppPreviewReceiverState.WindowPhase) -> String {
         switch phase {
         case .notRequested:
-            return "Local preview window not requested."
+            return "The preview window is closed."
         case .requested:
             return AppPreviewWindowRequestFeedback.statusMessage
         case .visible:
-            return "Local preview window visible."
+            return "The preview window is open."
         case .hidden:
-            return "Local preview window not visible."
+            return "The preview window is closed."
         }
     }
 }
@@ -208,27 +208,23 @@ struct AppPreviewReceiverView: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.m) {
-            GroupBox("Local Preview Controls") {
-                VStack(alignment: .leading, spacing: AppSpacing.s) {
-                Toggle("Audio Preview", isOn: $previewState.audioPreviewEnabled)
-                Toggle("Video Preview", isOn: $previewState.videoPreviewEnabled)
-                Toggle("Safe frame", isOn: $previewState.showSafeFrame)
-
-                Slider(value: $previewState.videoScale, in: 0.5...2) {
-                    Text("Video scale")
+        Group {
+            DesignPanel(title: "Preview") {
+                Toggle("Show audio levels", isOn: $previewState.audioPreviewEnabled)
+                Toggle("Show the camera", isOn: $previewState.videoPreviewEnabled)
+                Toggle("Show the safe frame", isOn: $previewState.showSafeFrame)
+                LabeledContent("Picture size") {
+                    Slider(value: $previewState.videoScale, in: 0.5...2)
+                        .frame(maxWidth: 240)
+                        .appVideoScaleAccessibility(previewState.videoScale)
                 }
-                .appVideoScaleAccessibility(previewState.videoScale)
-                Button("Open preview window", systemImage: "macwindow") {
+                Button("Open preview window") {
                     previewState.requestPreviewWindow()
                     openWindow(id: "receiver")
                 }
-                }
-                .frame(maxWidth: 560, alignment: .leading)
             }
 
-            GroupBox("Local Preview Routing") {
-                MetricsGrid {
+            DesignPanel(title: "What it shows") {
                 AppReadableMetric(
                     label: "Audio input",
                     value: operatorSurface.inventory.selection.audioInputUID ?? "none",
@@ -240,24 +236,22 @@ struct AppPreviewReceiverView: View {
                     monospaced: true
                 )
                 AppReadableMetric(
-                    label: "Video device",
+                    label: "Camera",
                     value: operatorSurface.inventory.selection.videoDeviceID ?? "none",
                     monospaced: true
                 )
                 LabeledContent("Preview mode", value: operatorSurface.directPeerCommandFields.preview.rawValue)
                 AppReadableMetric(label: "Video output", value: videoOutputStatus)
-                LabeledContent("Video", value: videoFormatSummary)
+                LabeledContent("Video format", value: videoFormatSummary)
                 AppReadableMetric(label: "Preview window", value: previewState.previewWindowStatus)
-                AppReadableMetric(label: "Local preview", value: previewState.verifiedReceiverStatus)
-                }
+                AppReadableMetric(label: "Status", value: previewState.verifiedReceiverStatus)
             }
         }
-        .appConsoleGroupBoxStyle()
     }
 
     private var videoFormatSummary: String {
         let fields = operatorSurface.directPeerCommandFields
-        return "\(fields.videoWidth)x\(fields.videoHeight) \(fields.videoFrameRate)fps \(fields.videoPixelFormat)"
+        return "\(fields.videoWidth) × \(fields.videoHeight) at \(fields.videoFrameRate) fps, \(fields.videoPixelFormat)"
     }
 
     private var videoOutputStatus: String {

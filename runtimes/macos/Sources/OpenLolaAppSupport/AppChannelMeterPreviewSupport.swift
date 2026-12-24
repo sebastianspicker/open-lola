@@ -8,12 +8,12 @@ struct AppChannelMeterEmptyStateView: View {
     var body: some View {
         VStack(spacing: AppSpacing.xs) {
             Image(systemName: "waveform")
-                .font(.title3)
+                .font(.system(size: 18))
                 .foregroundStyle(.secondary)
             Text(content.title)
-                .font(.caption.weight(.semibold))
+                .font(.appSmall.weight(.semibold))
             Text(content.detail)
-                .font(.caption2)
+                .font(.appSmall)
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, minHeight: 120)
@@ -58,9 +58,9 @@ enum AppChannelMeterEmptyStatePolicy {
 
     private static func disabledBySettingContent() -> AppChannelMeterEmptyStateContent {
         AppChannelMeterEmptyStateContent(
-            title: "Local audio preview off",
-            detail: "Enable Audio Preview to use local input meters.",
-            accessibilityLabel: "Local audio preview off. Enable Audio Preview to use local input meters."
+            title: "Audio levels are off",
+            detail: "Turn on Show audio levels to see the input of this Mac.",
+            accessibilityLabel: "Audio levels are off. Turn on Show audio levels to see the input of this Mac."
         )
     }
 
@@ -92,9 +92,9 @@ enum AppChannelMeterEmptyStatePolicy {
 
     private static func disabledPhaseContent() -> AppChannelMeterEmptyStateContent {
         AppChannelMeterEmptyStateContent(
-            title: "Local audio preview disabled",
-            detail: "Enable Audio Preview to use local input meters.",
-            accessibilityLabel: "Local audio preview disabled. Enable Audio Preview to use local input meters."
+            title: "Audio levels are off",
+            detail: "Turn on Show audio levels to see the input of this Mac.",
+            accessibilityLabel: "Audio levels are off. Turn on Show audio levels to see the input of this Mac."
         )
     }
 

@@ -13,7 +13,8 @@ extension OpenLolaAppScene {
         Window("Open LoLa", id: "main") {
             mainWindowContent.modifier(AppAppearanceModifier())
         }
-        .defaultSize(width: 1440, height: 940)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1280, height: 860)
         .commands {
             CommandMenu("Open LoLa") {
                 ForEach(AppMenuActionHandling.renderedActions(from: surfaceContract.actions), id: \.id) { action in

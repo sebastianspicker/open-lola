@@ -5,7 +5,7 @@ extension View {
     func appConnectionFieldLabel(_ title: String) -> some View {
         VStack(alignment: .leading, spacing: AppSpacing.xxs) {
             Text(title)
-                .font(.caption.weight(.medium))
+                .font(.appSmall.weight(.medium))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             self.accessibilityLabel(title)

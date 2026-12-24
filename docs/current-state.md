@@ -29,13 +29,14 @@ and the fixture-backed browser walkthrough in `web/demo`.
 Python is used for repository tooling. The local bundle, native helper, and
 external proof scripts are for testing, not deployment.
 
-The macOS app follows Configure, Check, Run, Review, with a transport shelf that
-stays visible. Check summarizes the current configuration. Run shows process
-status, local device preview, and recorded values separately. Workspaces gives
-access to media, routing, packets, validation, and diagnostics. Light, dark, and
-system appearance follow [design-system.md](design-system.md). Arming, input
-locks, stop confirmation, and report validation still apply. The local preview
-does not show that peer video was received.
+The macOS app has four steps, Configure, Check, Run and Review, and a bar at the
+bottom that stays visible. Check shows what the next run uses. Run shows the
+state of the process, a preview of this Mac's camera, and values from a report,
+each in its own place. The tools for routing, streams, packets, validation and
+diagnostics are in the column on the left. Light, dark, and system appearance
+follow [design-system.md](design-system.md). Arming, input locks, stop
+confirmation, and report validation still apply. The local preview does not show
+that video from the other end was received.
 
 ## What has not been shown
 

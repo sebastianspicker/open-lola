@@ -75,7 +75,7 @@ private struct AppIntegerField<Value: FixedWidthInteger>: View {
             }
             if inputIsInvalid {
                 Label(invalidMessage, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption2)
+                    .font(.appSmall)
                     .foregroundStyle(AppDesignSystem.stateWarning)
             }
         }
@@ -97,8 +97,8 @@ struct MetricsGrid<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        Grid(alignment: .leading, horizontalSpacing: AppSpacing.l, verticalSpacing: AppSpacing.xs) { content }
-            .frame(maxWidth: 520, alignment: .leading)
+        VStack(alignment: .leading, spacing: AppSpacing.xs) { content }
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -149,7 +149,7 @@ struct AppReadableValue: View {
             HStack(spacing: AppSpacing.xs) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     Text(value)
-                        .font(monospaced ? .system(.caption, design: .monospaced) : .caption)
+                        .font(monospaced ? .appMono : .appBody)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .textSelection(.enabled)
@@ -201,47 +201,25 @@ extension View {
     }
 }
 
-enum AppStatusBadgeStyle {
-    case rounded
-    case capsule
-}
-
+/// A short state in words on a light wash of its own colour.
 struct AppStatusBadge: View {
     let title: String
-    let systemImage: String
+    var systemImage: String?
     let tone: Color
-    var style: AppStatusBadgeStyle = .capsule
 
     var body: some View {
-        Label(title, systemImage: systemImage)
-            .font(.caption.weight(.semibold))
-            .lineLimit(1)
-            .foregroundStyle(tone)
-            .padding(.horizontal, style == .rounded ? 9 : 10)
-            .padding(.vertical, 5)
-            .background {
-                switch style {
-                case .rounded:
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(tone.opacity(0.14))
-                case .capsule:
-                    Capsule()
-                        .fill(tone.opacity(0.12))
-                }
-            }
-            .accessibilityLabel(title)
-    }
-}
-
-struct AppVerticalDivider: View {
-    var height: CGFloat?
-    var verticalPadding: CGFloat = 0
-
-    var body: some View {
-        Rectangle()
-            .fill(AppDesignSystem.panelBorder)
-            .frame(width: 1, height: height)
-            .padding(.vertical, verticalPadding)
+        HStack(spacing: 5) {
+            if let systemImage { Image(systemName: systemImage).accessibilityHidden(true) }
+            Text(title)
+        }
+        .font(.appSmall.weight(.semibold))
+        .lineLimit(1)
+        .foregroundStyle(tone)
+        .padding(.horizontal, AppSpacing.xs)
+        .padding(.vertical, 3)
+        .background(tone.opacity(0.12), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(title)
     }
 }
 
@@ -250,7 +228,7 @@ struct AppDisabledControlReasonText: View {
 
     var body: some View {
         Label(reason, systemImage: "info.circle")
-            .font(.caption2)
+            .font(.appSmall)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityLabel(reason)
@@ -262,7 +240,7 @@ struct AppCopyFeedbackText: View {
 
     var body: some View {
         Label(feedback.message, systemImage: feedback.systemImage)
-            .font(.caption2)
+            .font(.appSmall)
             .foregroundStyle(feedback.copied ? .secondary : AppDesignSystem.stateWarning)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityLabel(feedback.message)
@@ -295,16 +273,16 @@ struct AppWarningBanner: View {
                 .foregroundStyle(AppDesignSystem.stateWarning)
             VStack(alignment: .leading, spacing: AppSpacing.xxs) {
                 Text(title)
-                    .font(.caption.weight(.semibold))
+                    .font(.appSectionTitle)
                     .foregroundStyle(AppDesignSystem.stateWarning)
                 ForEach(messages, id: \.self) { message in
                     Text(message)
-                        .font(.caption)
+                        .font(.appBody)
                         .textSelection(.enabled)
                 }
                 if let detail {
                     Text(detail)
-                        .font(.caption2)
+                        .font(.appSmall)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -312,7 +290,7 @@ struct AppWarningBanner: View {
                 Spacer(minLength: AppSpacing.xs)
                 Button(action: dismissAction) {
                     Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
+                        .font(.appSmall.weight(.semibold))
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
@@ -320,14 +298,17 @@ struct AppWarningBanner: View {
                 .accessibilityLabel("Dismiss warning")
             }
         }
-        .padding(AppSpacing.xs)
+        .padding(AppSpacing.s)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppDesignSystem.stateWarningBackground, in: RoundedRectangle(cornerRadius: 8))
+        .background(
+            AppDesignSystem.stateWarningBackground,
+            in: RoundedRectangle(cornerRadius: AppDesignSystem.panelCornerRadius, style: .continuous)
+        )
     }
 }
 
 func yesNo(_ value: Bool) -> String {
-    value ? "yes" : "no"
+    value ? "Yes" : "No"
 }
 
 @MainActor

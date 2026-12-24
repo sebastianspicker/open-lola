@@ -17,7 +17,6 @@ asset_directory="$repository_root/.github/assets"
 temporary_root="$(mktemp -d "${TMPDIR:-/tmp}/open-lola-brand-assets.XXXXXX")"
 generated_icon="$temporary_root/OpenLoLa.icns"
 generated_preview="$temporary_root/open-lola-social-preview.png"
-base_icon="$temporary_root/open-lola-app-icon.png"
 
 # Remove only this run's temporary raster and icon intermediates.
 cleanup() {
@@ -25,21 +24,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Downsample the 1024px source render into one ICNS representation.
-render_square_png() {
-  local pixels="$1"
-  local output="$2"
-  sips --resampleHeightWidth "$pixels" "$pixels" "$base_icon" --out "$output" >/dev/null
-}
-
-swift "$repository_root/tools/macos/render_svg.swift" \
-  "$asset_directory/open-lola-app-icon.svg" "$base_icon" 1024 1024
-render_square_png 16 "$temporary_root/icon-16.png"
-render_square_png 32 "$temporary_root/icon-32.png"
-render_square_png 64 "$temporary_root/icon-64.png"
-render_square_png 128 "$temporary_root/icon-128.png"
-render_square_png 256 "$temporary_root/icon-256.png"
-render_square_png 512 "$temporary_root/icon-512.png"
+# Draw every size from the vector source; scaling one large picture down blurs the small ones.
+for pixels in 16 32 64 128 256 512 1024; do
+  swift "$repository_root/tools/macos/render_svg.swift" \
+    "$asset_directory/open-lola-app-icon.svg" "$temporary_root/icon-$pixels.png" "$pixels" "$pixels"
+done
 swift "$repository_root/tools/macos/build_icns.swift" "$generated_icon" \
   "icp4=$temporary_root/icon-16.png" \
   "icp5=$temporary_root/icon-32.png" \
@@ -47,7 +36,7 @@ swift "$repository_root/tools/macos/build_icns.swift" "$generated_icon" \
   "ic07=$temporary_root/icon-128.png" \
   "ic08=$temporary_root/icon-256.png" \
   "ic09=$temporary_root/icon-512.png" \
-  "ic10=$base_icon"
+  "ic10=$temporary_root/icon-1024.png"
 swift "$repository_root/tools/macos/render_svg.swift" \
   "$asset_directory/open-lola-social-preview.svg" "$generated_preview" 1280 640
 

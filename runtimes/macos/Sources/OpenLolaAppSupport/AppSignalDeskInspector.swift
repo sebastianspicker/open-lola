@@ -14,10 +14,10 @@ struct AppEvidenceInspectorView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: AppSpacing.l) {
                 VStack(alignment: .leading, spacing: AppSpacing.xs) {
-                    Text("Evidence Inspector")
-                        .font(.title2.weight(.semibold))
-                    Text("What is measured, what is inferred, and what still needs proof.")
-                        .font(.callout)
+                    Text("Evidence")
+                        .font(.appDisplay(18))
+                    Text("What is measured, and what is not.")
+                        .font(.appBody)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -25,70 +25,34 @@ struct AppEvidenceInspectorView: View {
                 AppEvidenceCardList(items: evidenceItems)
 
                 VStack(alignment: .leading, spacing: AppSpacing.s) {
-                    Text("Current route")
-                        .font(.caption.weight(.bold))
-                        .textCase(.uppercase)
-                        .tracking(0.4)
-                        .foregroundStyle(.secondary)
-                    LabeledContent("Workflow", value: plan.sessionMode.displayName)
-                    LabeledContent("Profile", value: AppSessionRunLabels.profileCaption(plan: plan) ?? "Not applicable")
-                    AppReadableMetric(label: "Latest report", value: latestReportPath, monospaced: true)
-                }
-                .padding(AppSpacing.s)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    AppDesignSystem.elevatedBackground,
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(AppDesignSystem.panelBorder, lineWidth: 1)
+                    Text("Report file").font(.appSectionTitle)
+                    AppReadableValue(label: "Report file", value: latestReportPath, monospaced: true)
                 }
 
-                VStack(alignment: .leading, spacing: AppSpacing.xs) {
-                    Button {
-                        navigateToSection(.validation)
-                    } label: {
-                        Label("Review Evidence", systemImage: "checklist.checked")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(AppDesignSystem.interactionAccent)
-
-                    HStack(spacing: AppSpacing.s) {
-                        Button {
-                            navigateToSection(.diagnostics)
-                        } label: {
-                            Label("Diagnostics", systemImage: "stethoscope")
-                        }
-                        Button(action: refreshReport) {
-                            Label(
-                                syntheticMetricsRefreshState.isRefreshing ? "Refreshing" : "Refresh",
-                                systemImage: "arrow.clockwise"
-                            )
-                        }
+                HStack(spacing: AppSpacing.s) {
+                    Button("Open validation") { navigateToSection(.validation) }
+                    Button(syntheticMetricsRefreshState.isRefreshing ? "Refreshing" : "Refresh", action: refreshReport)
                         .disabled(syntheticMetricsRefreshState.isRefreshing)
-                    }
-                    .buttonStyle(.borderless)
                 }
             }
             .padding(AppSpacing.l)
         }
-        .background(AppDesignSystem.panelBackground)
+        .background(AppDesignSystem.sidebarBackground)
+        .appPageStyles()
         .inspectorColumnWidth(min: 290, ideal: AppWindowSize.inspectorWidth, max: 380)
     }
 
     private var measuredReportDetail: String {
         if executionController.hasValidatedRuntimeEvidence {
-            return "Latest completed runtime report passed validation."
+            return "The report of the last run passed validation."
         }
         if executionController.lastValidationExitCode == 0 {
-            return "Validation completed, but required runtime evidence is incomplete."
+            return "The report is readable, but parts of the measurement are missing."
         }
         if executionController.lastValidationExitCode != nil {
-            return "The latest report did not pass structural validation."
+            return "The latest report did not pass validation."
         }
-        return "No current runtime report has been validated."
+        return "No report of a run has been validated."
     }
 
     private var latestReportPath: String {
@@ -107,53 +71,33 @@ struct AppEvidenceInspectorView: View {
             .init(
                 kind: "Source checks",
                 title: snapshot.verdictTitle,
-                detail: "Static and synthetic checks; not a current media measurement.",
-                badge: .letter("S"),
-                tone: snapshot.verdictTone,
-                isPrimary: false
+                detail: "Checks of the program itself. They measure no session."
             ),
             .init(
                 kind: "Measured report",
                 title: snapshot.validationTitle,
                 detail: measuredReportDetail,
-                badge: executionController.hasValidatedRuntimeEvidence
-                    ? .symbol("checkmark")
-                    : .letter("M"),
-                tone: snapshot.validationTone,
-                isPrimary: executionController.hasValidatedRuntimeEvidence
+                isProven: executionController.hasValidatedRuntimeEvidence
             ),
             .init(
                 kind: "Packet capture",
                 title: snapshot.packetTitle,
-                detail: "Decoded packets from the latest loaded capture artifact.",
-                badge: .letter("P"),
-                tone: snapshot.packetTone,
-                isPrimary: false
+                detail: "Packets from the latest loaded recording."
             ),
             .init(
                 kind: "Remote media",
                 title: snapshot.remoteStreamTitle,
-                detail: "Remote receive proof remains distinct from local preview state.",
-                badge: .letter("R"),
-                tone: snapshot.remoteStreamTone,
-                isPrimary: false
+                detail: "The preview of this Mac says nothing about the other end."
             )
         ]
     }
 }
 
 private struct AppEvidenceCardItem: Identifiable {
-    enum Badge {
-        case letter(Character)
-        case symbol(String)
-    }
-
     let kind: String
     let title: String
     let detail: String
-    let badge: Badge
-    let tone: Color
-    let isPrimary: Bool
+    var isProven = false
 
     var id: String { kind }
 }
@@ -162,77 +106,21 @@ private struct AppEvidenceCardList: View {
     let items: [AppEvidenceCardItem]
 
     var body: some View {
-        VStack(spacing: AppSpacing.s) {
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(items) { item in
-                AppInspectorEvidenceCard(item: item)
+                Divider()
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.kind).foregroundStyle(.secondary)
+                    Label(item.title, systemImage: item.isProven ? "checkmark.seal.fill" : "circle.dotted")
+                        .fontWeight(.semibold)
+                        .foregroundStyle(item.isProven ? AppDesignSystem.stateLive : .primary)
+                    Text(item.detail).foregroundStyle(.secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, AppSpacing.s)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(item.kind): \(item.title). \(item.detail)")
             }
         }
-    }
-}
-
-private struct AppInspectorEvidenceCard: View {
-    let item: AppEvidenceCardItem
-
-    var body: some View {
-        HStack(alignment: .top, spacing: AppSpacing.s) {
-            badgeView
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.kind)
-                    .font(.caption2.weight(.bold))
-                    .textCase(.uppercase)
-                    .tracking(0.4)
-                    .foregroundStyle(.secondary)
-                Text(item.title)
-                    .font(.callout.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(item.detail)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(AppSpacing.s)
-        .background(cardBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(cardBorder, lineWidth: 1)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(item.kind): \(item.title). \(item.detail)")
-    }
-
-    @ViewBuilder
-    private var badgeView: some View {
-        Group {
-            switch item.badge {
-            case let .letter(character):
-                Text(String(character))
-                    .font(.caption.weight(.bold))
-            case let .symbol(name):
-                Image(systemName: name)
-                    .font(.caption.weight(.bold))
-            }
-        }
-        .foregroundStyle(item.tone)
-        .frame(width: 28, height: 28)
-        .background(item.tone.opacity(0.18), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private var cardBackground: Color {
-        if item.isPrimary {
-            return AppDesignSystem.stateLive.opacity(0.06)
-        }
-        return AppDesignSystem.elevatedBackground
-    }
-
-    private var cardBorder: Color {
-        if item.isPrimary {
-            return AppDesignSystem.stateLive.opacity(0.28)
-        }
-        return AppDesignSystem.panelBorder
     }
 }

@@ -13,13 +13,13 @@ struct AppStreamsSectionView: View {
             plan: operatorPlan,
             captureReport: captureReport
         )
-        LazyVGrid(columns: appShellTwoColumns, alignment: .leading, spacing: AppSpacing.m) {
+        VStack(alignment: .leading, spacing: 0) {
             AppPreviewReceiverView(operatorSurface: $operatorSurface, previewState: previewState)
-            DesignPanel(title: "Remote Evidence", systemImage: "video.badge.ellipsis") {
+            DesignPanel(title: "From the other end") {
                 MetricsGrid {
-                    AppReadableMetric(label: "Runtime state", value: remoteEvidence.runtimeState)
-                    AppReadableMetric(label: "Evidence", value: remoteEvidence.evidence)
-                    LabeledContent("Packets", value: remoteEvidence.packetCount)
+                    AppReadableMetric(label: "Source", value: remoteEvidence.runtimeState)
+                    AppReadableMetric(label: "Packets seen", value: remoteEvidence.evidence)
+                    LabeledContent("Packet count", value: remoteEvidence.packetCount)
                 }
             }
         }
@@ -65,7 +65,7 @@ struct AppRoutingSectionView: View {
     let inputsLocked: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.m) {
+        VStack(alignment: .leading, spacing: 0) {
             if operatorSurface.sessionMode == .windowsLoLa {
                 AppWindowsLoLaRoutingSummary(operatorSurface: $operatorSurface)
             } else if operatorSurface.sessionMode.externalConnectorKind != nil {
@@ -90,9 +90,7 @@ private struct AppExternalConnectorRoutingSummary: View {
     var body: some View {
         let fields = externalFields
         DesignPanel(
-            title: "\(operatorSurface.sessionMode.displayName) connector",
-            systemImage: "antenna.radiowaves.left.and.right"
-        ) {
+            title: "\(operatorSurface.sessionMode.displayName) connector") {
             MetricsGrid {
                 AppReadableMetric(label: "Local host", value: fields.localHost, monospaced: true)
                 AppReadableMetric(label: "Peer host", value: fields.peerHost, monospaced: true)
@@ -119,7 +117,7 @@ private struct AppWindowsLoLaRoutingSummary: View {
     @Binding var operatorSurface: NativeAppShellOperatorPrototypeState
 
     var body: some View {
-        DesignPanel(title: "Windows LoLa connector", systemImage: "display.and.arrow.down") {
+        DesignPanel(title: "Windows LoLa connector") {
             MetricsGrid {
                 AppReadableMetric(
                     label: "Local host",

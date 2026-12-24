@@ -84,10 +84,10 @@ struct AppDiagnosticsStatusModel: Equatable {
             return AppCopyVocabulary.measuredReportIncomplete
         }
         if report.id.contains("placeholder") {
-            return "\(AppCopyVocabulary.sourceSyntheticReport) · \(AppCopyVocabulary.notMeasured)"
+            return "\(AppCopyVocabulary.sourceSyntheticReport): not measured"
         }
         if report.runMode == .synthetic {
-            return "\(AppCopyVocabulary.sourceSyntheticReport) · \(report.verdict.rawValue.capitalized)"
+            return "\(AppCopyVocabulary.sourceSyntheticReport): \(report.verdict.rawValue)"
         }
         return AppCopyVocabulary.notMeasured
     }

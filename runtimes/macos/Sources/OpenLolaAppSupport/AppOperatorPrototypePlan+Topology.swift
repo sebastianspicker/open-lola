@@ -5,22 +5,22 @@ extension AppOperatorPrototypePlan {
     var topologyLocalPeer: String {
         switch sessionMode {
         case .directMacPeer:
-            return macA?.peerID ?? "local Mac"
+            return macA?.peerID ?? "This Mac"
         case .windowsLoLa:
-            return "local Mac"
+            return "This Mac"
         case .jackTrip, .ultraGrid:
-            return "local connector"
+            return "This Mac"
         }
     }
 
     var topologyRemotePeer: String {
         switch sessionMode {
         case .directMacPeer:
-            return macB?.peerID ?? "second peer"
+            return macB?.peerID ?? "Second end"
         case .windowsLoLa:
             return "Windows LoLa"
         case .jackTrip, .ultraGrid:
-            return "\(sessionMode.displayName) peer"
+            return "\(sessionMode.displayName)"
         }
     }
 

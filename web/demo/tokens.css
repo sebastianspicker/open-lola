@@ -1,44 +1,37 @@
-/* Signal Desk demo tokens: "Patch sheet".
-   Pencil (dashed, secondary ink) = staged or simulated intent.
-   Ink (solid, full ink) = observed. Green rule = validated evidence only.
-   Tape yellow marks what is current; it always carries ink text. */
+/* Open LoLa demo tokens, the same as in the macOS app.
+   Yellow has one meaning: go, or live. It always carries ink text and a word.
+   Green is only for a validated result. */
 
 :root {
   color-scheme: light dark;
 
-  /* Color roles, light (porcelain paper, graphite ink). */
-  --paper: #f6f6f3;
-  --sheet: #fcfcfa;
-  --well: #efefeb;
-  --ink: #121415;
-  --ink-2: #3d4245;
-  --ink-3: #5a6064;
-  --rule: rgba(18, 20, 21, 0.14);
-  --rule-strong: rgba(18, 20, 21, 0.56);
-  --tape: #ffe200;
-  --on-tape: #121415;
-  --pass: #1b6538;
-  --fault: #a3221a;
-  --fault-wash: #f8e8e5;
-  --inverse: #121415;
-  --on-inverse: #f6f6f3;
-  --notice: #121415;
-  --notice-ink: #f6f6f3;
+  --page: #ffffff;
+  --side: #f1f2f4;
+  --well: #f6f7f8;
+  --ink: #121316;
+  --ink-2: #4a5059;
+  --ink-3: #5f6670;
+  --rule: rgba(18, 19, 22, 0.13);
+  --rule-strong: rgba(18, 19, 22, 0.5);
+  --signal: #ffe200;
+  --on-signal: #121316;
+  --stage: #121316;
+  --on-stage: #f4f5f7;
+  --on-stage-2: #a9aeb6;
+  --pass: #0b7a35;
+  --fault: #c4161c;
+  --fault-wash: #fdeced;
 
-  /* Type: the sans says what to do; the mono says what is true. */
+  /* Type: the wide face for titles and names, the plain one for everything else. */
   --font-sans: system-ui, -apple-system, "Segoe UI", "Noto Sans", Ubuntu, Cantarell, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", "Roboto Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
-  --text-legend: 0.6875rem;  /* 11 */
   --text-small: 0.75rem;     /* 12 */
   --text-body: 0.8125rem;    /* 13 */
   --text-lead: 0.9375rem;    /* 15 */
-  --text-h3: 1.1875rem;      /* 19 */
-  --text-h2: 1.5rem;         /* 24 */
-  --text-h1: 2.125rem;       /* 34 */
-  --leading-tight: 1.15;
+  --text-h2: 1.125rem;       /* 18 */
+  --text-h1: 1.625rem;       /* 26 */
+  --leading-tight: 1.2;
   --leading-body: 1.5;
-  --tracking-legend: 0.08em;
-  --tracking-heading: -0.022em;
 
   /* Space: 4-point base. */
   --s-1: 0.25rem;
@@ -49,55 +42,49 @@
   --s-6: 2rem;
   --s-7: 3rem;
 
-  /* Shape: hairlines, not shadows. */
-  --radius: 2px;
-  --hairline: 1px;
-  --rule-heavy: 2px;
-  --lift: 0 10px 30px rgba(18, 20, 21, 0.18);
+  --radius: 8px;
+  --radius-small: 6px;
+  --lift: 0 10px 30px rgba(18, 19, 22, 0.18);
 
   /* Layout. */
-  --index-width: 13rem;
-  --inspector-width: 17.5rem;
-  --sheet-max: 60rem;
+  --side-width: 13rem;
+  --inspector-width: 17rem;
+  --page-max: 60rem;
   --notice-height: 2.1875rem;
-  --titlebar-height: 3.25rem;
-  --shelf-height: 7rem;
-  --tap: 2.5rem;
+  --stage-height: 8.25rem;
+  --shelf-height: 5.75rem;
+  --tap: 2.375rem;
 
   /* Motion: almost none. */
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --fast: 120ms;
   --base: 180ms;
-  --crawl: 1.6s;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --paper: #121415;
-    --sheet: #1a1d1f;
-    --well: #202427;
-    --ink: #f2f2ee;
-    --ink-2: #c6cacc;
-    --ink-3: #a0a6aa;
-    --rule: rgba(242, 242, 238, 0.13);
-    --rule-strong: rgba(242, 242, 238, 0.5);
-    --pass: #7fd39a;
-    --fault: #ff9a90;
-    --fault-wash: #3a1b18;
-    --inverse: #f2f2ee;
-    --on-inverse: #121415;
-    --notice: #0a0b0c;
-    --notice-ink: #f2f2ee;
+    --page: #1d1e21;
+    --side: #17181a;
+    --well: #26282b;
+    --ink: #f4f5f7;
+    --ink-2: #c9cdd4;
+    --ink-3: #a3a8b0;
+    --rule: rgba(244, 245, 247, 0.14);
+    --rule-strong: rgba(244, 245, 247, 0.5);
+    --stage: #0b0c0d;
+    --pass: #3fd071;
+    --fault: #ff8a86;
+    --fault-wash: #3a1c1d;
     --lift: 0 10px 30px rgba(0, 0, 0, 0.5);
   }
 }
 
 @media (max-width: 760px) {
   :root {
-    --shelf-height: 8.5rem;
+    --shelf-height: 8rem;
+    --stage-height: 7rem;
     --tap: 2.75rem;
-    --text-h1: 1.75rem;
-    --text-h2: 1.25rem;
+    --text-h1: 1.375rem;
   }
 }
 
@@ -108,14 +95,15 @@ body {
   margin: 0;
   min-height: 100vh;
   color: var(--ink);
-  background: var(--paper);
+  background: var(--page);
   font: 400 var(--text-body) / var(--leading-body) var(--font-sans);
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
 }
 h1, h2, h3, p, dl, dd, figure, ol, ul { margin: 0; }
 ol, ul { padding: 0; }
-h1, h2, h3 { font-weight: 640; letter-spacing: var(--tracking-heading); line-height: var(--leading-tight); text-wrap: balance; }
+h1, h2, h3 { font-weight: 640; line-height: var(--leading-tight); text-wrap: balance; }
+h1, .stage-end strong { font-stretch: expanded; }
 p { text-wrap: pretty; }
 button, input, select { font: inherit; color: inherit; }
 img { display: block; max-width: 100%; height: auto; }
@@ -124,21 +112,15 @@ a { color: inherit; text-underline-offset: 0.2em; text-decoration-thickness: 1px
 a:hover { text-decoration-thickness: 2px; }
 [hidden] { display: none !important; }
 
-/* Focus: tape halo with an ink edge, visible on paper, sheet and tape alike. */
+/* Focus: a yellow halo with an ink edge, visible on every surface. */
 :focus-visible {
-  outline: var(--rule-heavy) solid var(--ink);
+  outline: 2px solid var(--ink);
   outline-offset: 2px;
-  box-shadow: 0 0 0 6px var(--tape);
+  box-shadow: 0 0 0 6px var(--signal);
 }
 .workspace:focus-visible { box-shadow: none; outline-offset: -2px; }
 
-/* The legend voice: engraved panel labels. */
-.legend {
-  font: 600 var(--text-legend) / 1.3 var(--font-mono);
-  letter-spacing: var(--tracking-legend);
-  text-transform: uppercase;
-  color: var(--ink-3);
-}
+.legend { color: var(--ink-3); font-size: var(--text-small); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
