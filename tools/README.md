@@ -107,7 +107,8 @@ The JackTrip and UltraGrid scripts help with compatibility work:
   and run a pinned local UltraGrid image;
 - `run-local-lola-interop.sh` runs LoLa sessions between the macOS CLI and the
   Rust station on this Mac;
-- `run-reference-peer-parity-gate.sh` runs selected parity comparisons.
+- `run-reference-peer-parity-gate.sh` checks what a comparison with a reference
+  peer needs and lists the commands for it; it runs no comparison.
 
 The app's launch plans use built-in JackTrip and UltraGrid launch kinds. A
 reference wrapper passed as `--executable` is not started, so it cannot have
@@ -120,10 +121,8 @@ skipped probe does not count as a pass.
 ## Helper libraries
 
 `tools/lib/common.sh` has shared shell helpers for failures, paths, and Swift
-builds. `tools/lib/parity.sh` supports the parity scripts. The small Python
-programs in `tools/lib/` turn JSON inputs into connection or parity metrics and
-extract validated executable paths. They are internal to the scripts, not a
-public API.
+builds. `tools/lib/extract-preflight-executable.py` reads a validated executable
+path from a preflight report. Both are internal to the scripts, not a public API.
 
 Do not store generated logs, reports, captures, packages, or credentials in
 `tools/` or anywhere else in the tracked tree.

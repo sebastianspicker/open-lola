@@ -4,9 +4,9 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
-# shellcheck source=tools/lib/parity.sh
+# shellcheck source=tools/lib/common.sh
 # shellcheck disable=SC1091
-source "$script_dir/lib/parity.sh"
+source "$script_dir/lib/common.sh"
 
 # Return a second local IPv4 address for the Rust station: 127.0.0.2 on Linux,
 # otherwise the address of the default route (macOS only has 127.0.0.1 on lo0).
@@ -40,7 +40,7 @@ rusty_lola_binary() {
 
 open_lola_bin="${OPEN_LOLA_BIN:-$(open_lola_default_cli_binary)}"
 rusty_lola_bin="$(rusty_lola_binary)"
-output_dir="$(parity_output_dir "lola-interop" "${1:-}")"
+output_dir="${1:-${OPEN_LOLA_OUTPUT_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/open-lola-lola-interop.XXXXXX")}}"
 mac_ip="${OPEN_LOLA_LOLA_MAC_IP:-127.0.0.1}"
 rust_ip="${OPEN_LOLA_LOLA_RUST_IP:-$(default_rust_ip)}"
 media="${OPEN_LOLA_LOLA_MEDIA:-audio-video}"

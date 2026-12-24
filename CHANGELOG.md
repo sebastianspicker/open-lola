@@ -79,7 +79,8 @@ entries describe the state of the repository.
 - The proof-bundle check takes a `PARTIAL` recording report whose sound and picture are both
   complete, as no run reports `PASS`, and no longer expects network blocks in an audio loopback.
 - Removed the JackTrip and UltraGrid comparison scripts (`tools/run-local-*-rxtx-*`,
-  `tools/compare-local-*` and `tools/stress-local-*`), which could not pass.
+  `tools/compare-local-*` and `tools/stress-local-*`), which could not pass, and the client
+  wrappers and helpers in `tools/` that only they used.
 - The web demo keeps the open workspace when the skip link is used, no longer shows recording
   and chat, which the macOS app does not have, and takes an address on phones whose keypad has
   no dot.

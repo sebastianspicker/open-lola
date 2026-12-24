@@ -61,11 +61,11 @@ not confused with a field measurement.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/open-lola-signal-desk-dark.png">
-  <img src=".github/assets/open-lola-signal-desk-light.png" alt="Open LoLa Signal Desk showing a validated session: worst-peer audio p99 of 4.7 ms, packet loss 0.0%, jitter p99 0.3 ms, and a four-stage evidence chain from source to validated.">
+  <img src=".github/assets/open-lola-signal-desk-light.png" alt="Open LoLa Signal Desk in the Check stage: the configured audio, camera and transport beside two passed local checks. The run is not armed and nothing is measured.">
 </picture>
 
-_Offline render of an earlier layout of the SwiftUI views with synthetic data.
-It is not a live measurement._
+_Offline render of the SwiftUI views with synthetic devices. It is not a live
+measurement._
 
 The app has four stages:
 
@@ -88,7 +88,7 @@ data, not live hardware:
   <img width="49%" src="web/demo/assets/tour/demo-setup.png" alt="Setup workspace: fixture peer address and device choices beside a simulated readiness check.">
 </p>
 <p align="center">
-  <img width="49%" src="web/demo/assets/tour/demo-monitor.png" alt="Monitor workspace: observed audio health rows with collapsed stream and packet fixtures.">
+  <img width="49%" src="web/demo/assets/tour/demo-monitor.png" alt="Monitor workspace: connection and media rows marked Not measured, with collapsed stream and packet fixtures.">
   <img width="49%" src="web/demo/assets/tour/demo-evidence.png" alt="Evidence workspace: current session evidence kept separate from the historical fixture report.">
 </p>
 

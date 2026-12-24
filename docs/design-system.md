@@ -47,8 +47,9 @@ or endorsed by the LoLa project, Conservatorio di Musica Giuseppe Tartini, or
 GARR. The [LoLa system](https://lola.conts.it/) is a separate project. Naming it
 here is attribution, not trademark clearance.
 
-The app icon and the identity assets under `.github/assets/` stay as they are. The older Signal Desk screenshots are offline renders of an
-earlier layout.
+The app icon and the identity assets under `.github/assets/` stay as they are.
+The Signal Desk screenshots are offline renders of the views with synthetic
+devices.
 
 ## Color, type, and spacing
 
@@ -105,9 +106,10 @@ Generated reference images guided the layout; their text, controls, room images,
 and invented measurements are not app assets.
 
 Tests whose sources are not published cover the start-gate policy and the
-run-failure message text. No test renders views, checks contrast or navigation,
-or reads `OPEN_LOLA_UI_RENDER_DIR`. Check layout, contrast, and navigation by
-hand in the running app with synthetic state, and keep screenshots outside the
-repository. Neither the tests nor that manual check show that live capture, peer
+run-failure message text. One of them writes offline renders of the Configure,
+Check, and Review stages when `OPEN_LOLA_UI_RENDER_DIR` names a directory outside
+the repository. No test checks layout, contrast, or navigation: check them by
+hand in the running app with synthetic state. Only the reviewed screenshots
+belong in the repository. Neither the tests nor that manual check show that live capture, peer
 exchange, physical latency, VoiceOver, signing, distribution, or hardware
 interoperability work.

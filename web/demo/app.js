@@ -3,7 +3,7 @@ const sections = {
   setup: ['Setup', 'Choose a peer and audio devices. Any change clears readiness and arming.'],
   monitor: ['Monitor', 'Fixture samples on one side, this session’s observations on the other.'],
   evidence: ['Evidence', 'This rehearsal’s evidence, kept apart from the historical sample report.'],
-  tour: ['Screenshots', 'An earlier native render, and a way into each workspace.']
+  tour: ['Screenshots', 'A render of the macOS app, and a way into each workspace.']
 };
 const state = {
   phase: 'Setup', armed: false, checking: false, ready: false, blocked: false, section: 'session',
